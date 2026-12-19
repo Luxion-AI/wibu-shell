@@ -83,6 +83,7 @@ struct WibuUiDaemon {
     launcher_vis: bool,
     hub_vis: bool,
     power_vis: bool,
+    power_opened_at: Option<Instant>,
     osd_vis: bool,
     bar_vis: bool,
     bar_margin_top: i32,
@@ -239,6 +240,7 @@ impl WibuUiDaemon {
                 launcher_vis: false,
                 hub_vis: false,
                 power_vis: false,
+                power_opened_at: None,
                 osd_vis: false,
                 bar_vis: false,
                 bar_margin_top: BAR_HIDDEN_TOP,
@@ -334,6 +336,7 @@ impl WibuUiDaemon {
 
     fn hide_power(&mut self) -> Task<DaemonMsg> {
         self.power_vis = false;
+        self.power_opened_at = None;
         self.power_cache.clear();
         park_surface(self.power_id, -1, Some((0, 0, 0, 0)), true)
     }
@@ -459,6 +462,12 @@ impl WibuUiDaemon {
                     }
                     "powermenu" => {
                         if self.power_vis {
+                            // Debounce duplicate ACPI/EC XF86PowerOff events (some laptops fire 2 events per press).
+                            if let Some(t0) = self.power_opened_at
+                                && t0.elapsed() < Duration::from_millis(650)
+                            {
+                                return Task::none();
+                            }
                             if !self.power.is_closing() {
                                 self.power.start_close_animation();
                                 self.power_cache.clear();
@@ -466,6 +475,7 @@ impl WibuUiDaemon {
                             return Task::none();
                         }
                         self.power_vis = true;
+                        self.power_opened_at = Some(Instant::now());
                         let ready = self.ready.contains(&self.power_id);
                         self.power.start_open_animation(&self.palette, &self.laptop, ready);
                         self.power_cache.clear();
