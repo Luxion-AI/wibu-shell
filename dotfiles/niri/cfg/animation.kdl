@@ -1,0 +1,67 @@
+    animations {
+        // Snappy spring physics + lightweight custom GLSL open/close shaders
+        workspace-switch {
+            spring damping-ratio=0.88 stiffness=950 epsilon=0.0001
+        }
+        window-open {
+            duration-ms 220
+            curve "ease-out-cubic"
+            custom-shader r"
+                vec4 open_color(vec3 coords_geo, vec3 size_geo) {
+                    float p = niri_clamped_progress;
+                    float ease = 1.0 - pow(1.0 - p, 3.0);
+                    float scale = mix(0.92, 1.0, ease);
+                    vec2 centered = (coords_geo.xy - vec2(0.5)) / scale + vec2(0.5);
+                    if (centered.x < 0.0 || centered.x > 1.0 || centered.y < 0.0 || centered.y > 1.0)
+                        return vec4(0.0);
+
+                    vec3 coords_tex = niri_geo_to_tex * vec3(centered, 1.0);
+                    vec4 color = texture2D(niri_tex, coords_tex.st);
+                    float sweep = clamp(1.0 - abs(centered.y - ease) * 7.0, 0.0, 1.0) * (1.0 - ease) * 0.22;
+                    color.rgb += sweep * color.a;
+                    return color * ease;
+                }
+            "
+        }
+        window-close {
+            duration-ms 200
+            curve "ease-out-cubic"
+            custom-shader r"
+                vec4 close_color(vec3 coords_geo, vec3 size_geo) {
+                    float p = niri_clamped_progress;
+                    float inv = 1.0 - p;
+                    // Fast CRT vertical squeeze + clean scale-fade (zero heavy per-pixel noise trig)
+                    vec2 uv = coords_geo.xy;
+                    vec2 scale = vec2(mix(1.0, 0.90, p * p), mix(1.0, 0.72, p * p));
+                    vec2 scaled = (uv - vec2(0.5)) / scale + vec2(0.5);
+                    if (scaled.x < 0.0 || scaled.x > 1.0 || scaled.y < 0.0 || scaled.y > 1.0)
+                        return vec4(0.0);
+
+                    vec3 coords_tex = niri_geo_to_tex * vec3(scaled, 1.0);
+                    vec4 color = texture2D(niri_tex, coords_tex.st);
+                    float crt = clamp(1.0 - abs(uv.y - 0.5) * 3.0, 0.0, 1.0) * p * 0.24;
+                    color.rgb += crt * color.a;
+                    return color * inv;
+                }
+            "
+        }
+        horizontal-view-movement {
+            spring damping-ratio=0.92 stiffness=900 epsilon=0.0001
+        }
+        window-movement {
+            spring damping-ratio=0.90 stiffness=850 epsilon=0.0001
+        }
+        window-resize {
+            spring damping-ratio=0.95 stiffness=1000 epsilon=0.0001
+        }
+        config-notification-open-close {
+            spring damping-ratio=0.65 stiffness=1100 epsilon=0.001
+        }
+        screenshot-ui-open {
+            duration-ms 240
+            curve "ease-out-quad"
+        }
+        overview-open-close {
+            spring damping-ratio=0.90 stiffness=920 epsilon=0.0001
+        }
+    }

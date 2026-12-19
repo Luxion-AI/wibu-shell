@@ -1,0 +1,11 @@
+# Wibu-Shell User Configuration
+
+[ui]
+# "2.5d" (subtle ROG bezel tilt), "minimal", or "flat"
+depth_effect = "2.5d"
+osd_timeout_ms = 1600
+renderer = "tiny-skia"
+
+[repo]
+url = "https://github.com/Luxion-AI/wibu-shell"
+local_dir = "{{HOME}}/Projects/wibu-shell"

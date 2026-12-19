@@ -1,7 +1,7 @@
 pkgname=wibu-shell
 pkgver=0.1.0
 pkgrel=1
-pkgdesc="Lightweight Rust + Iced Wayland desktop shell & hardware daemon for Niri"
+pkgdesc="Lightweight Rust + Iced Wayland desktop shell, dotfiles sync, & Niri daemon"
 arch=('x86_64')
 url="https://github.com/Luxion-AI/wibu-shell"
 license=('GPL-3.0-or-later')
@@ -38,4 +38,6 @@ package() {
 
     install -Dm644 packaging/systemd/wibud.service "$pkgdir/usr/lib/systemd/user/wibud.service"
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+
+    find dotfiles -type f -exec install -Dm644 {} "$pkgdir/usr/share/wibu-shell/{}" \;
 }

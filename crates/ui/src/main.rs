@@ -79,8 +79,55 @@ fn namespace() -> String {
     String::from("wibu-shell")
 }
 
+struct UiConfig {
+    depth_effect: String,
+    osd_timeout_ms: u64,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            depth_effect: "2.5d".into(),
+            osd_timeout_ms: 1600,
+        }
+    }
+}
+
+fn load_ui_config() -> UiConfig {
+    let mut cfg = UiConfig::default();
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+        });
+    let Ok(raw) = std::fs::read_to_string(base.join("wibu-shell/config.toml")) else {
+        return cfg;
+    };
+    for line in raw.lines() {
+        let s = line.trim();
+        if s.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = s.split_once('=') {
+            let key = k.trim();
+            let val = v.split('#').next().unwrap_or("").trim().trim_matches('"').trim_matches('\'');
+            match key {
+                "depth_effect" if !val.is_empty() => cfg.depth_effect = val.to_ascii_lowercase(),
+                "osd_timeout_ms" => {
+                    if let Ok(ms) = val.parse::<u64>() {
+                        cfg.osd_timeout_ms = ms.clamp(400, 10_000);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    cfg
+}
+
 struct WibuApp {
     mode: UiMode,
+    ui_cfg: UiConfig,
     palette: ThemePalette,
     laptop: LaptopStatus,
     niri: NiriSnapshot,
@@ -105,19 +152,27 @@ enum Message {
 
 impl WibuApp {
     fn new(mode: UiMode) -> (Self, Task<Message>) {
+        let ui_cfg = load_ui_config();
         let (palette, laptop, niri) = fetch_all_sync();
+        let osd_ms = ui_cfg.osd_timeout_ms;
+        let initial_tilt = match ui_cfg.depth_effect.as_str() {
+            "flat" => 0.0,
+            "minimal" => 0.15,
+            _ => 0.35,
+        };
         let auto_close = if matches!(mode, UiMode::Osd { .. }) {
-            Task::perform(tokio::time::sleep(Duration::from_millis(1600)), |_| Message::Close)
+            Task::perform(tokio::time::sleep(Duration::from_millis(osd_ms)), |_| Message::Close)
         } else {
             Task::none()
         };
         (
             Self {
                 mode,
+                ui_cfg,
                 palette,
                 laptop,
                 niri,
-                depth_tilt: 0.35,
+                depth_tilt: initial_tilt,
                 status_msg: String::new(),
                 cache: canvas::Cache::default(),
             },
@@ -188,7 +243,11 @@ impl WibuApp {
                 |(p, l, n)| Message::DataLoaded(p, l, n),
             ),
             Message::Tilt(t) => {
-                self.depth_tilt = t.clamp(-1.0, 1.0);
+                if self.ui_cfg.depth_effect == "flat" {
+                    self.depth_tilt = 0.0;
+                } else {
+                    self.depth_tilt = t.clamp(-1.0, 1.0);
+                }
                 self.cache.clear();
                 Task::none()
             }

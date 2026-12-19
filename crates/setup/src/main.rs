@@ -4,8 +4,27 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const REPO_URL: &str = "https://github.com/Luxion-AI/wibu-shell";
+
+const DOTFILE_REL_PATHS: &[&str] = &[
+    "niri/config.kdl",
+    "niri/cfg/animation.kdl",
+    "niri/cfg/autostart.kdl",
+    "niri/cfg/display.kdl",
+    "niri/cfg/input.kdl",
+    "niri/cfg/keybinds.kdl",
+    "niri/cfg/layout.kdl",
+    "niri/cfg/misc.kdl",
+    "niri/cfg/rules.kdl",
+    "alacritty/alacritty.toml",
+    "btop/btop.conf",
+    "yazi/yazi.toml",
+    "skwd-wall-v2/config.json",
+    "wibu-shell/config.toml",
+];
+
 #[derive(Parser)]
-#[command(name = "wibu-setup", about = "Safe installer & Niri integrator for Wibu-Shell")]
+#[command(name = "wibu-setup", about = "Personal dotfiles & Wibu-Shell installer/updater (Luxion-AI/wibu-shell)")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -13,21 +32,102 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Check required runtime tools and sockets (Niri, D-Bus, skwd-walld)
+    /// Check runtime tools, Niri socket, systemd user unit, and repo directory
     Doctor,
-    /// Enable hybrid/standalone systemd user services and wire Niri safely
+    /// Enable wibud.service and wire Niri autostart safely
     Install {
-        /// Preview changes without touching ~/.config
+        /// Preview changes without modifying ~/.config
         #[arg(long)]
         dry_run: bool,
-        /// Replace TCC tray Electron autostart with wibud.service
+        /// Remove TUXEDO Control Center Electron tray from autostart.kdl
         #[arg(long)]
         drop_tcc_tray: bool,
+    },
+    /// Deploy/update user dotfiles (~/.config/*) from repo dotfiles/
+    Sync {
+        /// Path to local wibu-shell repo (defaults to ~/Projects/wibu-shell)
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Show pending changes without modifying ~/.config
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Capture current ~/.config dotfiles back into repo dotfiles/ before committing
+    Capture {
+        /// Path to local wibu-shell repo (defaults to ~/Projects/wibu-shell)
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Pull latest Luxion-AI/wibu-shell from GitHub, rebuild, and restart wibud
+    Update {
+        /// Path to local wibu-shell repo (defaults to ~/Projects/wibu-shell)
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Also apply dotfiles from repo after updating binaries
+        #[arg(long)]
+        sync: bool,
     },
 }
 
 fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+}
+
+fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".config"))
+}
+
+fn default_repo_dir() -> PathBuf {
+    let cfg_path = config_dir().join("wibu-shell/config.toml");
+    if let Ok(raw) = fs::read_to_string(cfg_path) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("local_dir")
+                && let Some((_, val)) = rest.split_once('=')
+            {
+                let v = val.trim().trim_matches('"').trim_matches('\'');
+                if !v.is_empty() {
+                    return PathBuf::from(render_template(v, &home_dir().to_string_lossy()));
+                }
+            }
+        }
+    }
+    home_dir().join("Projects/wibu-shell")
+}
+
+fn dotfiles_source_dir(repo_override: Option<&Path>) -> Result<PathBuf> {
+    if let Some(r) = repo_override {
+        let p = r.join("dotfiles");
+        if p.is_dir() {
+            return Ok(p);
+        }
+        return Err(anyhow!("dotfiles directory not found in {}", r.display()));
+    }
+    let repo = default_repo_dir();
+    if repo.join("dotfiles").is_dir() {
+        return Ok(repo.join("dotfiles"));
+    }
+    let sys = Path::new("/usr/share/wibu-shell/dotfiles");
+    if sys.is_dir() {
+        return Ok(sys.to_path_buf());
+    }
+    Err(anyhow!(
+        "could not find dotfiles/ in {} or /usr/share/wibu-shell/dotfiles",
+        repo.display()
+    ))
+}
+
+pub fn render_template(raw: &str, home: &str) -> String {
+    raw.replace("{{HOME}}", home)
+}
+
+pub fn unrender_template(raw: &str, home: &str) -> String {
+    if home.is_empty() {
+        return raw.to_string();
+    }
+    raw.replace(home, "{{HOME}}")
 }
 
 fn command_exists(name: &str) -> bool {
@@ -67,10 +167,23 @@ fn validate_niri(cfg: &Path) -> Result<()> {
 }
 
 fn run_doctor() -> Result<()> {
-    for bin in ["niri", "wibud", "wibu-ctl", "wibu-ui", "skwd-walld", "matugen"] {
+    for bin in ["niri", "wibud", "wibu-ctl", "wibu-ui", "wibu-setup", "skwd-walld", "matugen"] {
         let ok = command_exists(bin);
         println!("[{}] {bin}", if ok { "OK" } else { "MISS" });
     }
+    let repo = default_repo_dir();
+    println!(
+        "[{}] repo={} ({})",
+        if repo.join(".git").is_dir() { "OK" } else { "MISS" },
+        repo.display(),
+        REPO_URL
+    );
+    let wcfg = config_dir().join("wibu-shell/config.toml");
+    println!(
+        "[{}] config={}",
+        if wcfg.is_file() { "OK" } else { "MISS" },
+        wcfg.display()
+    );
     let niri_sock = std::env::var("NIRI_SOCKET").unwrap_or_else(|_| "(unset)".into());
     println!("[INFO] NIRI_SOCKET={niri_sock}");
     Ok(())
@@ -78,10 +191,11 @@ fn run_doctor() -> Result<()> {
 
 fn run_install(dry_run: bool, drop_tcc_tray: bool) -> Result<()> {
     let home = home_dir();
-    let autostart = home.join(".config/niri/cfg/autostart.kdl");
-    let main_cfg = home.join(".config/niri/config.kdl");
+    let cfg = config_dir();
+    let autostart = cfg.join("niri/cfg/autostart.kdl");
+    let main_cfg = cfg.join("niri/config.kdl");
 
-    let has_systemd_unit = home.join(".config/systemd/user/wibud.service").exists()
+    let has_systemd_unit = cfg.join("systemd/user/wibud.service").exists()
         || Path::new("/usr/lib/systemd/user/wibud.service").exists();
     let orig = fs::read_to_string(&autostart)
         .with_context(|| format!("missing {}", autostart.display()))?;
@@ -112,6 +226,156 @@ fn run_install(dry_run: bool, drop_tcc_tray: bool) -> Result<()> {
         .args(["--user", "enable", "--now", "wibud.service"])
         .status();
 
+    let wcfg = cfg.join("wibu-shell/config.toml");
+    if !wcfg.exists()
+        && let Ok(src_dir) = dotfiles_source_dir(None)
+    {
+        let src = src_dir.join("wibu-shell/config.toml");
+        if let Ok(raw) = fs::read_to_string(src) {
+            if let Some(p) = wcfg.parent() {
+                fs::create_dir_all(p)?;
+            }
+            fs::write(&wcfg, render_template(&raw, &home.to_string_lossy()))?;
+        }
+    }
+
+    Ok(())
+}
+
+fn run_sync(repo_override: Option<&Path>, dry_run: bool) -> Result<()> {
+    let home_str = home_dir().to_string_lossy().to_string();
+    let cfg = config_dir();
+    let src_root = dotfiles_source_dir(repo_override)?;
+
+    let mut backups: Vec<(PathBuf, Option<String>)> = Vec::new();
+    let mut updated = 0usize;
+
+    for rel in DOTFILE_REL_PATHS {
+        let src = src_root.join(rel);
+        if !src.is_file() {
+            continue;
+        }
+        let dst = cfg.join(rel);
+        let desired = render_template(&fs::read_to_string(&src)?, &home_str);
+        let prev = fs::read_to_string(&dst).ok();
+        if prev.as_deref() == Some(desired.as_str()) {
+            continue;
+        }
+        if dry_run {
+            println!("[WOULD UPDATE] {}", dst.display());
+            updated += 1;
+            continue;
+        }
+        if let Some(p) = dst.parent() {
+            fs::create_dir_all(p)?;
+        }
+        if dst.exists() {
+            let bak = PathBuf::from(format!("{}.wibu.bak", dst.display()));
+            let _ = fs::copy(&dst, &bak);
+        }
+        backups.push((dst.clone(), prev));
+        fs::write(&dst, &desired)?;
+        println!("[SYNCED] {}", dst.display());
+        updated += 1;
+    }
+
+    if dry_run {
+        println!("Dry-run complete ({updated} file(s) would change).");
+        return Ok(());
+    }
+
+    let main_niri = cfg.join("niri/config.kdl");
+    if main_niri.is_file()
+        && let Err(err) = validate_niri(&main_niri)
+    {
+        for (dst, prev) in backups {
+            if let Some(old) = prev {
+                let _ = fs::write(&dst, old);
+            }
+        }
+        return Err(err);
+    }
+
+    if updated > 0 {
+        let _ = Command::new("niri")
+            .args(["msg", "action", "load-config-file"])
+            .status();
+        let _ = Command::new("wibu-ctl").args(["theme", "sync"]).status();
+    }
+    println!("Sync finished ({updated} file(s) updated).");
+    Ok(())
+}
+
+fn run_capture(repo_override: Option<&Path>) -> Result<()> {
+    let home_str = home_dir().to_string_lossy().to_string();
+    let cfg = config_dir();
+    let repo = repo_override.map(PathBuf::from).unwrap_or_else(default_repo_dir);
+    let dst_root = repo.join("dotfiles");
+    fs::create_dir_all(&dst_root)?;
+
+    let mut count = 0usize;
+    for rel in DOTFILE_REL_PATHS {
+        let src = cfg.join(rel);
+        if !src.is_file() {
+            continue;
+        }
+        let content = unrender_template(&fs::read_to_string(&src)?, &home_str);
+        let dst = dst_root.join(rel);
+        if let Some(p) = dst.parent() {
+            fs::create_dir_all(p)?;
+        }
+        if fs::read_to_string(&dst).ok().as_deref() != Some(content.as_str()) {
+            fs::write(&dst, content)?;
+            println!("[CAPTURED] {rel}");
+            count += 1;
+        }
+    }
+    println!("Captured {count} changed dotfile(s) into {}", dst_root.display());
+    Ok(())
+}
+
+fn run_update(repo_override: Option<&Path>, also_sync: bool) -> Result<()> {
+    let repo = repo_override.map(PathBuf::from).unwrap_or_else(default_repo_dir);
+    if repo.join(".git").is_dir() {
+        let st = Command::new("git")
+            .args(["-C"])
+            .arg(&repo)
+            .args(["pull", "--ff-only"])
+            .status()
+            .context("git pull failed")?;
+        if !st.success() {
+            return Err(anyhow!("git pull --ff-only returned non-zero in {}", repo.display()));
+        }
+    } else {
+        if let Some(parent) = repo.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let st = Command::new("git")
+            .args(["clone", REPO_URL])
+            .arg(&repo)
+            .status()
+            .context("git clone failed")?;
+        if !st.success() {
+            return Err(anyhow!("git clone failed"));
+        }
+    }
+
+    let install_sh = repo.join("install.sh");
+    let st = Command::new("bash")
+        .arg(&install_sh)
+        .status()
+        .context("running install.sh failed")?;
+    if !st.success() {
+        return Err(anyhow!("install.sh failed"));
+    }
+
+    let _ = Command::new("systemctl")
+        .args(["--user", "restart", "wibud.service"])
+        .status();
+
+    if also_sync {
+        run_sync(Some(&repo), false)?;
+    }
     Ok(())
 }
 
@@ -120,6 +384,9 @@ fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Doctor => run_doctor(),
         Cmd::Install { dry_run, drop_tcc_tray } => run_install(dry_run, drop_tcc_tray),
+        Cmd::Sync { repo, dry_run } => run_sync(repo.as_deref(), dry_run),
+        Cmd::Capture { repo } => run_capture(repo.as_deref()),
+        Cmd::Update { repo, sync } => run_update(repo.as_deref(), sync),
     }
 }
 
@@ -139,5 +406,13 @@ mod tests {
         let no_spawn = patch_autostart_content(sample, true, false);
         assert!(!no_spawn.contains("tuxedo-control-center"));
         assert!(!no_spawn.contains("wibud"));
+    }
+
+    #[test]
+    fn roundtrips_home_templates() {
+        let orig = "import = [\"/home/luxion/.config/alacritty/sekaipop-colors.toml\"]";
+        let tpl = unrender_template(orig, "/home/luxion");
+        assert_eq!(tpl, "import = [\"{{HOME}}/.config/alacritty/sekaipop-colors.toml\"]");
+        assert_eq!(render_template(&tpl, "/home/alice"), "import = [\"/home/alice/.config/alacritty/sekaipop-colors.toml\"]");
     }
 }

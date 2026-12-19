@@ -1,0 +1,29 @@
+    layout {
+        gaps 16 // Gap between windows
+        center-focused-column "never"
+
+        background-color "transparent" // Let skwd-wall / SekaiPop render behind windows
+
+        preset-column-widths {
+            proportion 0.33333
+            proportion 0.5
+            proportion 0.66667
+        }
+
+        focus-ring { // sekaipop:apptheme:niri
+            width 3
+            active-gradient from="#6ee6e3" to="#b2c8e8" angle=45
+            inactive-color "#166d6c"
+        }
+
+        shadow { // sekaipop:niri:shadow
+            on
+            softness 32
+            spread 4
+            offset x=0 y=8
+            color "#80d5d348"
+            inactive-color "#090f0f88"
+        }
+
+        struts {}
+    }
