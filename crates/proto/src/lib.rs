@@ -1,0 +1,214 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+pub fn daemon_socket_path() -> PathBuf {
+    runtime_dir().join("wibu-shell.sock")
+}
+
+pub fn ui_socket_path() -> PathBuf {
+    runtime_dir().join("wibu-ui.sock")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Request {
+    Ping,
+    NiriSnapshot,
+    NiriFocusWorkspace { id: u64 },
+    NiriFocusWindow { id: u64 },
+    LaptopStatus,
+    LaptopSetMode { mode: String },
+    LaptopSetFan { fan_mode: String },
+    LaptopSetKbd { brightness: u8, r: u8, g: u8, b: u8 },
+    LaptopSetFnLock { enabled: bool },
+    LaptopSetCharge { start: u8, end: u8 },
+    LaptopSetBrightness { percent: u8 },
+    ThemePalette,
+    ThemeSync,
+    UiShow { panel: String, title: Option<String>, value: Option<u8> },
+    UiClose { panel: Option<String> },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Response {
+    Pong { version: String, uptime_secs: u64 },
+    NiriSnapshot(NiriSnapshot),
+    LaptopStatus(LaptopStatus),
+    ThemePalette(ThemePalette),
+    Ok { message: String },
+    Error { message: String },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NiriWorkspaceInfo {
+    pub id: u64,
+    pub idx: u8,
+    pub name: Option<String>,
+    pub output: Option<String>,
+    pub is_active: bool,
+    pub is_focused: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NiriWindowInfo {
+    pub id: u64,
+    pub title: Option<String>,
+    pub app_id: Option<String>,
+    pub workspace_id: Option<u64>,
+    pub is_focused: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NiriSnapshot {
+    pub connected: bool,
+    pub focused_output: Option<String>,
+    pub overview_open: bool,
+    pub workspaces: Vec<NiriWorkspaceInfo>,
+    pub windows: Vec<NiriWindowInfo>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaptopStatus {
+    pub tccd_available: bool,
+    pub tccd_version: String,
+    pub mode: String,
+    pub ppd_profile: String,
+    pub epp: String,
+    #[serde(rename = "cpuMaxGHz")]
+    pub cpu_max_ghz: f64,
+    #[serde(rename = "cpuHwMaxGHz")]
+    pub cpu_hw_max_ghz: f64,
+    pub active_profile_id: String,
+    pub active_profile_name: String,
+    pub odm_profile: String,
+    pub fan_mode: String,
+    pub fan_profile_name: String,
+    pub fan_min_speed: i64,
+    pub telemetry: TelemetryInfo,
+    pub keyboard: KeyboardInfo,
+    pub battery: BatteryThresholds,
+    pub webcam: WebcamInfo,
+    pub power_supply: PowerSupplyInfo,
+    pub backlight: BacklightInfo,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetryInfo {
+    pub cpu_temp: i64,
+    pub cpu_fan: i64,
+    pub cpu_power_w: f64,
+    pub cpu_max_w: i64,
+    pub gpu_temp: i64,
+    pub gpu_fan: i64,
+    pub gpu_power_w: f64,
+    pub gpu_max_w: i64,
+    #[serde(rename = "gpuClockMHz")]
+    pub gpu_clock_mhz: i64,
+    #[serde(rename = "gpuMaxClockMHz")]
+    pub gpu_max_clock_mhz: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyboardInfo {
+    pub available: bool,
+    pub max_brightness: i64,
+    pub brightness: i64,
+    pub red: i64,
+    pub green: i64,
+    pub blue: i64,
+    pub mode: i64,
+    pub fn_lock_supported: bool,
+    pub fn_lock: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatteryThresholds {
+    pub charge_start: i64,
+    pub charge_end: i64,
+    pub start_choices: Vec<i64>,
+    pub end_choices: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebcamInfo {
+    pub available: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerSupplyInfo {
+    pub ac_online: bool,
+    pub battery_capacity: i64,
+    pub battery_status: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BacklightInfo {
+    pub available: bool,
+    pub percent: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemePalette {
+    pub bg: String,
+    pub surface: String,
+    pub surface_mid: String,
+    pub surface_high: String,
+    pub fg: String,
+    pub muted: String,
+    pub muted_hi: String,
+    pub border: String,
+    pub primary: String,
+    pub on_primary: String,
+    pub primary_cont: String,
+    pub secondary: String,
+    pub secondary_cont: String,
+    pub tertiary: String,
+    pub red: String,
+    pub green: String,
+    pub yellow: String,
+    pub blue: String,
+    pub magenta: String,
+    pub cyan: String,
+}
+
+impl Default for ThemePalette {
+    fn default() -> Self {
+        Self {
+            bg: "#090f0f".into(),
+            surface: "#0e1514".into(),
+            surface_mid: "#1a2120".into(),
+            surface_high: "#252b2b".into(),
+            fg: "#edf4f4".into(),
+            muted: "#889392".into(),
+            muted_hi: "#b7c2c1".into(),
+            border: "#3f4948".into(),
+            primary: "#80d5d3".into(),
+            on_primary: "#003736".into(),
+            primary_cont: "#00504f".into(),
+            secondary: "#b0ccca".into(),
+            secondary_cont: "#324b4a".into(),
+            tertiary: "#b2c8e8".into(),
+            red: "#e29197".into(),
+            green: "#8fd9a8".into(),
+            yellow: "#ebd194".into(),
+            blue: "#b2c8e8".into(),
+            magenta: "#d7a8e0".into(),
+            cyan: "#80d5d3".into(),
+        }
+    }
+}

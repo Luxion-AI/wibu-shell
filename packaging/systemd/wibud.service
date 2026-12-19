@@ -1,0 +1,13 @@
+[Unit]
+Description=Wibu-Shell Core Daemon (Niri IPC, Hardware D-Bus, Theme Sync)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/wibud
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

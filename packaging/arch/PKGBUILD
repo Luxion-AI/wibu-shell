@@ -1,0 +1,41 @@
+pkgname=wibu-shell
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Lightweight Rust + Iced Wayland desktop shell & hardware daemon for Niri"
+arch=('x86_64')
+url="https://github.com/Luxion-AI/wibu-shell"
+license=('GPL-3.0-or-later')
+depends=('niri' 'dbus' 'libpipewire' 'polkit' 'wl-clipboard' 'libnotify')
+makedepends=('cargo' 'pkgconf' 'wayland')
+optdepends=(
+    'tuxedo-control-center-bin: TUXEDO/Clevo fan, RGB & charge threshold D-Bus daemon (tccd)'
+    'power-profiles-daemon: Power profile integration'
+    'skwd-wall-v2: Animated wallpaper engine + Matugen color hook'
+    'matugen: Material You color extraction'
+    'quickshell: Optional SekaiPop QML frontend during Phase 1 hybrid mode'
+)
+source=()
+
+build() {
+    cd "$startdir/../.."
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR="$srcdir/target"
+    cargo build --release --locked --workspace
+}
+
+check() {
+    cd "$startdir/../.."
+    export CARGO_TARGET_DIR="$srcdir/target"
+    cargo test --release --locked --workspace
+}
+
+package() {
+    cd "$startdir/../.."
+    install -Dm755 "$srcdir/target/release/wibud" "$pkgdir/usr/bin/wibud"
+    install -Dm755 "$srcdir/target/release/wibu-ctl" "$pkgdir/usr/bin/wibu-ctl"
+    install -Dm755 "$srcdir/target/release/wibu-ui" "$pkgdir/usr/bin/wibu-ui"
+    install -Dm755 "$srcdir/target/release/wibu-setup" "$pkgdir/usr/bin/wibu-setup"
+
+    install -Dm644 packaging/systemd/wibud.service "$pkgdir/usr/lib/systemd/user/wibud.service"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
