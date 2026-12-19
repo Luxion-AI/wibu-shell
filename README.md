@@ -20,10 +20,17 @@ Built using a pragmatic **Hybrid → Standalone** migration path:
 
 ## Quick Start & Self-Update Workflow
 
+One-line installer (clones `~/Projects/wibu-shell`, builds release binaries, installs to `~/.local/bin`, enables `wibud.service`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Luxion-AI/wibu-shell/main/install.sh | bash
+```
+
+Or install from a local clone:
+
 ```sh
 git clone https://github.com/Luxion-AI/wibu-shell ~/Projects/wibu-shell
 cd ~/Projects/wibu-shell && ./install.sh
-systemctl --user daemon-reload && systemctl --user enable --now wibud.service
 ```
 
 Manage configs directly from your repo:
