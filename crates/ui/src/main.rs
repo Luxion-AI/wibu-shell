@@ -2,6 +2,9 @@ mod calc;
 mod config;
 mod ipc;
 mod launcher;
+mod phone_math;
+mod phone_renderer;
+mod phone_screen;
 mod theme;
 mod views;
 
@@ -13,7 +16,10 @@ use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer};
 use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 use iced_layershell::to_layer_message;
 use ipc::{fetch_all_sync, fetch_apps_sync, rpc};
-use launcher::{LauncherAction, LauncherState, view_launcher};
+use launcher::{LauncherFilter, LauncherState};
+use phone_math::{DEFAULT_PITCH, DEFAULT_YAW};
+use phone_renderer::PhoneUiEvent;
+use phone_screen::PhoneHit;
 use std::process::Command;
 use std::time::Duration;
 use views::{HubViewState, PowerAction, ViewAction, view_bar, view_hub, view_osd, view_powermenu};
@@ -91,10 +97,10 @@ pub fn main() -> Result<(), iced_layershell::Error> {
             events_transparent: false,
         },
         UiMode::Launcher => LayerShellSettings {
-            size: Some((496, 800)),
-            exclusive_zone: 0,
-            anchor: Anchor::Right | Anchor::Bottom,
-            margin: (0, 20, 20, 0),
+            size: Some((740, 840)),
+            exclusive_zone: -1,
+            anchor: Anchor::Bottom,
+            margin: (0, 0, 0, 0),
             layer: Layer::Overlay,
             keyboard_interactivity: KeyboardInteractivity::Exclusive,
             start_mode: StartMode::Active,
@@ -143,10 +149,11 @@ struct WibuApp {
 #[derive(Debug, Clone)]
 enum Message {
     Refresh,
+    TickLauncher,
     DataLoaded(ThemePalette, LaptopStatus, NiriSnapshot),
     LauncherLoaded(Vec<AppEntry>),
     Action(ViewAction),
-    Launcher(LauncherAction),
+    PhoneUi(PhoneUiEvent),
     IcedEvent(iced::Event),
     Close,
 }
@@ -155,7 +162,7 @@ impl WibuApp {
     fn new(mode: UiMode) -> (Self, Task<Message>) {
         let ui_cfg = load_ui_config();
         let (palette, laptop, niri) = fetch_all_sync();
-        let launcher = LauncherState::new(Vec::new());
+        let launcher = LauncherState::new(Vec::new(), &palette, ui_cfg.depth_effect == "flat");
         let osd_ms = ui_cfg.osd_timeout_ms;
         let initial_tilt = match ui_cfg.depth_effect.as_str() {
             "flat" => 0.0,
@@ -166,10 +173,9 @@ impl WibuApp {
             UiMode::Osd { .. } => {
                 Task::perform(tokio::time::sleep(Duration::from_millis(osd_ms)), |_| Message::Close)
             }
-            UiMode::Launcher => Task::batch([
-                iced::widget::operation::focus(launcher.input_id.clone()),
-                Task::perform(async { fetch_apps_sync() }, Message::LauncherLoaded),
-            ]),
+            UiMode::Launcher => {
+                Task::perform(async { fetch_apps_sync() }, Message::LauncherLoaded)
+            }
             _ => Task::none(),
         };
         (
@@ -195,6 +201,10 @@ impl WibuApp {
                 let tick = iced::time::every(Duration::from_secs(2)).map(|_| Message::Refresh);
                 Subscription::batch([events, tick])
             }
+            UiMode::Launcher => {
+                let tick = iced::time::every(Duration::from_secs(1)).map(|_| Message::TickLauncher);
+                Subscription::batch([events, tick])
+            }
             _ => events,
         }
     }
@@ -205,62 +215,69 @@ impl WibuApp {
             Message::Refresh => Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
                 Message::DataLoaded(p, l, n)
             }),
+            Message::TickLauncher => {
+                self.launcher.tick_metrics(&self.palette);
+                Task::none()
+            }
             Message::DataLoaded(p, l, n) => {
                 self.palette = p;
                 self.laptop = l;
                 self.niri = n;
                 self.cache.clear();
+                if matches!(self.mode, UiMode::Launcher) {
+                    self.launcher.redraw_screen(&self.palette);
+                }
                 Task::none()
             }
             Message::LauncherLoaded(apps) => {
-                self.launcher.set_apps(apps);
+                self.launcher.set_apps(apps, &self.palette);
                 Task::none()
             }
-            Message::Launcher(act) => match act {
-                LauncherAction::QueryChanged(q) => {
-                    self.launcher.query = q;
-                    self.launcher.selected_idx = 0;
-                    Task::none()
-                }
-                LauncherAction::FilterSelected(f) => {
-                    self.launcher.filter = f;
-                    self.launcher.selected_idx = 0;
-                    self.launcher.clamp_selection();
-                    iced::widget::operation::focus(self.launcher.input_id.clone())
-                }
-                LauncherAction::ActivateIndex(idx) => {
-                    self.launcher.selected_idx = idx;
-                    if let Some(id) = self.launcher.selected_entry().map(|e| e.id.clone()) {
-                        let _ = rpc(&Request::LauncherLaunch { id });
-                        std::process::exit(0);
+            Message::PhoneUi(ev) => {
+                match ev {
+                    PhoneUiEvent::HoverFace(face) => {
+                        self.launcher.handle_hover(face, &self.palette);
                     }
-                    Task::none()
-                }
-                LauncherAction::LaunchSelected => {
-                    if let Some(id) = self.launcher.selected_entry().map(|e| e.id.clone()) {
-                        let _ = rpc(&Request::LauncherLaunch { id });
-                        std::process::exit(0);
+                    PhoneUiEvent::ScrollWheel(dy) => {
+                        self.launcher.handle_scroll(dy, &self.palette);
                     }
-                    if let Some(res) = calc::evaluate_calc(&self.launcher.query) {
-                        let _ = Command::new("wl-copy").arg(&res).spawn();
-                        std::process::exit(0);
-                    }
-                    Task::none()
+                    PhoneUiEvent::ClickFace(fx, fy) => match self.launcher.hit_test_face(fx, fy) {
+                        PhoneHit::FilterWeb => {
+                            self.launcher.filter = self.launcher.filter.toggle(LauncherFilter::Web);
+                            self.launcher.selected_idx = 0;
+                            self.launcher.scroll_y = 0.0;
+                            self.launcher.clamp_selection();
+                            self.launcher.redraw_screen(&self.palette);
+                        }
+                        PhoneHit::FilterNiri => {
+                            self.launcher.filter = self.launcher.filter.toggle(LauncherFilter::Panel);
+                            self.launcher.selected_idx = 0;
+                            self.launcher.scroll_y = 0.0;
+                            self.launcher.clamp_selection();
+                            self.launcher.redraw_screen(&self.palette);
+                        }
+                        PhoneHit::ClearSearch => {
+                            self.launcher.query.clear();
+                            self.launcher.selected_idx = 0;
+                            self.launcher.scroll_y = 0.0;
+                            self.launcher.key_nav = false;
+                            self.launcher.redraw_screen(&self.palette);
+                        }
+                        PhoneHit::CalcCard(res) => {
+                            let _ = Command::new("wl-copy").arg(&res).spawn();
+                            std::process::exit(0);
+                        }
+                        PhoneHit::AppTile(idx) => {
+                            self.launcher.selected_idx = idx;
+                            if let Some(id) = self.launcher.selected_entry().map(|e| e.id.clone()) {
+                                let _ = rpc(&Request::LauncherLaunch { id });
+                                std::process::exit(0);
+                            }
+                        }
+                        PhoneHit::SearchBox | PhoneHit::None => {}
+                    },
                 }
-                LauncherAction::CopyCalc(res) => {
-                    let _ = Command::new("wl-copy").arg(&res).spawn();
-                    std::process::exit(0);
-                }
-                LauncherAction::Tilt(t) => {
-                    self.depth_tilt = if self.ui_cfg.depth_effect == "flat" {
-                        0.0
-                    } else {
-                        t.clamp(-1.0, 1.0)
-                    };
-                    self.cache.clear();
-                    Task::none()
-                }
-                LauncherAction::Close => std::process::exit(0),
+                Task::none()
             }
             Message::Action(act) => match act {
                 ViewAction::SetPowerMode(m) => {
@@ -363,7 +380,7 @@ impl WibuApp {
                 ViewAction::Close => std::process::exit(0),
             },
             Message::IcedEvent(ev) => {
-                if let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) = ev {
+                if let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. }) = ev {
                     match &self.mode {
                         UiMode::PowerMenu => match key.as_ref() {
                             keyboard::Key::Named(keyboard::key::Named::Escape) => std::process::exit(0),
@@ -386,47 +403,99 @@ impl WibuApp {
                             }
                             _ => {}
                         },
-                        UiMode::Launcher => match key {
+                        UiMode::Launcher => match key.as_ref() {
                             keyboard::Key::Named(keyboard::key::Named::Escape) => {
                                 if !self.launcher.query.is_empty() {
                                     self.launcher.query.clear();
                                     self.launcher.selected_idx = 0;
+                                    self.launcher.scroll_y = 0.0;
+                                    self.launcher.key_nav = false;
+                                    self.launcher.redraw_screen(&self.palette);
                                 } else {
                                     std::process::exit(0);
                                 }
                             }
+                            keyboard::Key::Named(keyboard::key::Named::Backspace) => {
+                                if !self.launcher.query.is_empty() {
+                                    self.launcher.query.pop();
+                                    self.launcher.selected_idx = 0;
+                                    self.launcher.scroll_y = 0.0;
+                                    self.launcher.key_nav = !self.launcher.query.is_empty();
+                                    self.launcher.clamp_selection();
+                                    self.launcher.redraw_screen(&self.palette);
+                                }
+                            }
                             keyboard::Key::Named(keyboard::key::Named::Tab) => {
-                                let next = self.launcher.filter.next();
-                                return self.update(Message::Launcher(LauncherAction::FilterSelected(next)));
+                                self.launcher.filter = self.launcher.filter.next();
+                                self.launcher.selected_idx = 0;
+                                self.launcher.scroll_y = 0.0;
+                                self.launcher.clamp_selection();
+                                self.launcher.redraw_screen(&self.palette);
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Enter) => {
+                                if let Some(id) = self.launcher.selected_entry().map(|e| e.id.clone()) {
+                                    let _ = rpc(&Request::LauncherLaunch { id });
+                                    std::process::exit(0);
+                                }
+                                if let Some(res) = calc::evaluate_calc(&self.launcher.query) {
+                                    let _ = Command::new("wl-copy").arg(&res).spawn();
+                                    std::process::exit(0);
+                                }
                             }
                             keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
-                                if self.launcher.query.is_empty() {
-                                    self.launcher.move_selection(-1, 0);
+                                if modifiers.alt() {
+                                    self.launcher.pose.yaw = (self.launcher.pose.yaw - 11.0).clamp(-36.0, 36.0);
+                                    self.cache.clear();
+                                } else {
+                                    self.launcher.move_selection(-1, 0, &self.palette);
                                 }
                             }
                             keyboard::Key::Named(keyboard::key::Named::ArrowRight) => {
-                                if self.launcher.query.is_empty() {
-                                    self.launcher.move_selection(1, 0);
+                                if modifiers.alt() {
+                                    self.launcher.pose.yaw = (self.launcher.pose.yaw + 11.0).clamp(-36.0, 36.0);
+                                    self.cache.clear();
+                                } else {
+                                    self.launcher.move_selection(1, 0, &self.palette);
                                 }
                             }
                             keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
-                                if self.launcher.query.is_empty() {
-                                    self.launcher.move_selection(0, -1);
+                                if modifiers.alt() {
+                                    self.launcher.pose.pitch = (self.launcher.pose.pitch - 6.0).clamp(0.0, 30.0);
+                                    self.cache.clear();
                                 } else {
-                                    self.launcher.move_selection(-1, 0);
+                                    self.launcher.move_selection(0, -1, &self.palette);
                                 }
                             }
                             keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
-                                if self.launcher.query.is_empty() {
-                                    self.launcher.move_selection(0, 1);
+                                if modifiers.alt() {
+                                    self.launcher.pose.pitch = (self.launcher.pose.pitch + 6.0).clamp(0.0, 30.0);
+                                    self.cache.clear();
                                 } else {
-                                    self.launcher.move_selection(1, 0);
+                                    self.launcher.move_selection(0, 1, &self.palette);
                                 }
                             }
-                            keyboard::Key::Named(keyboard::key::Named::Enter) => {
-                                return self.update(Message::Launcher(LauncherAction::LaunchSelected));
+                            keyboard::Key::Character("0") if modifiers.alt() => {
+                                self.launcher.pose.yaw = DEFAULT_YAW;
+                                self.launcher.pose.pitch = DEFAULT_PITCH;
+                                self.cache.clear();
                             }
-                            _ => {}
+                            _ => {
+                                if !modifiers.control()
+                                    && !modifiers.alt()
+                                    && !modifiers.logo()
+                                    && let Some(t) = text.as_deref()
+                                {
+                                    let added: String = t.chars().filter(|c| !c.is_control()).collect();
+                                    if !added.is_empty() {
+                                        self.launcher.query.push_str(&added);
+                                        self.launcher.selected_idx = 0;
+                                        self.launcher.scroll_y = 0.0;
+                                        self.launcher.key_nav = true;
+                                        self.launcher.clamp_selection();
+                                        self.launcher.redraw_screen(&self.palette);
+                                    }
+                                }
+                            }
                         },
                         _ => {}
                     }
@@ -440,14 +509,10 @@ impl WibuApp {
 
     fn view(&self) -> Element<'_, Message> {
         match &self.mode {
-            UiMode::Launcher => view_launcher(
-                &self.launcher,
-                &self.palette,
-                self.depth_tilt,
-                &self.ui_cfg.depth_effect,
-                &self.cache,
-            )
-            .map(Message::Launcher),
+            UiMode::Launcher => self
+                .launcher
+                .view(&self.palette, &self.cache)
+                .map(Message::PhoneUi),
             UiMode::Osd { title, value } => view_osd(&self.palette, title, *value, &self.cache),
             UiMode::PowerMenu => view_powermenu(&self.palette, &self.cache, Message::Action),
             UiMode::Bar => view_bar(&self.palette, &self.laptop, &self.niri, &self.cache, Message::Action),

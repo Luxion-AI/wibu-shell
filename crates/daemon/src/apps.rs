@@ -202,13 +202,16 @@ fn active_icon_themes() -> Vec<String> {
                 && let Some((_, val)) = rest.split_once('=')
             {
                 let t = val.trim().trim_matches('"').trim_matches('\'');
-                if !t.is_empty() {
+                // Bright phone screen needs dark-ink monochrome icons (prefer breeze over breeze-dark)
+                if t == "breeze-dark" {
+                    themes.push("breeze".to_string());
+                } else if !t.is_empty() {
                     themes.push(t.to_string());
                 }
             }
         }
     }
-    for fallback in ["breeze-dark", "breeze", "Papirus", "Papirus-Dark", "Tela", "hicolor"] {
+    for fallback in ["breeze", "Papirus", "Tela", "hicolor", "breeze-dark", "Papirus-Dark"] {
         if !themes.iter().any(|t| t == fallback) {
             themes.push(fallback.to_string());
         }
