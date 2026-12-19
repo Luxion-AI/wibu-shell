@@ -107,3 +107,169 @@ pub fn read_proc_net_totals() -> (u64, u64) {
     }
     (rx, tx)
 }
+
+#[derive(Debug, Clone)]
+pub struct CalendarInfo {
+    pub month_year: String,
+    pub today: u32,
+    pub days_in_month: u32,
+    pub first_weekday_mon0: u32,
+}
+
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn month_days(year: i32, month1: i32) -> u32 {
+    match month1 {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+pub fn local_calendar_info() -> CalendarInfo {
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return CalendarInfo {
+                month_year: "Calendar".into(),
+                today: 1,
+                days_in_month: 31,
+                first_weekday_mon0: 0,
+            };
+        }
+        let year = tm.tm_year + 1900;
+        let month1 = tm.tm_mon + 1;
+        let today = tm.tm_mday.max(1) as u32;
+        let days_in_month = month_days(year, month1);
+
+        let mut first = tm;
+        first.tm_mday = 1;
+        first.tm_hour = 12;
+        libc::mktime(&mut first);
+        // tm_wday: 0=Sun..6=Sat -> Mon=0..Sun=6
+        let first_weekday_mon0 = ((first.tm_wday + 6) % 7) as u32;
+
+        let mut buf = [0u8; 32];
+        let len = libc::strftime(
+            buf.as_mut_ptr() as *mut libc::c_char,
+            buf.len(),
+            c"%B %Y".as_ptr(),
+            &tm,
+        );
+        let month_year = if len == 0 {
+            format!("{month1}/{year}")
+        } else {
+            String::from_utf8_lossy(&buf[..len]).to_string()
+        };
+
+        CalendarInfo {
+            month_year,
+            today,
+            days_in_month,
+            first_weekday_mon0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ActiveAppIcon {
+    Png(iced::widget::image::Handle),
+    Svg(iced::widget::svg::Handle),
+    None,
+}
+
+pub fn match_app_icon_path(apps: &[wibu_proto::AppEntry], app_id: &str) -> Option<String> {
+    let needle = app_id.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let needle_short = needle.rsplit('.').next().unwrap_or(&needle);
+
+    let pick = |pred: &dyn Fn(&wibu_proto::AppEntry) -> bool| -> Option<String> {
+        apps.iter()
+            .find(|a| a.icon_path.is_some() && pred(a))
+            .and_then(|a| a.icon_path.clone())
+    };
+
+    // 1. Exact id / name match
+    if let Some(p) = pick(&|a| {
+        let id = a.id.to_ascii_lowercase();
+        let nm = a.name.to_ascii_lowercase();
+        id == needle || id == format!("{needle}.desktop") || nm == needle
+    }) {
+        return Some(p);
+    }
+    // 2. Exec binary basename match (e.g., "firefox" -> "/usr/bin/firefox")
+    if let Some(p) = pick(&|a| {
+        a.exec
+            .first()
+            .and_then(|e| std::path::Path::new(e).file_name())
+            .and_then(|f| f.to_str())
+            .map(|s| s.eq_ignore_ascii_case(&needle) || s.eq_ignore_ascii_case(needle_short))
+            .unwrap_or(false)
+    }) {
+        return Some(p);
+    }
+    // 3. Reverse-DNS suffix / substring fallback
+    pick(&|a| {
+        let id = a.id.to_ascii_lowercase();
+        let nm = a.name.to_ascii_lowercase();
+        id.ends_with(&format!(".{needle_short}.desktop"))
+            || id.ends_with(&format!(".{needle_short}"))
+            || nm.contains(needle_short)
+            || id.contains(needle_short)
+    })
+}
+
+pub fn load_app_icon_handle(path: &str) -> ActiveAppIcon {
+    let p = std::path::Path::new(path);
+    if !p.is_file() {
+        return ActiveAppIcon::None;
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "svg" {
+        ActiveAppIcon::Svg(iced::widget::svg::Handle::from_path(p))
+    } else {
+        ActiveAppIcon::Png(iced::widget::image::Handle::from_path(p))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wibu_proto::{AppEntry, AppKind};
+
+    #[test]
+    fn matches_real_app_icons() {
+        let apps = vec![AppEntry {
+            id: "org.mozilla.firefox.desktop".into(),
+            name: "Firefox".into(),
+            kind: AppKind::Desktop,
+            icon_path: Some("/usr/share/icons/hicolor/scalable/apps/firefox.svg".into()),
+            keywords: String::new(),
+            exec: vec!["/usr/bin/firefox".into()],
+            working_dir: None,
+            launch_count: 3,
+        }];
+        assert_eq!(
+            match_app_icon_path(&apps, "firefox").as_deref(),
+            Some("/usr/share/icons/hicolor/scalable/apps/firefox.svg")
+        );
+        assert_eq!(month_days(2024, 2), 29);
+        assert_eq!(month_days(2026, 2), 28);
+    }
+}

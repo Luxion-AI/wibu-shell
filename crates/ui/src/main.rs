@@ -12,7 +12,7 @@ mod power_screen;
 mod sticker_ui;
 mod theme;
 
-use config::{UiConfig, load_ui_config};
+use config::{ActiveAppIcon, UiConfig, load_ui_config};
 use desktop_info::{DesktopExtras, gather_extras, refresh_weather_cache_if_stale};
 use hub_screen::{HubHit, HubPhoneState};
 use iced::keyboard;
@@ -30,7 +30,7 @@ use phone_screen::PhoneHit;
 use power_screen::PowerPhoneState;
 use std::process::Command;
 use std::time::Duration;
-use sticker_ui::{OsdState, PowerAction, ViewAction, view_bar, view_osd};
+use sticker_ui::{BarPopup, BarViewArgs, OsdState, PowerAction, ViewAction, view_bar, view_osd};
 use wibu_proto::{AppEntry, LaptopStatus, NiriSnapshot, Request, ThemePalette};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +183,8 @@ struct WibuApp {
     laptop: LaptopStatus,
     niri: NiriSnapshot,
     extras: DesktopExtras,
+    active_icon: ActiveAppIcon,
+    bar_popup: BarPopup,
     launcher: LauncherState,
     hub: HubPhoneState,
     power: PowerPhoneState,
@@ -254,6 +256,8 @@ impl WibuApp {
                 laptop,
                 niri,
                 extras,
+                active_icon: ActiveAppIcon::None,
+                bar_popup: BarPopup::None,
                 launcher,
                 hub,
                 power,
@@ -668,6 +672,61 @@ impl WibuApp {
                         Message::ExtrasLoaded,
                     )
                 }
+                ViewAction::MediaPrev => Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| {
+                            let _ = Command::new("playerctl").arg("previous").status();
+                            gather_extras()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    Message::ExtrasLoaded,
+                ),
+                ViewAction::MediaNext => Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| {
+                            let _ = Command::new("playerctl").arg("next").status();
+                            gather_extras()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    Message::ExtrasLoaded,
+                ),
+                ViewAction::ToggleMic => {
+                    self.extras.mic_muted = !self.extras.mic_muted;
+                    Task::perform(
+                        async {
+                            tokio::task::spawn_blocking(|| {
+                                let _ = Command::new("wpctl")
+                                    .args(["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
+                                    .status();
+                                gather_extras()
+                            })
+                            .await
+                            .unwrap_or_default()
+                        },
+                        Message::ExtrasLoaded,
+                    )
+                }
+                ViewAction::CyclePowerMode => {
+                    let next = match self.laptop.mode.as_str() {
+                        "battery" => "balanced",
+                        "balanced" => "performance",
+                        _ => "battery",
+                    }
+                    .to_string();
+                    self.update(Message::Action(ViewAction::SetPowerMode(next)))
+                }
+                ViewAction::ToggleBarPopup(next) => {
+                    self.bar_popup = if self.bar_popup == next {
+                        BarPopup::None
+                    } else {
+                        next
+                    };
+                    Task::none()
+                }
                 ViewAction::RunCommand(cmd) => {
                     run_desktop_cmd(cmd);
                     Task::none()
@@ -763,11 +822,15 @@ impl WibuApp {
                 .view(&self.palette, &self.cache)
                 .map(Message::PowerUi),
             UiMode::Bar => view_bar(
-                &self.palette,
-                &self.laptop,
-                &self.niri,
-                &self.extras,
-                self.eq_phase,
+                BarViewArgs {
+                    palette: &self.palette,
+                    laptop: &self.laptop,
+                    niri: &self.niri,
+                    extras: &self.extras,
+                    active_icon: &self.active_icon,
+                    eq_phase: self.eq_phase,
+                    popup: self.bar_popup,
+                },
                 Message::Action,
             ),
         }
@@ -1033,13 +1096,28 @@ fn toggle_existing_instance(mode: &UiMode) -> bool {
 pub(crate) fn run_desktop_cmd(cmd: &str) {
     match cmd {
         "screenshot" => {
+            // Use SekaiPop's exact region screenshot command first, fallback to grim+slurp+wl-copy.
             let _ = Command::new("sh")
-                .args(["-c", "grim -g \"$(slurp)\" - | wl-copy"])
+                .args([
+                    "-c",
+                    "qs -c sekaipop ipc call region screenshot || (dir=\"$HOME/Pictures/Screenshots\"; mkdir -p \"$dir\"; f=\"$dir/$(date +%Y-%m-%d_%H-%M-%S).png\"; grim -g \"$(slurp)\" \"$f\" && wl-copy < \"$f\")",
+                ])
                 .spawn();
         }
         "picker" => {
             let _ = Command::new("sh")
-                .args(["-c", "hyprpicker -a || wl-color-picker"])
+                .args([
+                    "-c",
+                    "sh \"$HOME/sekaipop-niri/sekaipop/scripts/niri/pick-color.sh\" copy || hyprpicker -a",
+                ])
+                .spawn();
+        }
+        "record" => {
+            let _ = Command::new("sh")
+                .args([
+                    "-c",
+                    "qs -c sekaipop ipc call region toggleRecord || (pkill -INT wf-recorder || (dir=\"$HOME/Videos/Recordings\"; mkdir -p \"$dir\"; g=$(slurp) && wf-recorder -g \"$g\" -f \"$dir/$(date +%Y-%m-%d_%H-%M-%S).mp4\"))",
+                ])
                 .spawn();
         }
         "overview" => {
@@ -1047,7 +1125,10 @@ pub(crate) fn run_desktop_cmd(cmd: &str) {
         }
         "wallpapers" => {
             let _ = Command::new("sh")
-                .args(["-c", "qs -c sekaipop ipc call wallpaper toggle || skwd-wall"])
+                .args([
+                    "-c",
+                    "qs -c sekaipop ipc call wallpaperpicker toggle || skwd-wall",
+                ])
                 .spawn();
         }
         "lock" => run_power_action(PowerAction::Lock),

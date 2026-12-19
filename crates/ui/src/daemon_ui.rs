@@ -1,4 +1,6 @@
-use crate::config::{UiConfig, load_ui_config};
+use crate::config::{
+    ActiveAppIcon, UiConfig, load_app_icon_handle, load_ui_config, match_app_icon_path,
+};
 use crate::desktop_info::{DesktopExtras, gather_extras, refresh_weather_cache_if_stale};
 use crate::hub_screen::{HubHit, HubPhoneState};
 use crate::ipc::{fetch_all_sync, fetch_apps_sync, rpc};
@@ -6,7 +8,7 @@ use crate::launcher::{LauncherFilter, LauncherState};
 use crate::phone_renderer::PhoneUiEvent;
 use crate::phone_screen::PhoneHit;
 use crate::power_screen::PowerPhoneState;
-use crate::sticker_ui::{OsdState, ViewAction, view_bar, view_osd};
+use crate::sticker_ui::{BarPopup, BarViewArgs, OsdState, ViewAction, view_bar, view_osd};
 use crate::{handle_hub_key, handle_launcher_key, handle_power_key, run_desktop_cmd, run_power_action};
 use iced::futures::SinkExt;
 use iced::keyboard;
@@ -20,7 +22,7 @@ use iced_layershell::reexport::{
 };
 use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 use iced_layershell::to_layer_message;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -34,6 +36,7 @@ const HUB_SZ: (u32, u32) = (920, 560);
 const POWER_SZ: (u32, u32) = (1360, 1080);
 const OSD_SZ: (u32, u32) = (400, 176);
 const BAR_SZ: (u32, u32) = (1896, 54);
+const BAR_POPUP_H: u32 = 326;
 const BAR_ACTIVE_TOP: i32 = 4;
 const BAR_HIDDEN_TOP: i32 = -64;
 const BAR_OPEN_SECS: f32 = 0.26;
@@ -52,6 +55,8 @@ enum DaemonMsg {
     RefreshHub,
     RefreshExtras,
     RefreshWeather,
+    NiriEvent,
+    NiriLoaded(NiriSnapshot),
     DataLoaded(ThemePalette, LaptopStatus, NiriSnapshot),
     ExtrasLoaded(DesktopExtras),
     AppsRefreshed(Vec<AppEntry>),
@@ -86,9 +91,12 @@ struct WibuUiDaemon {
     power_opened_at: Option<Instant>,
     osd_vis: bool,
     bar_vis: bool,
+    bar_popup: BarPopup,
     bar_margin_top: i32,
     bar_open_started: Option<Instant>,
     bar_close_started: Option<Instant>,
+    active_icon_cache: HashMap<String, ActiveAppIcon>,
+    active_icon: ActiveAppIcon,
     osd_seq: u64,
     eq_phase: f32,
     launcher_cache: canvas::Cache,
@@ -243,9 +251,12 @@ impl WibuUiDaemon {
                 power_opened_at: None,
                 osd_vis: false,
                 bar_vis: false,
+                bar_popup: BarPopup::None,
                 bar_margin_top: BAR_HIDDEN_TOP,
                 bar_open_started: None,
                 bar_close_started: None,
+                active_icon_cache: HashMap::new(),
+                active_icon: ActiveAppIcon::None,
                 osd_seq: 0,
                 eq_phase: 0.0,
                 launcher_cache: canvas::Cache::default(),
@@ -272,6 +283,7 @@ impl WibuUiDaemon {
     fn subscription(&self) -> Subscription<DaemonMsg> {
         let mut subs = vec![
             Subscription::run(ui_ipc_stream),
+            Subscription::run(niri_event_stream),
             iced::time::every(Duration::from_secs(900)).map(|_| DaemonMsg::RefreshWeather),
         ];
 
@@ -301,8 +313,8 @@ impl WibuUiDaemon {
         }
 
         if self.hub_vis || self.bar_vis {
-            subs.push(iced::time::every(Duration::from_secs(2)).map(|_| DaemonMsg::RefreshHub));
-            subs.push(iced::time::every(Duration::from_secs(3)).map(|_| DaemonMsg::RefreshExtras));
+            subs.push(iced::time::every(Duration::from_secs(4)).map(|_| DaemonMsg::RefreshHub));
+            subs.push(iced::time::every(Duration::from_millis(2500)).map(|_| DaemonMsg::RefreshExtras));
         }
         if self.bar_vis && self.extras.media_playing {
             subs.push(iced::time::every(Duration::from_millis(125)).map(|_| DaemonMsg::EqTick));
@@ -347,12 +359,44 @@ impl WibuUiDaemon {
         park_surface(self.osd_id, -1, Some((0, 0, 0, 0)), false)
     }
 
+    fn refresh_active_icon(&mut self) {
+        let Some(app_id) = self
+            .niri
+            .windows
+            .iter()
+            .find(|w| w.is_focused)
+            .and_then(|w| w.app_id.as_deref())
+            .map(str::to_string)
+        else {
+            self.active_icon = ActiveAppIcon::None;
+            return;
+        };
+        if let Some(cached) = self.active_icon_cache.get(&app_id) {
+            self.active_icon = cached.clone();
+            return;
+        }
+        let icon = match_app_icon_path(&self.launcher.apps, &app_id)
+            .map(|p| load_app_icon_handle(&p))
+            .unwrap_or(ActiveAppIcon::None);
+        if !matches!(icon, ActiveAppIcon::None) {
+            self.active_icon_cache.insert(app_id, icon.clone());
+        }
+        self.active_icon = icon;
+    }
+
     fn hide_bar(&mut self) -> Task<DaemonMsg> {
         self.bar_vis = false;
+        self.bar_popup = BarPopup::None;
         self.bar_open_started = None;
         self.bar_close_started = None;
         self.bar_margin_top = BAR_HIDDEN_TOP;
-        park_surface(self.bar_id, 0, Some((BAR_HIDDEN_TOP, 12, 0, 12)), true)
+        Task::batch([
+            Task::done(DaemonMsg::SizeChange {
+                id: self.bar_id,
+                size: BAR_SZ,
+            }),
+            park_surface(self.bar_id, 0, Some((BAR_HIDDEN_TOP, 12, 0, 12)), true),
+        ])
     }
 
     fn launch_app_async(id: String) -> Task<DaemonMsg> {
@@ -503,6 +547,7 @@ impl WibuUiDaemon {
                         self.bar_close_started = None;
                         self.bar_open_started = Some(Instant::now());
                         self.bar_margin_top = BAR_HIDDEN_TOP;
+                        self.refresh_active_icon();
                         let show = show_surface(
                             self.bar_id,
                             Layer::Top,
@@ -684,10 +729,41 @@ impl WibuUiDaemon {
                 },
                 DaemonMsg::ExtrasLoaded,
             ),
+            DaemonMsg::NiriEvent => {
+                if !self.bar_vis && !self.hub_vis {
+                    return Task::none();
+                }
+                Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| {
+                            match rpc(&Request::NiriSnapshot) {
+                                Ok(Response::NiriSnapshot(n)) => Some(n),
+                                _ => None,
+                            }
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    },
+                    |opt| match opt {
+                        Some(n) => DaemonMsg::NiriLoaded(n),
+                        None => DaemonMsg::Noop,
+                    },
+                )
+            }
+            DaemonMsg::NiriLoaded(n) => {
+                self.niri = n;
+                self.refresh_active_icon();
+                if self.hub_vis {
+                    self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                }
+                Task::none()
+            }
             DaemonMsg::DataLoaded(p, l, n) => {
                 self.palette = p;
                 self.laptop = l;
                 self.niri = n;
+                self.refresh_active_icon();
                 if self.launcher_vis {
                     self.launcher.redraw_screen(&self.palette);
                 }
@@ -711,6 +787,8 @@ impl WibuUiDaemon {
             }
             DaemonMsg::AppsRefreshed(apps) => {
                 self.launcher.set_apps(apps, &self.palette);
+                self.active_icon_cache.clear();
+                self.refresh_active_icon();
                 Task::none()
             }
             DaemonMsg::Action(act) => self.handle_view_action(act),
@@ -916,6 +994,13 @@ impl WibuUiDaemon {
                     {
                         self.hub.start_close_animation();
                         self.hub_cache.clear();
+                        return Task::none();
+                    }
+                    if self.bar_vis
+                        && self.bar_popup != BarPopup::None
+                        && matches!(key.as_ref(), keyboard::Key::Named(keyboard::key::Named::Escape))
+                    {
+                        return self.handle_view_action(ViewAction::ToggleBarPopup(BarPopup::None));
                     }
                 }
                 Task::none()
@@ -986,20 +1071,40 @@ impl WibuUiDaemon {
                     |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
                 )
             }
-            ViewAction::FocusWorkspace(id) => Task::perform(
-                async move {
-                    let _ = rpc(&Request::NiriFocusWorkspace { id });
-                    fetch_all_sync()
-                },
-                |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
-            ),
-            ViewAction::FocusWindow(id) => Task::perform(
-                async move {
-                    let _ = rpc(&Request::NiriFocusWindow { id });
-                    fetch_all_sync()
-                },
-                |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
-            ),
+            ViewAction::FocusWorkspace(id) => {
+                // Optimistic instant highlight before RPC completes
+                for ws in &mut self.niri.workspaces {
+                    ws.is_focused = ws.id == id;
+                    ws.is_active = ws.id == id;
+                }
+                self.refresh_active_icon();
+                if self.hub_vis {
+                    self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                }
+                Task::perform(
+                    async move {
+                        let _ = rpc(&Request::NiriFocusWorkspace { id });
+                        fetch_all_sync()
+                    },
+                    |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
+                )
+            }
+            ViewAction::FocusWindow(id) => {
+                for w in &mut self.niri.windows {
+                    w.is_focused = w.id == id;
+                }
+                self.refresh_active_icon();
+                if self.hub_vis {
+                    self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                }
+                Task::perform(
+                    async move {
+                        let _ = rpc(&Request::NiriFocusWindow { id });
+                        fetch_all_sync()
+                    },
+                    |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
+                )
+            }
             ViewAction::MediaToggle => {
                 self.extras.media_playing = !self.extras.media_playing;
                 self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
@@ -1014,6 +1119,83 @@ impl WibuUiDaemon {
                     },
                     DaemonMsg::ExtrasLoaded,
                 )
+            }
+            ViewAction::MediaPrev => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(|| {
+                        let _ = Command::new("playerctl").arg("previous").status();
+                        std::thread::sleep(Duration::from_millis(80));
+                        gather_extras()
+                    })
+                    .await
+                    .unwrap_or_default()
+                },
+                DaemonMsg::ExtrasLoaded,
+            ),
+            ViewAction::MediaNext => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(|| {
+                        let _ = Command::new("playerctl").arg("next").status();
+                        std::thread::sleep(Duration::from_millis(80));
+                        gather_extras()
+                    })
+                    .await
+                    .unwrap_or_default()
+                },
+                DaemonMsg::ExtrasLoaded,
+            ),
+            ViewAction::ToggleMic => {
+                self.extras.mic_muted = !self.extras.mic_muted;
+                Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| {
+                            let _ = Command::new("wpctl")
+                                .args(["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
+                                .status();
+                            gather_extras()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::ExtrasLoaded,
+                )
+            }
+            ViewAction::CyclePowerMode => {
+                let next = match self.laptop.mode.as_str() {
+                    "battery" => "balanced",
+                    "balanced" => "performance",
+                    _ => "battery",
+                }
+                .to_string();
+                self.handle_view_action(ViewAction::SetPowerMode(next))
+            }
+            ViewAction::ToggleBarPopup(next) => {
+                let target = if self.bar_popup == next {
+                    BarPopup::None
+                } else {
+                    next
+                };
+                self.bar_popup = target;
+                let h = if target == BarPopup::None {
+                    BAR_SZ.1
+                } else {
+                    BAR_POPUP_H
+                };
+                let resize = Task::batch([
+                    Task::done(DaemonMsg::SizeChange {
+                        id: self.bar_id,
+                        size: (BAR_SZ.0, h),
+                    }),
+                    Task::done(DaemonMsg::SetInputRegion {
+                        id: self.bar_id,
+                        callback: full_region(BAR_SZ.0 as i32, h as i32),
+                    }),
+                ]);
+                if target != BarPopup::None {
+                    Task::batch([resize, self.refresh_extras_task()])
+                } else {
+                    resize
+                }
             }
             ViewAction::RunCommand(cmd) => {
                 run_desktop_cmd(cmd);
@@ -1085,17 +1267,77 @@ impl WibuUiDaemon {
             view_osd(&self.palette, &self.osd, &self.osd_cache)
         } else if id == self.bar_id && self.bar_vis {
             view_bar(
-                &self.palette,
-                &self.laptop,
-                &self.niri,
-                &self.extras,
-                self.eq_phase,
+                BarViewArgs {
+                    palette: &self.palette,
+                    laptop: &self.laptop,
+                    niri: &self.niri,
+                    extras: &self.extras,
+                    active_icon: &self.active_icon,
+                    eq_phase: self.eq_phase,
+                    popup: self.bar_popup,
+                },
                 DaemonMsg::Action,
             )
         } else {
             Space::new().into()
         }
     }
+}
+
+fn find_niri_socket() -> Option<String> {
+    if let Ok(s) = std::env::var("NIRI_SOCKET")
+        && !s.is_empty()
+    {
+        return Some(s);
+    }
+    let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    let entries = std::fs::read_dir(runtime).ok()?;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with("niri.") && name.ends_with(".sock") {
+            return Some(e.path().to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+/// Real-time push stream straight from Niri's IPC EventStream (0ms polling delay, 0% idle CPU).
+fn niri_event_stream() -> impl iced::futures::Stream<Item = DaemonMsg> {
+    iced::stream::channel(
+        32,
+        |mut tx: iced::futures::channel::mpsc::Sender<DaemonMsg>| async move {
+            loop {
+                let Some(path) = find_niri_socket() else {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                };
+                let Ok(stream) = tokio::net::UnixStream::connect(&path).await else {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                };
+                let (rx_half, mut tx_half) = stream.into_split();
+                if tx_half.write_all(b"\"EventStream\"\n").await.is_err()
+                    || tx_half.flush().await.is_err()
+                {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+                let mut reader = BufReader::new(rx_half);
+                let mut line = String::new();
+                while let Ok(n) = reader.read_line(&mut line).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("{\"Workspace") || trimmed.starts_with("{\"Window") {
+                        let _ = tx.send(DaemonMsg::NiriEvent).await;
+                    }
+                    line.clear();
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        },
+    )
 }
 
 fn ui_ipc_stream() -> impl iced::futures::Stream<Item = DaemonMsg> {

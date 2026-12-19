@@ -1,4 +1,4 @@
-use crate::config::local_hm_and_date;
+use crate::config::{ActiveAppIcon, local_calendar_info, local_hm_and_date};
 use crate::desktop_info::DesktopExtras;
 use crate::theme::hex_color;
 use iced::mouse;
@@ -23,6 +23,15 @@ pub enum PowerAction {
     Monitor,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarPopup {
+    None,
+    Calendar,
+    Weather,
+    Resources,
+    Battery,
+}
+
 #[derive(Debug, Clone)]
 pub enum ViewAction {
     SetPowerMode(String),
@@ -34,6 +43,11 @@ pub enum ViewAction {
     FocusWindow(u64),
     Power(PowerAction),
     MediaToggle,
+    MediaPrev,
+    MediaNext,
+    ToggleMic,
+    CyclePowerMode,
+    ToggleBarPopup(BarPopup),
     RunCommand(&'static str),
     OpenLauncher,
     OpenHub,
@@ -761,24 +775,30 @@ fn sekai_pill<'a, M: Clone + 'a>(
 fn util_key<'a, M: Clone + 'a>(
     cp: &'static str,
     ink: Color,
+    active_bg: Option<Color>,
     hover_bg: Color,
     msg: M,
 ) -> Element<'a, M> {
-    button(ms_icon_box(cp, 17.5, ink, 26.0, 24.0))
-        .width(26)
+    button(ms_icon_box(cp, 17.0, ink, 24.0, 24.0))
+        .width(24)
         .height(24)
         .padding(0)
         .style(move |_, status| {
             let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let bg = if hov {
+                Some(Background::Color(active_bg.unwrap_or(hover_bg)))
+            } else {
+                active_bg.map(Background::Color)
+            };
             button::Style {
-                background: hov.then_some(Background::Color(hover_bg)),
+                background: bg,
                 border: Border {
-                    color: if hov {
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.25)
+                    color: if active_bg.is_some() || hov {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.30)
                     } else {
                         Color::TRANSPARENT
                     },
-                    width: if hov { 1.0 } else { 0.0 },
+                    width: if active_bg.is_some() || hov { 1.0 } else { 0.0 },
                     radius: 8.0.into(),
                 },
                 ..Default::default()
@@ -786,6 +806,347 @@ fn util_key<'a, M: Clone + 'a>(
         })
         .on_press(msg)
         .into()
+}
+
+fn mini_media_btn<'a, M: Clone + 'a>(cp: &'static str, ink: Color, msg: M) -> Element<'a, M> {
+    button(ms_icon_box(cp, 15.5, ink, 18.0, 20.0))
+        .width(18)
+        .height(20)
+        .padding(0)
+        .style(move |_, status| {
+            let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: hov.then_some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.14))),
+                border: Border {
+                    radius: 6.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        })
+        .on_press(msg)
+        .into()
+}
+
+pub struct BarViewArgs<'a> {
+    pub palette: &'a ThemePalette,
+    pub laptop: &'a LaptopStatus,
+    pub niri: &'a NiriSnapshot,
+    pub extras: &'a DesktopExtras,
+    pub active_icon: &'a ActiveAppIcon,
+    pub eq_phase: f32,
+    pub popup: BarPopup,
+}
+
+fn popup_card<'a, M: Clone + 'a>(
+    title: &'a str,
+    accent: Color,
+    dark: Color,
+    shadow_col: Color,
+    body: Element<'a, M>,
+    width: f32,
+    on_close: M,
+) -> Element<'a, M> {
+    let header = row![
+        container(text(title.to_string()).size(12.0).color(dark))
+            .padding([3, 10])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(accent)),
+                border: Border {
+                    color: dark,
+                    width: 2.0,
+                    radius: 999.0.into(),
+                },
+                ..Default::default()
+            }),
+        iced::widget::Space::new().width(Length::Fill),
+        button(ms_icon_box("\u{E5CD}", 15.0, dark, 22.0, 22.0))
+            .width(22)
+            .height(22)
+            .padding(0)
+            .style(move |_, status| {
+                let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(if hov { accent } else { Color::WHITE })),
+                    border: Border {
+                        color: dark,
+                        width: 1.8,
+                        radius: 999.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(on_close),
+    ]
+    .align_y(Alignment::Center);
+
+    let inner = container(column![header, body].spacing(10))
+        .padding([12, 14])
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::from_rgb8(0xf4, 0xfa, 0xf8))),
+            border: Border {
+                color: dark,
+                width: 2.0,
+                radius: 16.0.into(),
+            },
+            ..Default::default()
+        });
+
+    container(inner)
+        .width(width)
+        .padding(4)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color::WHITE)),
+            border: Border {
+                color: dark,
+                width: 2.8,
+                radius: 20.0.into(),
+            },
+            shadow: Shadow {
+                color: shadow_col,
+                offset: Vector::new(0.0, 5.0),
+                blur_radius: 0.0,
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn build_bar_popup<'a, M: Clone + 'a>(
+    args: &BarViewArgs<'a>,
+    dark: Color,
+    shadow_col: Color,
+    mint: Color,
+    cyan: Color,
+    rose: Color,
+    map_msg: fn(ViewAction) -> M,
+) -> Option<Element<'a, M>> {
+    let close = map_msg(ViewAction::ToggleBarPopup(BarPopup::None));
+    match args.popup {
+        BarPopup::None => None,
+        BarPopup::Calendar => {
+            let cal = local_calendar_info();
+            let (hm, dt) = local_hm_and_date();
+            let mut grid = column![].spacing(3);
+            let mut hdr = row![].spacing(3);
+            for d in ["S", "S", "R", "K", "J", "S", "M"] {
+                hdr = hdr.push(
+                    container(text(d).size(10.5).color(Color::from_rgba(dark.r, dark.g, dark.b, 0.65)))
+                        .width(30)
+                        .center_x(30),
+                );
+            }
+            grid = grid.push(hdr);
+
+            let mut day = 1u32;
+            let mut slot = 0u32;
+            while day <= cal.days_in_month {
+                let mut wk = row![].spacing(3);
+                for _ in 0..7 {
+                    if slot < cal.first_weekday_mon0 || day > cal.days_in_month {
+                        wk = wk.push(iced::widget::Space::new().width(30).height(22));
+                    } else {
+                        let is_today = day == cal.today;
+                        wk = wk.push(
+                            container(
+                                text(format!("{day}"))
+                                    .size(11.0)
+                                    .color(dark)
+                                    .line_height(1.0)
+                                    .align_x(iced::alignment::Horizontal::Center)
+                                    .align_y(iced::alignment::Vertical::Center),
+                            )
+                            .width(30)
+                            .height(22)
+                            .center_x(30)
+                            .center_y(22)
+                            .style(move |_| container::Style {
+                                background: is_today.then_some(Background::Color(rose)),
+                                border: Border {
+                                    color: if is_today { dark } else { Color::TRANSPARENT },
+                                    width: if is_today { 1.8 } else { 0.0 },
+                                    radius: 999.0.into(),
+                                },
+                                ..Default::default()
+                            }),
+                        );
+                        day += 1;
+                    }
+                    slot += 1;
+                }
+                grid = grid.push(wk);
+            }
+            let body = column![
+                row![
+                    text(hm).size(22.0).color(dark),
+                    iced::widget::Space::new().width(Length::Fill),
+                    text(format!("{} · {dt}", cal.month_year)).size(11.5).color(dark),
+                ]
+                .align_y(Alignment::Center),
+                grid,
+            ]
+            .spacing(8);
+            let card = popup_card("CALENDAR", mint, dark, shadow_col, body.into(), 268.0, close);
+            Some(container(card).width(Length::Fill).center_x(Length::Fill).into())
+        }
+        BarPopup::Weather => {
+            let ex = args.extras;
+            let icon_cp = match ex.weather_kind.as_str() {
+                "sun" => "\u{E81A}",
+                "rain" => "\u{F176}",
+                _ => "\u{F15C}",
+            };
+            let body = column![
+                row![
+                    ms_icon_box(icon_cp, 38.0, dark, 44.0, 44.0),
+                    column![
+                        text(ex.weather_temp.clone()).size(24.0).color(dark).line_height(1.0),
+                        text(ex.weather_label.clone()).size(12.0).color(Color::from_rgba(dark.r, dark.g, dark.b, 0.78)),
+                    ]
+                    .spacing(2),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+                row![
+                    ms_icon_box("\u{F076}", 16.0, dark, 18.0, 18.0),
+                    text(format!("Terasa {}", ex.weather_feels)).size(11.5).color(dark),
+                    iced::widget::Space::new().width(8),
+                    ms_icon_box("\u{E798}", 16.0, dark, 18.0, 18.0),
+                    text(ex.weather_humidity.clone()).size(11.5).color(dark),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+                row![
+                    ms_icon_box("\u{EFD8}", 16.0, dark, 18.0, 18.0),
+                    text(format!("Angin {}  ·  Owabong Purbalingga", ex.weather_wind)).size(11.0).color(dark),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(8);
+            let card = popup_card("CUACA", cyan, dark, shadow_col, body.into(), 292.0, close);
+            Some(container(card).width(Length::Fill).center_x(Length::Fill).into())
+        }
+        BarPopup::Resources => {
+            let ex = args.extras;
+            let tel = &args.laptop.telemetry;
+            let stat_row = |ic: &'static str, lbl: &str, val: String| -> Element<'a, M> {
+                row![
+                    ms_icon_box(ic, 16.5, dark, 20.0, 20.0),
+                    text(lbl.to_string()).size(11.5).color(dark).width(Length::Fill),
+                    text(val).size(12.0).color(dark),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
+            };
+            let btop_btn = button(
+                container(text("Buka btop Monitor").size(11.5).color(dark))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
+            )
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(move |_, status| {
+                let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(if hov { mint } else { Color::WHITE })),
+                    border: Border { color: dark, width: 2.0, radius: 12.0.into() },
+                    ..Default::default()
+                }
+            })
+            .on_press(map_msg(ViewAction::RunCommand("monitor")));
+            let body = column![
+                stat_row("\u{E9E4}", "CPU Usage", format!("{}%", ex.cpu_pct)),
+                stat_row("\u{E322}", "Memory Usage", format!("{}%", ex.ram_pct)),
+                stat_row("\u{F076}", "CPU / GPU Temp", format!("{}°C / {}°C", tel.cpu_temp, tel.gpu_temp)),
+                stat_row("\u{F168}", "Fan Curve", args.laptop.fan_mode.clone()),
+                btop_btn,
+            ]
+            .spacing(7);
+            let card = popup_card("RESOURCES", mint, dark, shadow_col, body.into(), 272.0, close);
+            Some(container(card).width(Length::Fill).align_x(Alignment::End).padding([0, 12]).into())
+        }
+        BarPopup::Battery => {
+            let cap = args.laptop.power_supply.battery_capacity.clamp(0, 100);
+            let ac = args.laptop.power_supply.ac_online;
+            let mode = args.laptop.mode.as_str();
+            let mode_btn = |id: &'static str, lbl: &'static str| -> Element<'a, M> {
+                let active = mode == id;
+                button(
+                    container(text(lbl).size(11.0).color(dark))
+                        .center_x(Length::Fill),
+                )
+                .padding([5, 8])
+                .width(Length::Fill)
+                .style(move |_, status| {
+                    let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        background: Some(Background::Color(if active {
+                            mint
+                        } else if hov {
+                            cyan
+                        } else {
+                            Color::WHITE
+                        })),
+                        border: Border { color: dark, width: 1.8, radius: 10.0.into() },
+                        ..Default::default()
+                    }
+                })
+                .on_press(map_msg(ViewAction::SetPowerMode(id.into())))
+                .into()
+            };
+            let hub_btn = button(
+                container(text("Buka Control Hub").size(11.5).color(dark))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
+            )
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(move |_, status| {
+                let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(if hov { cyan } else { Color::WHITE })),
+                    border: Border { color: dark, width: 2.0, radius: 12.0.into() },
+                    ..Default::default()
+                }
+            })
+            .on_press(map_msg(ViewAction::OpenHub));
+
+            let body = column![
+                row![
+                    ms_icon_box(battery_icon_cp(cap as u8, ac), 28.0, dark, 32.0, 32.0),
+                    column![
+                        text(format!("{cap}%  ·  {}", if ac { "Charging (AC)" } else { "Discharging" }))
+                            .size(13.0)
+                            .color(dark),
+                        text(format!(
+                            "Charge Guard: {}–{}%   •   Fan: {}",
+                            args.laptop.battery.charge_start,
+                            args.laptop.battery.charge_end,
+                            args.laptop.fan_mode
+                        ))
+                        .size(10.5)
+                        .color(Color::from_rgba(dark.r, dark.g, dark.b, 0.78)),
+                    ]
+                    .spacing(1),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                row![
+                    mode_btn("performance", "Perf"),
+                    mode_btn("balanced", "Balanced"),
+                    mode_btn("battery", "Battery"),
+                ]
+                .spacing(6),
+                hub_btn,
+            ]
+            .spacing(8);
+            let card = popup_card("BATTERY & POWER", cyan, dark, shadow_col, body.into(), 292.0, close);
+            Some(container(card).width(Length::Fill).align_x(Alignment::End).padding([0, 12]).into())
+        }
+    }
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -814,18 +1175,20 @@ fn battery_icon_cp(percent: u8, charging: bool) -> &'static str {
     }
 }
 
-pub fn view_bar<'a, M>(
-    palette: &ThemePalette,
-    laptop: &LaptopStatus,
-    niri: &NiriSnapshot,
-    extras: &DesktopExtras,
-    eq_phase: f32,
-    map_msg: fn(ViewAction) -> M,
-) -> Element<'a, M>
+pub fn view_bar<'a, M>(args: BarViewArgs<'a>, map_msg: fn(ViewAction) -> M) -> Element<'a, M>
 where
     M: Clone + 'a,
 {
-    let dark = hex_color(&palette.sticker_border); // Deep SekaiPop teal (#043639 / #00504f)
+    let BarViewArgs {
+        palette,
+        laptop,
+        niri,
+        extras,
+        active_icon,
+        eq_phase,
+        popup,
+    } = &args;
+    let dark = hex_color(&palette.sticker_border);
     let shadow_col = hex_color(&palette.sticker_shadow);
     let mint = hex_color(&palette.primary);
     let cyan = hex_color(&palette.tertiary);
@@ -855,13 +1218,13 @@ where
 
     let (clock_hm, date_str) = local_hm_and_date();
 
-    // ---------------- LEFT: ActiveWindowKey + MediaPill (2-line SekaiPop Mint!) ----------------
+    // ---------------- LEFT: ActiveWindowKey (REAL APP ICON!) + MediaPill ----------------
     let focused_win = niri.windows.iter().find(|w| w.is_focused);
     let app_raw = focused_win.and_then(|w| w.app_id.as_deref()).unwrap_or("Desktop");
-    let app_name = truncate_chars(app_raw, 15);
+    let app_name = truncate_chars(app_raw, 14);
     let win_title = focused_win
         .and_then(|w| w.title.as_deref())
-        .map(|s| truncate_chars(s, 22))
+        .map(|s| truncate_chars(s, 20))
         .unwrap_or_else(|| "Wibu-Shell".into());
 
     let app_letter = app_raw
@@ -870,29 +1233,47 @@ where
         .map(|c| c.to_ascii_uppercase().to_string())
         .unwrap_or_else(|| "W".into());
 
+    let icon_tile_bg = if matches!(active_icon, ActiveAppIcon::None) {
+        dark
+    } else {
+        Color::WHITE
+    };
+    let icon_content: Element<'a, M> = match active_icon {
+        ActiveAppIcon::Png(h) => iced::widget::image(h.clone())
+            .width(18)
+            .height(18)
+            .content_fit(iced::ContentFit::Contain)
+            .into(),
+        ActiveAppIcon::Svg(h) => iced::widget::svg(h.clone())
+            .width(18)
+            .height(18)
+            .content_fit(iced::ContentFit::Contain)
+            .into(),
+        ActiveAppIcon::None => text(app_letter)
+            .size(13.0)
+            .color(white)
+            .line_height(1.0)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center)
+            .into(),
+    };
+
     let active_pill = sekai_pill(
         row![
-            container(
-                text(app_letter)
-                    .size(13.5)
-                    .color(white)
-                    .line_height(1.0)
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .align_y(iced::alignment::Vertical::Center),
-            )
-            .width(22)
-            .height(22)
-            .center_x(22)
-            .center_y(22)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(dark)),
-                border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.25),
-                    width: 1.0,
-                    radius: 7.0.into(),
-                },
-                ..Default::default()
-            }),
+            container(icon_content)
+                .width(22)
+                .height(22)
+                .center_x(22)
+                .center_y(22)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(icon_tile_bg)),
+                    border: Border {
+                        color: Color::from_rgba(dark.r, dark.g, dark.b, 0.35),
+                        width: 1.0,
+                        radius: 7.0.into(),
+                    },
+                    ..Default::default()
+                }),
             container(rule::vertical(2))
                 .height(18)
                 .style(move |_| container::Style {
@@ -902,25 +1283,25 @@ where
             column![
                 text(app_name).size(11.5).color(dark).line_height(1.0),
                 text(win_title)
-                    .size(9.0)
+                    .size(8.8)
                     .color(Color::from_rgba(dark.r, dark.g, dark.b, 0.78))
                     .line_height(1.0),
             ]
             .spacing(1),
         ]
-        .spacing(7)
+        .spacing(6)
         .align_y(Alignment::Center)
         .into(),
         ps_light(mint, 8, 14.0),
         Some(map_msg(ViewAction::OpenLauncher)),
     );
 
-    let mut left_zone = row![active_pill].spacing(8).align_y(Alignment::Center);
+    let mut left_zone = row![active_pill].spacing(7).align_y(Alignment::Center);
 
     if !extras.media_title.is_empty() {
-        let track = truncate_chars(&extras.media_title, 22);
+        let track = truncate_chars(&extras.media_title, 18);
         let sub = if !extras.media_artist.is_empty() {
-            truncate_chars(&extras.media_artist, 22)
+            truncate_chars(&extras.media_artist, 18)
         } else if extras.media_playing {
             "Playing".into()
         } else {
@@ -929,20 +1310,29 @@ where
         let play_cp = if extras.media_playing { "\u{E034}" } else { "\u{E037}" };
         let media_pill = sekai_pill(
             row![
-                container(ms_icon_box(play_cp, 16.5, white, 22.0, 22.0))
+                button(ms_icon_box(play_cp, 16.0, white, 22.0, 22.0))
                     .width(22)
                     .height(22)
-                    .center_x(22)
-                    .center_y(22)
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(dark)),
-                        border: Border {
-                            color: Color::from_rgba(1.0, 1.0, 1.0, 0.25),
-                            width: 1.0,
-                            radius: 7.0.into(),
-                        },
-                        ..Default::default()
-                    }),
+                    .padding(0)
+                    .style(move |_, status| {
+                        let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                        button::Style {
+                            background: Some(Background::Color(if hov {
+                                mix_col(dark, mint, 0.25)
+                            } else {
+                                dark
+                            })),
+                            border: Border {
+                                color: Color::from_rgba(1.0, 1.0, 1.0, 0.25),
+                                width: 1.0,
+                                radius: 7.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    })
+                    .on_press(map_msg(ViewAction::MediaToggle)),
+                mini_media_btn("\u{E045}", dark, map_msg(ViewAction::MediaPrev)),
+                mini_media_btn("\u{E044}", dark, map_msg(ViewAction::MediaNext)),
                 container(rule::vertical(2))
                     .height(18)
                     .style(move |_| container::Style {
@@ -950,26 +1340,26 @@ where
                         ..Default::default()
                     }),
                 column![
-                    text(track).size(11.0).color(dark).line_height(1.0),
+                    text(track).size(10.8).color(dark).line_height(1.0),
                     text(sub)
-                        .size(8.8)
+                        .size(8.6)
                         .color(Color::from_rgba(dark.r, dark.g, dark.b, 0.78))
                         .line_height(1.0),
                 ]
                 .spacing(1),
                 Canvas::new(EqBarsCanvas {
                     playing: extras.media_playing,
-                    phase: eq_phase,
+                    phase: *eq_phase,
                     color: dark,
                 })
                 .width(19)
                 .height(16),
             ]
-            .spacing(7)
+            .spacing(4)
             .align_y(Alignment::Center)
             .into(),
-            ps_light(cyan, 8, 14.0),
-            Some(map_msg(ViewAction::MediaToggle)),
+            ps_light(cyan, 7, 14.0),
+            None,
         );
         left_zone = left_zone.push(media_pill);
     } else {
@@ -987,7 +1377,7 @@ where
         left_zone = left_zone.push(idle_media);
     }
 
-    // ---------------- CENTER: Status, Weather, Workspaces, Clock, Date ----------------
+    // ---------------- CENTER: Status, Weather*, Workspaces, Clock*, Date* ----------------
     let wifi_cp = if extras.wifi_on { "\u{E63E}" } else { "\u{E648}" };
     let bt_cp = if extras.bt_on { "\u{E1A7}" } else { "\u{E1A9}" };
     let spk_cp = if extras.volume_muted || extras.volume_pct == 0 {
@@ -998,22 +1388,14 @@ where
 
     let status_pill = sekai_pill(
         row![
-            ms_icon(wifi_cp, 17.5, if extras.wifi_on { white } else { dim_white }),
-            ms_icon(bt_cp, 17.5, if extras.bt_on { white } else { dim_white }),
-            ms_icon(
-                spk_cp,
-                17.5,
-                if extras.volume_muted {
-                    rose
-                } else {
-                    white
-                }
-            ),
+            ms_icon(wifi_cp, 17.0, if extras.wifi_on { white } else { dim_white }),
+            ms_icon(bt_cp, 17.0, if extras.bt_on { white } else { dim_white }),
+            ms_icon(spk_cp, 17.0, if extras.volume_muted { rose } else { white }),
         ]
-        .spacing(7)
+        .spacing(6)
         .align_y(Alignment::Center)
         .into(),
-        ps(dark, 10, 15.0),
+        ps(dark, 9, 15.0),
         Some(map_msg(ViewAction::OpenHub)),
     );
 
@@ -1024,17 +1406,17 @@ where
     };
     let weather_pill = sekai_pill(
         row![
-            ms_icon(weather_cp, 19.0, white),
-            text(extras.weather_temp.clone()).size(12.5).color(white),
+            ms_icon(weather_cp, 18.0, white),
+            text(extras.weather_temp.clone()).size(12.0).color(white),
         ]
         .spacing(5)
         .align_y(Alignment::Center)
         .into(),
-        ps(dark, 10, 15.0),
-        None,
+        ps(if *popup == BarPopup::Weather { mix_col(dark, cyan, 0.28) } else { dark }, 9, 15.0),
+        Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Weather))),
     );
 
-    let mut ws_row = row![].spacing(6).align_y(Alignment::Center);
+    let mut ws_row = row![].spacing(5).align_y(Alignment::Center);
     for (i, ws) in niri.workspaces.iter().enumerate() {
         let label = ws.name.clone().unwrap_or_else(|| format!("{}", ws.idx));
         let active = ws.is_focused || ws.is_active;
@@ -1103,53 +1485,69 @@ where
         ws_row = ws_row.push(ws_btn);
     }
 
+    let cal_active = *popup == BarPopup::Calendar;
     let clock_pill = sekai_pill(
-        text(clock_hm).size(13.0).color(white).into(),
-        ps(dark, 12, 15.0),
-        None,
+        text(clock_hm).size(12.5).color(white).into(),
+        ps(if cal_active { mix_col(dark, rose, 0.28) } else { dark }, 10, 15.0),
+        Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Calendar))),
     );
 
     let date_pill = sekai_pill(
         row![
-            ms_icon("\u{EBCC}", 16.5, white),
-            text(date_str).size(12.0).color(white),
+            ms_icon("\u{EBCC}", 16.0, white),
+            text(date_str).size(11.5).color(white),
         ]
-        .spacing(6)
+        .spacing(5)
         .align_y(Alignment::Center)
         .into(),
-        ps(dark, 11, 15.0),
-        None,
+        ps(if cal_active { mix_col(dark, rose, 0.28) } else { dark }, 9, 15.0),
+        Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Calendar))),
     );
 
-    // ---------------- RIGHT: Resources + UtilButtons + BatteryIndicator ----------------
+    // ---------------- RIGHT: Resources*, Full SekaiPop UtilKeys, Battery* ----------------
     let res_pill = sekai_pill(
         row![
-            ms_icon("\u{E9E4}", 15.5, mint),
-            text(format!("{}%", extras.cpu_pct)).size(11.5).color(white),
-            ms_icon("\u{E322}", 15.5, cyan),
-            text(format!("{}%", extras.ram_pct)).size(11.5).color(white),
+            ms_icon("\u{E9E4}", 15.0, mint),
+            text(format!("{}%", extras.cpu_pct)).size(11.0).color(white),
+            ms_icon("\u{E322}", 15.0, cyan),
+            text(format!("{}%", extras.ram_pct)).size(11.0).color(white),
         ]
-        .spacing(4)
+        .spacing(3)
         .align_y(Alignment::Center)
         .into(),
-        ps(dark, 9, 15.0),
-        Some(map_msg(ViewAction::RunCommand("monitor"))),
+        ps(if *popup == BarPopup::Resources { mix_col(dark, mint, 0.28) } else { dark }, 8, 15.0),
+        Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Resources))),
     );
 
     let tool_hover = Color::from_rgba(1.0, 1.0, 1.0, 0.16);
+    let profile_cp = match laptop.mode.as_str() {
+        "performance" => "\u{E9E4}", // speed
+        "battery" => "\u{EC1A}",     // energy_savings_leaf
+        _ => "\u{EAF6}",             // balance
+    };
+    let profile_lit = (laptop.mode == "performance").then_some(Color::from_rgba(rose.r, rose.g, rose.b, 0.30));
+    let mic_cp = if extras.mic_muted { "\u{E02B}" } else { "\u{E31D}" };
+    let mic_lit = extras.mic_muted.then_some(Color::from_rgba(rose.r, rose.g, rose.b, 0.35));
+    let rec_cp = if extras.recording { "\u{E047}" } else { "\u{F679}" };
+    let rec_lit = extras.recording.then_some(Color::from_rgba(coral.r, coral.g, coral.b, 0.45));
+
     let utils_pill = sekai_pill(
         row![
-            util_key("\u{E14E}", white, tool_hover, map_msg(ViewAction::RunCommand("screenshot"))),
-            util_key("\u{E3B8}", white, tool_hover, map_msg(ViewAction::RunCommand("picker"))),
-            util_key("\u{E9B0}", white, tool_hover, map_msg(ViewAction::RunCommand("overview"))),
-            util_key("\u{E5C3}", mint, tool_hover, map_msg(ViewAction::OpenLauncher)),
-            util_key("\u{E429}", mint, tool_hover, map_msg(ViewAction::OpenHub)),
-            util_key("\u{F8C7}", rose, Color::from_rgba(rose.r, rose.g, rose.b, 0.22), map_msg(ViewAction::OpenPowerMenu)),
+            util_key("\u{F7D2}", white, None, tool_hover, map_msg(ViewAction::RunCommand("screenshot"))),
+            util_key("\u{E3B8}", white, None, tool_hover, map_msg(ViewAction::RunCommand("picker"))),
+            util_key(mic_cp, if extras.mic_muted { rose } else { white }, mic_lit, tool_hover, map_msg(ViewAction::ToggleMic)),
+            util_key(profile_cp, if laptop.mode == "performance" { rose } else { mint }, profile_lit, tool_hover, map_msg(ViewAction::CyclePowerMode)),
+            util_key(rec_cp, if extras.recording { coral } else { white }, rec_lit, tool_hover, map_msg(ViewAction::RunCommand("record"))),
+            util_key("\u{E1BC}", white, None, tool_hover, map_msg(ViewAction::RunCommand("wallpapers"))),
+            util_key("\u{E9B0}", white, None, tool_hover, map_msg(ViewAction::RunCommand("overview"))),
+            util_key("\u{E5C3}", mint, None, tool_hover, map_msg(ViewAction::OpenLauncher)),
+            util_key("\u{E429}", mint, None, tool_hover, map_msg(ViewAction::OpenHub)),
+            util_key("\u{F8C7}", rose, None, Color::from_rgba(rose.r, rose.g, rose.b, 0.22), map_msg(ViewAction::OpenPowerMenu)),
         ]
-        .spacing(2)
+        .spacing(1)
         .align_y(Alignment::Center)
         .into(),
-        ps(dark, 6, 15.0),
+        ps(dark, 5, 15.0),
         None,
     );
 
@@ -1158,37 +1556,53 @@ where
     let bat_col = if cap <= 15 && !ac { coral } else { white };
     let bat_pill = sekai_pill(
         row![
-            ms_icon(battery_icon_cp(cap, ac), 19.0, bat_col),
-            text(format!("{cap}%")).size(12.5).color(white),
+            ms_icon(battery_icon_cp(cap, ac), 18.0, bat_col),
+            text(format!("{cap}%")).size(12.0).color(white),
         ]
-        .spacing(4)
+        .spacing(3)
         .align_y(Alignment::Center)
         .into(),
-        ps(dark, 10, 15.0),
-        Some(map_msg(ViewAction::OpenHub)),
+        ps(if *popup == BarPopup::Battery { mix_col(dark, cyan, 0.28) } else { dark }, 9, 15.0),
+        Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Battery))),
     );
 
-    container(
+    let bar_row = container(
         row![
             container(left_zone)
                 .width(Length::FillPortion(3))
                 .align_x(Alignment::Start),
             row![status_pill, weather_pill, ws_row, clock_pill, date_pill]
-                .spacing(7)
+                .spacing(6)
                 .align_y(Alignment::Center),
             container(
                 row![res_pill, utils_pill, bat_pill]
-                    .spacing(7)
+                    .spacing(6)
                     .align_y(Alignment::Center),
             )
             .width(Length::FillPortion(3))
             .align_x(Alignment::End),
         ]
-        .spacing(8)
+        .spacing(6)
         .align_y(Alignment::Center),
     )
+    .height(54)
     .padding([3, 4])
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    .width(Length::Fill);
+
+    if let Some(pop) = build_bar_popup(&args, dark, shadow_col, mint, cyan, rose, map_msg) {
+        column![
+            bar_row,
+            container(pop).padding(iced::Padding {
+                top: 6.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            }),
+        ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        bar_row.into()
+    }
 }
