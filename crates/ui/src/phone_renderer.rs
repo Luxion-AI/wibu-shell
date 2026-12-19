@@ -1,8 +1,8 @@
 use crate::phone_math::{
-    BEZEL_W, CORNER_R, FACE_H, FACE_W, POWER_H, POWER_Y, PhonePose, PhoneProjection, RIM_W,
-    SCREEN_INSET, THICKNESS, VOLUME_H, VOLUME_Y, build_projection,
+    BEZEL_W, CORNER_R, FACE_H, FACE_W, POWER_H, POWER_Y, PhoneOrientation, PhonePose,
+    PhoneProjection, PhoneViewTransform, RIM_W, SCREEN_INSET, THICKNESS, VOLUME_H, VOLUME_Y,
+    build_projection_oriented,
 };
-use crate::phone_screen::{SCREEN_H, SCREEN_W};
 use crate::theme::hex_color;
 use iced::mouse;
 use iced::widget::canvas::{self, Path, Stroke};
@@ -11,7 +11,6 @@ use iced::{Color, Event, Point, Rectangle, Size};
 use std::sync::Arc;
 use wibu_proto::ThemePalette;
 
-const PEEK_FRACTION: f32 = 0.85;
 const CHASSIS_PAD: f32 = 16.0;
 
 #[derive(Debug, Clone)]
@@ -22,8 +21,12 @@ pub enum PhoneUiEvent {
 }
 
 pub struct PhoneChassisCanvas<'a> {
+    pub orientation: PhoneOrientation,
     pub pose: PhonePose,
+    pub x_shift: f32,
     pub y_lift: f32,
+    pub peek_fraction: f32,
+    pub center_vertical: bool,
     pub moving: bool,
     pub palette: &'a ThemePalette,
     pub cache: &'a canvas::Cache,
@@ -41,13 +44,19 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let geom = self.cache.draw(renderer, bounds.size(), |frame| {
-            let proj = build_projection(
-                self.pose,
+            let (fw, fh) = self.orientation.dims();
+            let proj = build_projection_oriented(
+                PhoneViewTransform {
+                    orientation: self.orientation,
+                    pose: self.pose,
+                    peek_fraction: self.peek_fraction,
+                    x_shift: self.x_shift,
+                    y_lift: self.y_lift,
+                    pad: CHASSIS_PAD,
+                },
                 bounds.width,
                 bounds.height,
-                CHASSIS_PAD,
-                PEEK_FRACTION,
-                self.y_lift,
+                self.center_vertical,
             );
             let rim_col = hex_color(&self.palette.sticker_border);
             let accent_col = hex_color(&self.palette.primary);
@@ -57,15 +66,16 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
             let wall_mid = lerp_color(rim_col, Color::from_rgb8(6, 26, 28), 0.45);
             let wall_dark = Color::from_rgb8(4, 22, 24);
 
-            // 1. Airbrushed back-plane drop shadow
             let corner_segs = if self.moving { 4 } else { 8 };
             let front_segs = if self.moving { 5 } else { 10 };
+
+            // 1. Back-plane drop shadow
             if self.moving {
                 let pts = proj.project_rounded_rect(
                     -8.0 + 3.0,
                     -8.0 + 12.0,
-                    FACE_W + 16.0,
-                    FACE_H + 16.0,
+                    fw + 16.0,
+                    fh + 16.0,
                     CORNER_R + 8.0,
                     -THICKNESS - 2.0,
                     corner_segs,
@@ -79,8 +89,8 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                     let pts = proj.project_rounded_rect(
                         -grow + dx,
                         -grow + dy,
-                        FACE_W + grow * 2.0,
-                        FACE_H + grow * 2.0,
+                        fw + grow * 2.0,
+                        fh + grow * 2.0,
                         CORNER_R + grow,
                         -THICKNESS - 2.0,
                         corner_segs,
@@ -89,12 +99,12 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                 }
             }
 
-            // 2. Stacked 3D side thickness wall (fast 10 slices while moving, crisp 34 when parked)
-            let slices = if self.moving { 10usize } else { 34usize };
+            // 2. Stacked 3D thickness slices
+            let slices = if self.moving { 10usize } else { 32usize };
             for i in 0..slices {
                 let depth = (slices - i) as f32 / (slices as f32);
                 let z = -depth * THICKNESS;
-                let pts = proj.project_rounded_rect(0.0, 0.0, FACE_W, FACE_H, CORNER_R, z, corner_segs);
+                let pts = proj.project_rounded_rect(0.0, 0.0, fw, fh, CORNER_R, z, corner_segs);
                 let c = if depth < 0.22 {
                     lerp_color(wall_light, wall_mid, depth / 0.22)
                 } else {
@@ -103,80 +113,124 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                 fill_poly(frame, &pts, c);
             }
 
-            // 3. Signature ASUS ROG Phone 9 right-edge buttons + antenna seams
-            if self.pose.yaw > -5.0 {
-                for &ay in &[92.0, 1116.0] {
-                    let band = proj.project_quad_z_band(
-                        FACE_W - 1.5,
-                        FACE_W + 0.5,
-                        ay,
-                        ay + 6.0,
-                        -3.0,
-                        -THICKNESS + 3.0,
-                    );
-                    fill_poly(frame, &band, Color::from_rgba(0.02, 0.07, 0.08, 0.72));
+            // 3. Hardware buttons & ports (ROG Phone 9 layout)
+            let btn_slices = if self.moving { 2 } else { 6 };
+            match self.orientation {
+                PhoneOrientation::Portrait => {
+                    if self.pose.yaw > -5.0 {
+                        for &ay in &[92.0, 1116.0] {
+                            let band = proj.project_quad_z_band(
+                                FACE_W - 1.5,
+                                FACE_W + 0.5,
+                                ay,
+                                ay + 6.0,
+                                -3.0,
+                                -THICKNESS + 3.0,
+                            );
+                            fill_poly(frame, &band, Color::from_rgba(0.02, 0.07, 0.08, 0.72));
+                        }
+                        draw_3d_side_button(
+                            frame,
+                            &proj,
+                            VOLUME_Y,
+                            VOLUME_H,
+                            8.5,
+                            btn_slices,
+                            false,
+                            Color::from_rgb8(28, 56, 58),
+                            lerp_color(wall_light, Color::WHITE, 0.15),
+                            wall_dark,
+                        );
+                        draw_3d_side_button(
+                            frame,
+                            &proj,
+                            POWER_Y,
+                            POWER_H,
+                            10.5,
+                            btn_slices,
+                            false,
+                            rog_crimson,
+                            Color::from_rgb8(255, 110, 128),
+                            Color::from_rgb8(110, 18, 30),
+                        );
+                    }
                 }
-
-                let btn_slices = if self.moving { 2 } else { 6 };
-                // Dual-stage Volume Rocker above Power button
-                draw_3d_side_button(
-                    frame,
-                    &proj,
-                    VOLUME_Y,
-                    VOLUME_H,
-                    8.5,
-                    btn_slices,
-                    Color::from_rgb8(28, 56, 58),
-                    lerp_color(wall_light, Color::WHITE, 0.15),
-                    wall_dark,
-                );
-
-                // ROG Signature Crimson Power Button (#e62e45)
-                draw_3d_side_button(
-                    frame,
-                    &proj,
-                    POWER_Y,
-                    POWER_H,
-                    10.5,
-                    btn_slices,
-                    rog_crimson,
-                    Color::from_rgb8(255, 110, 128),
-                    Color::from_rgb8(110, 18, 30),
-                );
+                PhoneOrientation::Landscape => {
+                    // Right-wall USB-C, 3.5mm jack & speaker grille holes
+                    if self.pose.yaw > -6.0 {
+                        let hw = Color::from_rgb8(10, 18, 20);
+                        // 3.5mm jack
+                        let jack = proj.project_rounded_rect(fw - 1.5, 112.0, 3.0, 26.0, 1.5, -THICKNESS * 0.5, 2);
+                        fill_poly(frame, &jack, hw);
+                        // Off-center USB-C port
+                        let usbc = proj.project_quad_z_band(fw - 1.5, fw + 0.8, fh * 0.5 - 46.0, fh * 0.5 + 46.0, -18.0, -42.0);
+                        fill_poly(frame, &usbc, hw);
+                        // Speaker grille holes
+                        for i in 0..5 {
+                            let sy = fh * 0.5 + 68.0 + (i as f32) * 26.0;
+                            let sp = proj.project_quad_z_band(fw - 1.5, fw + 0.5, sy, sy + 12.0, -24.0, -36.0);
+                            fill_poly(frame, &sp, hw);
+                        }
+                    }
+                    // Top-edge Volume rocker & ROG crimson Power button
+                    draw_3d_side_button(
+                        frame,
+                        &proj,
+                        VOLUME_Y,
+                        VOLUME_H,
+                        8.0,
+                        btn_slices,
+                        true,
+                        Color::from_rgb8(28, 56, 58),
+                        lerp_color(wall_light, Color::WHITE, 0.15),
+                        wall_dark,
+                    );
+                    draw_3d_side_button(
+                        frame,
+                        &proj,
+                        POWER_Y,
+                        POWER_H,
+                        10.0,
+                        btn_slices,
+                        true,
+                        rog_crimson,
+                        Color::from_rgb8(255, 110, 128),
+                        Color::from_rgb8(110, 18, 30),
+                    );
+                }
             }
 
-            // 4. Front metallic rim & subtle specular rim highlight
-            let front_rim = proj.project_rounded_rect(0.0, 0.0, FACE_W, FACE_H, CORNER_R, 0.0, front_segs);
+            // 4. Front metal rim + specular highlight
+            let front_rim = proj.project_rounded_rect(0.0, 0.0, fw, fh, CORNER_R, 0.0, front_segs);
             fill_poly(frame, &front_rim, rim_col);
             let spec_rim = proj.project_rounded_rect(
                 2.0,
                 2.0,
-                FACE_W - 4.0,
-                FACE_H - 4.0,
+                fw - 4.0,
+                fh - 4.0,
                 CORNER_R - 2.0,
                 0.0,
                 front_segs,
             );
             stroke_poly(frame, &spec_rim, lerp_color(wall_light, Color::WHITE, 0.35), 1.6);
 
-            // 5. Obsidian dark glass bezel surrounding screen
+            // 5. Obsidian dark glass bezel
             let glass = proj.project_rounded_rect(
                 RIM_W,
                 RIM_W,
-                FACE_W - RIM_W * 2.0,
-                FACE_H - RIM_W * 2.0,
+                fw - RIM_W * 2.0,
+                fh - RIM_W * 2.0,
                 CORNER_R - RIM_W,
                 0.0,
                 front_segs,
             );
             fill_poly(frame, &glass, glass_col);
 
-            // Thin light border around active glass edge for crisp separation
             let inner_glass = proj.project_rounded_rect(
                 RIM_W + BEZEL_W - 1.0,
                 RIM_W + BEZEL_W - 1.0,
-                FACE_W - (RIM_W + BEZEL_W - 1.0) * 2.0,
-                FACE_H - (RIM_W + BEZEL_W - 1.0) * 2.0,
+                fw - (RIM_W + BEZEL_W - 1.0) * 2.0,
+                fh - (RIM_W + BEZEL_W - 1.0) * 2.0,
                 CORNER_R - SCREEN_INSET + 1.0,
                 0.0,
                 front_segs,
@@ -191,10 +245,11 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
 fn draw_3d_side_button(
     frame: &mut canvas::Frame,
     proj: &PhoneProjection,
-    y: f32,
-    h: f32,
+    pos: f32,
+    len: f32,
     stick: f32,
     slices: usize,
+    landscape_top: bool,
     base: Color,
     highlight: Color,
     shadow: Color,
@@ -205,7 +260,11 @@ fn draw_3d_side_button(
         let span = 22.0 / (slices as f32);
         let z0 = -12.0 - frac * 22.0;
         let z1 = z0 - span - 0.5;
-        let pts = proj.project_side_box(y, h, stick, z0, z1);
+        let pts = if landscape_top {
+            proj.project_top_box(pos, len, stick, z0, z1)
+        } else {
+            proj.project_side_box(pos, len, stick, z0, z1)
+        };
         let col = if i == 0 {
             highlight
         } else if i + 1 == slices {
@@ -215,7 +274,11 @@ fn draw_3d_side_button(
         };
         fill_poly(frame, &pts, col);
     }
-    let outer = proj.project_side_box(y, h, stick, -12.0, -34.0);
+    let outer = if landscape_top {
+        proj.project_top_box(pos, len, stick, -12.0, -34.0)
+    } else {
+        proj.project_side_box(pos, len, stick, -12.0, -34.0)
+    };
     stroke_poly(frame, &outer, shadow, 1.2);
 }
 
@@ -258,8 +321,12 @@ fn lerp_color(a: Color, b: Color, t: f32) -> Color {
 }
 
 pub struct PhoneScreenShader {
+    pub orientation: PhoneOrientation,
     pub pose: PhonePose,
+    pub x_shift: f32,
     pub y_lift: f32,
+    pub peek_fraction: f32,
+    pub center_vertical: bool,
     pub tex_gen: u64,
     pub pixels: Arc<Vec<u8>>,
 }
@@ -275,13 +342,18 @@ impl shader::Program<PhoneUiEvent> for PhoneScreenShader {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<PhoneUiEvent>> {
-        let proj = build_projection(
-            self.pose,
+        let proj = build_projection_oriented(
+            PhoneViewTransform {
+                orientation: self.orientation,
+                pose: self.pose,
+                peek_fraction: self.peek_fraction,
+                x_shift: self.x_shift,
+                y_lift: self.y_lift,
+                pad: CHASSIS_PAD,
+            },
             bounds.width,
             bounds.height,
-            CHASSIS_PAD,
-            PEEK_FRACTION,
-            self.y_lift,
+            self.center_vertical,
         );
         match event {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
@@ -318,15 +390,21 @@ impl shader::Program<PhoneUiEvent> for PhoneScreenShader {
         _cursor: mouse::Cursor,
         bounds: Rectangle,
     ) -> Self::Primitive {
-        let proj = build_projection(
-            self.pose,
+        let proj = build_projection_oriented(
+            PhoneViewTransform {
+                orientation: self.orientation,
+                pose: self.pose,
+                peek_fraction: self.peek_fraction,
+                x_shift: self.x_shift,
+                y_lift: self.y_lift,
+                pad: CHASSIS_PAD,
+            },
             bounds.width,
             bounds.height,
-            CHASSIS_PAD,
-            PEEK_FRACTION,
-            self.y_lift,
+            self.center_vertical,
         );
         PhoneScreenPrimitive {
+            orientation: self.orientation,
             tex_gen: self.tex_gen,
             pixels: Arc::clone(&self.pixels),
             inv_face_h: proj.inv_face_h,
@@ -341,13 +419,18 @@ impl shader::Program<PhoneUiEvent> for PhoneScreenShader {
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
         if let Some(p) = cursor.position_in(bounds) {
-            let proj = build_projection(
-                self.pose,
+            let proj = build_projection_oriented(
+                PhoneViewTransform {
+                    orientation: self.orientation,
+                    pose: self.pose,
+                    peek_fraction: self.peek_fraction,
+                    x_shift: self.x_shift,
+                    y_lift: self.y_lift,
+                    pad: CHASSIS_PAD,
+                },
                 bounds.width,
                 bounds.height,
-                CHASSIS_PAD,
-                PEEK_FRACTION,
-                self.y_lift,
+                self.center_vertical,
             );
             if proj.screen_to_face(p.x, p.y).is_some() {
                 return mouse::Interaction::Pointer;
@@ -359,6 +442,7 @@ impl shader::Program<PhoneUiEvent> for PhoneScreenShader {
 
 #[derive(Debug, Clone)]
 pub struct PhoneScreenPrimitive {
+    pub orientation: PhoneOrientation,
     pub tex_gen: u64,
     pub pixels: Arc<Vec<u8>>,
     pub inv_face_h: [[f32; 3]; 3],
@@ -372,6 +456,7 @@ struct ShaderUniforms {
     inv_r1: [f32; 4],
     inv_r2: [f32; 4],
     bounds_flags: [f32; 4],
+    face_dims: [f32; 4],
 }
 
 fn uniforms_as_bytes(u: &ShaderUniforms) -> &[u8] {
@@ -380,13 +465,67 @@ fn uniforms_as_bytes(u: &ShaderUniforms) -> &[u8] {
     unsafe { std::slice::from_raw_parts(ptr, std::mem::size_of::<ShaderUniforms>()) }
 }
 
+struct TexSlot {
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    uploaded_gen: u64,
+}
+
 pub struct PhoneScreenPipeline {
     pipeline: wgpu::RenderPipeline,
-    bind_group: wgpu::BindGroup,
     uniform_buffer: wgpu::Buffer,
-    texture: wgpu::Texture,
-    uploaded_gen: u64,
+    portrait: TexSlot,
+    landscape: TexSlot,
     is_srgb: bool,
+}
+
+fn create_tex_slot(
+    device: &wgpu::Device,
+    bgl: &wgpu::BindGroupLayout,
+    uniform_buffer: &wgpu::Buffer,
+    sampler: &wgpu::Sampler,
+    w: u32,
+    h: u32,
+    label: &str,
+) -> TexSlot {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout: bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    });
+    TexSlot {
+        texture,
+        bind_group,
+        uploaded_gen: u64::MAX,
+    }
 }
 
 impl shader::Pipeline for PhoneScreenPipeline {
@@ -399,22 +538,6 @@ impl shader::Pipeline for PhoneScreenPipeline {
             label: Some("wibu.phone_screen.shader"),
             source: wgpu::ShaderSource::Wgsl(WGSL_SOURCE.into()),
         });
-
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("wibu.phone_screen.tex"),
-            size: wgpu::Extent3d {
-                width: SCREEN_W,
-                height: SCREEN_H,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let tex_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("wibu.phone_screen.sampler"),
@@ -464,24 +587,24 @@ impl shader::Pipeline for PhoneScreenPipeline {
             ],
         });
 
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("wibu.phone_screen.bg"),
-            layout: &bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&tex_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
+        let portrait = create_tex_slot(
+            device,
+            &bgl,
+            &uniform_buffer,
+            &sampler,
+            FACE_W as u32,
+            FACE_H as u32,
+            "wibu.phone_screen.portrait",
+        );
+        let landscape = create_tex_slot(
+            device,
+            &bgl,
+            &uniform_buffer,
+            &sampler,
+            FACE_H as u32,
+            FACE_W as u32,
+            "wibu.phone_screen.landscape",
+        );
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("wibu.phone_screen.layout"),
@@ -517,10 +640,9 @@ impl shader::Pipeline for PhoneScreenPipeline {
 
         Self {
             pipeline,
-            bind_group,
             uniform_buffer,
-            texture,
-            uploaded_gen: u64::MAX,
+            portrait,
+            landscape,
             is_srgb: format.is_srgb(),
         }
     }
@@ -537,6 +659,9 @@ impl Primitive for PhoneScreenPrimitive {
         _bounds: &Rectangle,
         _viewport: &shader::Viewport,
     ) {
+        let (fw, fh) = self.orientation.dims();
+        let (tw, th) = self.orientation.tex_size();
+        let is_land = matches!(self.orientation, PhoneOrientation::Landscape);
         let u = ShaderUniforms {
             inv_r0: [self.inv_face_h[0][0], self.inv_face_h[0][1], self.inv_face_h[0][2], 0.0],
             inv_r1: [self.inv_face_h[1][0], self.inv_face_h[1][1], self.inv_face_h[1][2], 0.0],
@@ -545,17 +670,21 @@ impl Primitive for PhoneScreenPrimitive {
                 self.bounds_size.width,
                 self.bounds_size.height,
                 if pipeline.is_srgb { 1.0 } else { 0.0 },
-                0.0,
+                if is_land { 1.0 } else { 0.0 },
             ],
+            face_dims: [fw, fh, 0.0, 0.0],
         };
         queue.write_buffer(&pipeline.uniform_buffer, 0, uniforms_as_bytes(&u));
 
-        if pipeline.uploaded_gen != self.tex_gen
-            && self.pixels.len() == (SCREEN_W * SCREEN_H * 4) as usize
-        {
+        let slot = if is_land {
+            &mut pipeline.landscape
+        } else {
+            &mut pipeline.portrait
+        };
+        if slot.uploaded_gen != self.tex_gen && self.pixels.len() == (tw * th * 4) as usize {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &pipeline.texture,
+                    texture: &slot.texture,
                     mip_level: 0,
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
@@ -563,16 +692,16 @@ impl Primitive for PhoneScreenPrimitive {
                 &self.pixels,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(SCREEN_W * 4),
-                    rows_per_image: Some(SCREEN_H),
+                    bytes_per_row: Some(tw * 4),
+                    rows_per_image: Some(th),
                 },
                 wgpu::Extent3d {
-                    width: SCREEN_W,
-                    height: SCREEN_H,
+                    width: tw,
+                    height: th,
                     depth_or_array_layers: 1,
                 },
             );
-            pipeline.uploaded_gen = self.tex_gen;
+            slot.uploaded_gen = self.tex_gen;
         }
     }
 
@@ -581,8 +710,12 @@ impl Primitive for PhoneScreenPrimitive {
         pipeline: &Self::Pipeline,
         render_pass: &mut wgpu::RenderPass<'_>,
     ) -> bool {
+        let slot = match self.orientation {
+            PhoneOrientation::Portrait => &pipeline.portrait,
+            PhoneOrientation::Landscape => &pipeline.landscape,
+        };
         render_pass.set_pipeline(&pipeline.pipeline);
-        render_pass.set_bind_group(0, &pipeline.bind_group, &[]);
+        render_pass.set_bind_group(0, &slot.bind_group, &[]);
         render_pass.draw(0..6, 0..1);
         true
     }
@@ -594,6 +727,7 @@ struct Uniforms {
     inv_r1: vec4<f32>,
     inv_r2: vec4<f32>,
     bounds_flags: vec4<f32>,
+    face_dims: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -641,11 +775,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let fx = px / pq;
     let fy = py / pq;
 
-    let uv = vec2<f32>(fx / 654.0, fy / 1214.0);
+    let fw = u.face_dims.x;
+    let fh = u.face_dims.y;
+    let uv = vec2<f32>(fx / fw, fy / fh);
     var col = textureSample(screen_tex, screen_samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)));
 
-    let center = vec2<f32>(327.0, 607.0);
-    let half_inner = vec2<f32>(327.0 - 13.0, 607.0 - 13.0);
+    let center = vec2<f32>(fw * 0.5, fh * 0.5);
+    let half_inner = center - vec2<f32>(13.0, 13.0);
     let d_screen = sd_rounded_box(vec2<f32>(fx, fy) - center, half_inner, 61.0);
     let aa = max(fwidth(d_screen), 0.9);
     let screen_alpha = 1.0 - smoothstep(-aa, aa, d_screen);
@@ -653,12 +789,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
 
-    // ROG Phone 9 centered punch-hole selfie camera (top center of screen)
-    let cam_dist = length(vec2<f32>(fx - 327.0, fy - 27.0));
+    let is_land = u.bounds_flags.w > 0.5;
+    let cam_pos = select(vec2<f32>(327.0, 27.0), vec2<f32>(27.0, 327.0), is_land);
+    let cam_dist = length(vec2<f32>(fx, fy) - cam_pos);
     if (cam_dist < 11.2) {
         let bezel_k = 1.0 - smoothstep(9.5, 10.8, cam_dist);
         let lens_k = 1.0 - smoothstep(4.8, 5.8, cam_dist);
-        let glint_dist = length(vec2<f32>(fx - 325.2, fy - 25.2));
+        let glint_dist = length(vec2<f32>(fx, fy) - (cam_pos - vec2<f32>(1.8, 1.8)));
         let glint_k = 1.0 - smoothstep(1.2, 2.2, glint_dist);
         var cam_col = vec3<f32>(0.05, 0.09, 0.10);
         cam_col = mix(cam_col, vec3<f32>(0.08, 0.24, 0.30), lens_k);
@@ -666,8 +803,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         col = vec4<f32>(mix(col.rgb, cam_col, bezel_k), max(col.a, bezel_k));
     }
 
-    // Subtle top speaker slit near top bezel seam
-    let slit_d = sd_rounded_box(vec2<f32>(fx - 327.0, fy - 14.2), vec2<f32>(40.0, 1.2), 1.0);
+    let slit_d = select(
+        sd_rounded_box(vec2<f32>(fx - 327.0, fy - 14.2), vec2<f32>(40.0, 1.2), 1.0),
+        sd_rounded_box(vec2<f32>(fx - 14.2, fy - 327.0), vec2<f32>(1.2, 40.0), 1.0),
+        is_land
+    );
     let slit_k = (1.0 - smoothstep(-0.7, 0.7, slit_d)) * 0.88;
     col = vec4<f32>(mix(col.rgb, vec3<f32>(0.04, 0.08, 0.09), slit_k), max(col.a, slit_k));
 

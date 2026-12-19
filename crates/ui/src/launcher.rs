@@ -394,8 +394,12 @@ impl LauncherState {
         cache: &'a canvas::Cache,
     ) -> Element<'a, PhoneUiEvent> {
         let chassis = Canvas::new(PhoneChassisCanvas {
+            orientation: crate::phone_math::PhoneOrientation::Portrait,
             pose: self.render_pose,
+            x_shift: 0.0,
             y_lift: self.y_lift,
+            peek_fraction: 0.85,
+            center_vertical: false,
             moving: self.has_active_animation(),
             palette,
             cache,
@@ -404,8 +408,12 @@ impl LauncherState {
         .height(Length::Fill);
 
         let screen = Shader::new(PhoneScreenShader {
+            orientation: crate::phone_math::PhoneOrientation::Portrait,
             pose: self.render_pose,
+            x_shift: 0.0,
             y_lift: self.y_lift,
+            peek_fraction: 0.85,
+            center_vertical: false,
             tex_gen: self.tex_gen,
             pixels: Arc::clone(&self.frame_pixels),
         })

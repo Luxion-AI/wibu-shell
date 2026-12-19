@@ -51,28 +51,6 @@ pub fn load_ui_config() -> UiConfig {
     cfg
 }
 
-pub fn local_clock_string() -> String {
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&now, &mut tm).is_null() {
-            return String::from("--:--");
-        }
-        let mut buf = [0u8; 32];
-        let fmt = c"%a %d %b • %H:%M";
-        let len = libc::strftime(
-            buf.as_mut_ptr() as *mut libc::c_char,
-            buf.len(),
-            fmt.as_ptr(),
-            &tm,
-        );
-        if len == 0 {
-            return String::from("--:--");
-        }
-        String::from_utf8_lossy(&buf[..len]).to_string()
-    }
-}
-
 pub fn local_hm_and_date() -> (String, String) {
     unsafe {
         let now = libc::time(std::ptr::null_mut());

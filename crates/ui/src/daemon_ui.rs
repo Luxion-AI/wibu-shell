@@ -1,11 +1,14 @@
 use crate::config::{UiConfig, load_ui_config};
+use crate::desktop_info::{DesktopExtras, gather_extras, refresh_weather_cache_if_stale};
 use crate::hub_screen::{HubHit, HubPhoneState};
 use crate::ipc::{fetch_all_sync, fetch_apps_sync, rpc};
 use crate::launcher::{LauncherFilter, LauncherState};
 use crate::phone_renderer::PhoneUiEvent;
 use crate::phone_screen::PhoneHit;
-use crate::sticker_ui::{ViewAction, view_bar, view_osd, view_powermenu};
-use crate::{handle_hub_key, handle_launcher_key, handle_power_key, run_power_action};
+use crate::power_screen::PowerPhoneState;
+use crate::sticker_ui::{OsdState, ViewAction, view_bar, view_osd};
+use crate::{handle_hub_key, handle_launcher_key, handle_power_key, run_desktop_cmd, run_power_action};
+use iced::futures::SinkExt;
 use iced::keyboard;
 use iced::widget::{Space, canvas};
 use iced::window::Id;
@@ -34,7 +37,7 @@ enum WindowKind {
     Hub,
     PowerMenu,
     Bar,
-    Osd { title: String, value: Option<u8>, seq: u64 },
+    Osd,
 }
 
 #[to_layer_message(multi)]
@@ -44,15 +47,20 @@ enum DaemonMsg {
     WindowOpened(Id),
     IpcRequest(Request),
     AnimTick(std::time::Instant),
+    EqTick,
     MetricsTick,
     RefreshHub,
+    RefreshExtras,
+    RefreshWeather,
     DataLoaded(ThemePalette, LaptopStatus, NiriSnapshot),
+    ExtrasLoaded(DesktopExtras),
     AppsRefreshed(Vec<AppEntry>),
     Action(ViewAction),
     PhoneUi(PhoneUiEvent),
     HubUi(PhoneUiEvent),
+    PowerUi(PhoneUiEvent),
     IcedEvent(iced::Event),
-    OsdTimeout(Id, u64),
+    OsdTimeout(u64),
     WindowClosed(Id),
 }
 
@@ -61,13 +69,18 @@ struct WibuUiDaemon {
     palette: ThemePalette,
     laptop: LaptopStatus,
     niri: NiriSnapshot,
+    extras: DesktopExtras,
     launcher: LauncherState,
     hub: HubPhoneState,
+    power: PowerPhoneState,
+    osd: OsdState,
     windows: HashMap<Id, WindowKind>,
     osd_seq: u64,
+    eq_phase: f32,
     launcher_cache: canvas::Cache,
     hub_cache: canvas::Cache,
-    ui_cache: canvas::Cache,
+    power_cache: canvas::Cache,
+    osd_cache: canvas::Cache,
 }
 
 impl WibuUiDaemon {
@@ -75,9 +88,12 @@ impl WibuUiDaemon {
         let ui_cfg = load_ui_config();
         let (palette, laptop, niri) = fetch_all_sync();
         let apps = fetch_apps_sync();
+        let extras = DesktopExtras::default();
         let flat = ui_cfg.depth_effect == "flat";
         let launcher = LauncherState::new(apps, &palette, flat);
-        let hub = HubPhoneState::new(&palette, &laptop, &niri, flat);
+        let hub = HubPhoneState::new(&palette, &laptop, &niri, &extras, flat);
+        let power = PowerPhoneState::new(&palette, &laptop, flat);
+        let osd = OsdState::new();
 
         let warm_id = Id::unique();
         let mut windows = HashMap::new();
@@ -99,6 +115,17 @@ impl WibuUiDaemon {
         let warm_close = Task::perform(tokio::time::sleep(Duration::from_millis(350)), move |_| {
             DaemonMsg::WarmupDone(warm_id)
         });
+        let init_extras = Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| {
+                    refresh_weather_cache_if_stale();
+                    gather_extras()
+                })
+                .await
+                .unwrap_or_default()
+            },
+            DaemonMsg::ExtrasLoaded,
+        );
 
         (
             Self {
@@ -106,15 +133,20 @@ impl WibuUiDaemon {
                 palette,
                 laptop,
                 niri,
+                extras,
                 launcher,
                 hub,
+                power,
+                osd,
                 windows,
                 osd_seq: 0,
+                eq_phase: 0.0,
                 launcher_cache: canvas::Cache::default(),
                 hub_cache: canvas::Cache::default(),
-                ui_cache: canvas::Cache::default(),
+                power_cache: canvas::Cache::default(),
+                osd_cache: canvas::Cache::default(),
             },
-            Task::batch([warm_open, warm_close]),
+            Task::batch([warm_open, warm_close, init_extras]),
         )
     }
 
@@ -132,26 +164,34 @@ impl WibuUiDaemon {
     }
 
     fn subscription(&self) -> Subscription<DaemonMsg> {
-        let mut subs = vec![Subscription::run(ui_ipc_stream)];
+        let mut subs = vec![
+            Subscription::run(ui_ipc_stream),
+            iced::time::every(Duration::from_secs(900)).map(|_| DaemonMsg::RefreshWeather),
+        ];
 
         let has_interactive = self
             .windows
             .values()
-            .any(|k| !matches!(k, WindowKind::Warmup));
+            .any(|k| !matches!(k, WindowKind::Warmup | WindowKind::Osd));
         if has_interactive {
             subs.push(iced::event::listen().map(DaemonMsg::IcedEvent));
         }
 
         let launcher_open = self.find_window(|k| matches!(k, WindowKind::Launcher)).is_some();
         let hub_open = self.find_window(|k| matches!(k, WindowKind::Hub)).is_some();
+        let power_open = self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some();
+        let osd_open = self.find_window(|k| matches!(k, WindowKind::Osd)).is_some();
         let bar_open = self.find_window(|k| matches!(k, WindowKind::Bar)).is_some();
 
-        if launcher_open || hub_open {
+        if launcher_open || hub_open || power_open || osd_open {
             subs.push(iced::window::open_events().map(DaemonMsg::WindowOpened));
         }
-        if (launcher_open && self.launcher.has_active_animation())
+
+        let any_anim = (launcher_open && self.launcher.has_active_animation())
             || (hub_open && self.hub.has_active_animation())
-        {
+            || (power_open && self.power.has_active_animation())
+            || (osd_open && self.osd.has_active_animation());
+        if any_anim {
             subs.push(iced::window::frames().map(DaemonMsg::AnimTick));
         } else if launcher_open {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| DaemonMsg::MetricsTick));
@@ -159,9 +199,24 @@ impl WibuUiDaemon {
 
         if hub_open || bar_open {
             subs.push(iced::time::every(Duration::from_secs(2)).map(|_| DaemonMsg::RefreshHub));
+            subs.push(iced::time::every(Duration::from_secs(3)).map(|_| DaemonMsg::RefreshExtras));
+        }
+        if bar_open && self.extras.media_playing {
+            subs.push(iced::time::every(Duration::from_millis(125)).map(|_| DaemonMsg::EqTick));
         }
 
         Subscription::batch(subs)
+    }
+
+    fn refresh_extras_task(&self) -> Task<DaemonMsg> {
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(gather_extras)
+                    .await
+                    .unwrap_or_default()
+            },
+            DaemonMsg::ExtrasLoaded,
+        )
     }
 
     fn update(&mut self, message: DaemonMsg) -> Task<DaemonMsg> {
@@ -172,6 +227,8 @@ impl WibuUiDaemon {
                 match self.windows.get(&id) {
                     Some(WindowKind::Launcher) => self.launcher.notify_surface_ready(now),
                     Some(WindowKind::Hub) => self.hub.notify_surface_ready(now),
+                    Some(WindowKind::PowerMenu) => self.power.notify_surface_ready(now),
+                    Some(WindowKind::Osd) => self.osd.notify_surface_ready(now),
                     _ => {}
                 }
                 Task::none()
@@ -225,11 +282,12 @@ impl WibuUiDaemon {
                         }
                         let id = Id::unique();
                         self.windows.insert(id, WindowKind::Hub);
-                        self.hub.start_open_animation(&self.palette, &self.laptop, &self.niri);
+                        self.hub
+                            .start_open_animation(&self.palette, &self.laptop, &self.niri, &self.extras);
                         self.hub_cache.clear();
                         let open = Task::done(DaemonMsg::NewLayerShell {
                             settings: NewLayerShellSettings {
-                                size: Some((740, 840)),
+                                size: Some((920, 560)),
                                 exclusive_zone: Some(-1),
                                 anchor: Anchor::Bottom | Anchor::Right,
                                 layer: Layer::Overlay,
@@ -244,18 +302,23 @@ impl WibuUiDaemon {
                         let refresh = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
                             DaemonMsg::DataLoaded(p, l, n)
                         });
-                        Task::batch([open, refresh])
+                        Task::batch([open, refresh, self.refresh_extras_task()])
                     }
                     "powermenu" => {
-                        if let Some(id) = self.find_window(|k| matches!(k, WindowKind::PowerMenu)) {
-                            return self.close_window(id);
+                        if self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some() {
+                            if !self.power.is_closing() {
+                                self.power.start_close_animation();
+                                self.power_cache.clear();
+                            }
+                            return Task::none();
                         }
-                        self.ui_cache.clear();
                         let id = Id::unique();
                         self.windows.insert(id, WindowKind::PowerMenu);
+                        self.power.start_open_animation(&self.palette, &self.laptop);
+                        self.power_cache.clear();
                         let open = Task::done(DaemonMsg::NewLayerShell {
                             settings: NewLayerShellSettings {
-                                size: Some((464, 388)),
+                                size: Some((1360, 1080)),
                                 exclusive_zone: Some(-1),
                                 anchor: Anchor::empty(),
                                 layer: Layer::Overlay,
@@ -280,8 +343,8 @@ impl WibuUiDaemon {
                         self.windows.insert(id, WindowKind::Bar);
                         let open = Task::done(DaemonMsg::NewLayerShell {
                             settings: NewLayerShellSettings {
-                                size: Some((1896, 62)),
-                                exclusive_zone: Some(62),
+                                size: Some((1896, 52)),
+                                exclusive_zone: Some(50),
                                 anchor: Anchor::Top | Anchor::Left | Anchor::Right,
                                 layer: Layer::Top,
                                 margin: Some((6, 12, 0, 12)),
@@ -295,51 +358,45 @@ impl WibuUiDaemon {
                         let refresh = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
                             DaemonMsg::DataLoaded(p, l, n)
                         });
-                        Task::batch([open, refresh])
+                        Task::batch([open, refresh, self.refresh_extras_task()])
                     }
                     "osd" => {
-                        let mut close_tasks = Vec::new();
-                        let old_ids: Vec<Id> = self
-                            .windows
-                            .iter()
-                            .filter_map(|(&id, k)| matches!(k, WindowKind::Osd { .. }).then_some(id))
-                            .collect();
-                        for oid in old_ids {
-                            close_tasks.push(self.close_window(oid));
-                        }
-                        self.ui_cache.clear();
+                        // Reuse existing OSD layer-shell window for instant, race-free updates.
+                        let existing = self.find_window(|k| matches!(k, WindowKind::Osd));
                         self.osd_seq = self.osd_seq.wrapping_add(1);
                         let seq = self.osd_seq;
-                        let id = Id::unique();
-                        self.windows.insert(
-                            id,
-                            WindowKind::Osd {
-                                title: title.unwrap_or_else(|| "Wibu-Shell".into()),
-                                value,
-                                seq,
-                            },
+                        self.osd.trigger(
+                            title.unwrap_or_else(|| "Volume".into()),
+                            value,
+                            existing.is_some(),
                         );
-                        let open = Task::done(DaemonMsg::NewLayerShell {
-                            settings: NewLayerShellSettings {
-                                size: Some((364, 148)),
-                                exclusive_zone: Some(-1),
-                                anchor: Anchor::Top,
-                                layer: Layer::Overlay,
-                                margin: Some((18, 0, 0, 0)),
-                                keyboard_interactivity: KeyboardInteractivity::None,
-                                output_option: OutputOption::Active,
-                                events_transparent: true,
-                                ..Default::default()
-                            },
-                            id,
-                        });
+                        self.osd_cache.clear();
+
                         let ms = self.ui_cfg.osd_timeout_ms;
                         let timer = Task::perform(tokio::time::sleep(Duration::from_millis(ms)), move |_| {
-                            DaemonMsg::OsdTimeout(id, seq)
+                            DaemonMsg::OsdTimeout(seq)
                         });
-                        close_tasks.push(open);
-                        close_tasks.push(timer);
-                        Task::batch(close_tasks)
+                        if existing.is_some() {
+                            timer
+                        } else {
+                            let id = Id::unique();
+                            self.windows.insert(id, WindowKind::Osd);
+                            let open = Task::done(DaemonMsg::NewLayerShell {
+                                settings: NewLayerShellSettings {
+                                    size: Some((400, 176)),
+                                    exclusive_zone: Some(-1),
+                                    anchor: Anchor::Top,
+                                    layer: Layer::Overlay,
+                                    margin: Some((0, 0, 0, 0)),
+                                    keyboard_interactivity: KeyboardInteractivity::None,
+                                    output_option: OutputOption::Active,
+                                    events_transparent: true,
+                                    ..Default::default()
+                                },
+                                id,
+                            });
+                            Task::batch([open, timer])
+                        }
                     }
                     _ => Task::none(),
                 },
@@ -354,7 +411,7 @@ impl WibuUiDaemon {
                             | (Some("control" | "hub" | "phone"), WindowKind::Hub)
                             | (Some("powermenu"), WindowKind::PowerMenu)
                             | (Some("bar"), WindowKind::Bar)
-                            | (Some("osd"), WindowKind::Osd { .. }) => Some(id),
+                            | (Some("osd"), WindowKind::Osd) => Some(id),
                             _ => None,
                         })
                         .collect();
@@ -364,10 +421,10 @@ impl WibuUiDaemon {
                 }
                 _ => Task::none(),
             },
-            DaemonMsg::OsdTimeout(id, seq) => {
-                if matches!(self.windows.get(&id), Some(WindowKind::Osd { seq: cur, .. }) if *cur == seq)
-                {
-                    return self.close_window(id);
+            DaemonMsg::OsdTimeout(seq) => {
+                if seq == self.osd_seq && self.find_window(|k| matches!(k, WindowKind::Osd)).is_some() {
+                    self.osd.start_close_animation();
+                    self.osd_cache.clear();
                 }
                 Task::none()
             }
@@ -395,7 +452,33 @@ impl WibuUiDaemon {
                         tasks.push(self.close_window(id));
                     }
                 }
+                if self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some() {
+                    let (changed, finished) = self.power.step_animations(now);
+                    if changed {
+                        self.power_cache.clear();
+                    }
+                    if finished
+                        && let Some(id) = self.find_window(|k| matches!(k, WindowKind::PowerMenu))
+                    {
+                        tasks.push(self.close_window(id));
+                    }
+                }
+                if self.find_window(|k| matches!(k, WindowKind::Osd)).is_some() {
+                    let (changed, finished) = self.osd.step_animations(now);
+                    if changed {
+                        self.osd_cache.clear();
+                    }
+                    if finished
+                        && let Some(id) = self.find_window(|k| matches!(k, WindowKind::Osd))
+                    {
+                        tasks.push(self.close_window(id));
+                    }
+                }
                 Task::batch(tasks)
+            }
+            DaemonMsg::EqTick => {
+                self.eq_phase += 0.125;
+                Task::none()
             }
             DaemonMsg::MetricsTick => {
                 if self.find_window(|k| matches!(k, WindowKind::Launcher)).is_some() {
@@ -406,16 +489,42 @@ impl WibuUiDaemon {
             DaemonMsg::RefreshHub => Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
                 DaemonMsg::DataLoaded(p, l, n)
             }),
+            DaemonMsg::RefreshExtras => self.refresh_extras_task(),
+            DaemonMsg::RefreshWeather => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(|| {
+                        refresh_weather_cache_if_stale();
+                        gather_extras()
+                    })
+                    .await
+                    .unwrap_or_default()
+                },
+                DaemonMsg::ExtrasLoaded,
+            ),
             DaemonMsg::DataLoaded(p, l, n) => {
                 self.palette = p;
                 self.laptop = l;
                 self.niri = n;
-                self.ui_cache.clear();
                 if self.find_window(|k| matches!(k, WindowKind::Launcher)).is_some() {
                     self.launcher.redraw_screen(&self.palette);
                 }
                 if self.find_window(|k| matches!(k, WindowKind::Hub)).is_some() {
-                    self.hub.redraw(&self.palette, &self.laptop, &self.niri);
+                    self.hub
+                        .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                }
+                if self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some() {
+                    self.power.redraw(&self.palette, &self.laptop);
+                }
+                if self.find_window(|k| matches!(k, WindowKind::Osd)).is_some() {
+                    self.osd_cache.clear();
+                }
+                Task::none()
+            }
+            DaemonMsg::ExtrasLoaded(ex) => {
+                self.extras = ex;
+                if self.find_window(|k| matches!(k, WindowKind::Hub)).is_some() {
+                    self.hub
+                        .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 }
                 Task::none()
             }
@@ -477,7 +586,13 @@ impl WibuUiDaemon {
             }
             DaemonMsg::HubUi(ev) => match ev {
                 PhoneUiEvent::HoverFace(face) => {
-                    self.hub.handle_hover(face, &self.palette, &self.laptop, &self.niri);
+                    self.hub.handle_hover(
+                        face,
+                        &self.palette,
+                        &self.laptop,
+                        &self.niri,
+                        &self.extras,
+                    );
                     Task::none()
                 }
                 PhoneUiEvent::ScrollWheel(_) => Task::none(),
@@ -489,7 +604,8 @@ impl WibuUiDaemon {
                         HubHit::FanMode(f) => self.handle_view_action(ViewAction::SetFanMode(f)),
                         HubHit::SetBrightness(pct) => {
                             self.laptop.backlight.percent = pct as i64;
-                            self.hub.redraw(&self.palette, &self.laptop, &self.niri);
+                            self.hub
+                                .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                             Task::perform(
                                 async move {
                                     let _ = rpc(&Request::LaptopSetBrightness { percent: pct });
@@ -497,6 +613,48 @@ impl WibuUiDaemon {
                                 },
                                 |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
                             )
+                        }
+                        HubHit::SetVolume(pct) => {
+                            self.extras.volume_pct = pct;
+                            self.extras.volume_muted = pct == 0;
+                            self.hub
+                                .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                            let pct_str = format!("{pct}%");
+                            Task::perform(
+                                async move {
+                                    tokio::task::spawn_blocking(move || {
+                                        let _ = Command::new("wpctl")
+                                            .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &pct_str])
+                                            .status();
+                                        gather_extras()
+                                    })
+                                    .await
+                                    .unwrap_or_default()
+                                },
+                                DaemonMsg::ExtrasLoaded,
+                            )
+                        }
+                        HubHit::ToggleMute => {
+                            self.extras.volume_muted = !self.extras.volume_muted;
+                            self.hub
+                                .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                            Task::perform(
+                                async {
+                                    tokio::task::spawn_blocking(|| {
+                                        let _ = Command::new("wpctl")
+                                            .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+                                            .status();
+                                        gather_extras()
+                                    })
+                                    .await
+                                    .unwrap_or_default()
+                                },
+                                DaemonMsg::ExtrasLoaded,
+                            )
+                        }
+                        HubHit::MediaToggle => self.handle_view_action(ViewAction::MediaToggle),
+                        HubHit::RunCommand(cmd) => {
+                            self.handle_view_action(ViewAction::RunCommand(cmd))
                         }
                         HubHit::KbdRgb(br, r, g, b) => {
                             self.handle_view_action(ViewAction::SetKbdRgb(br, r, g, b))
@@ -515,6 +673,22 @@ impl WibuUiDaemon {
                     }
                 }
             },
+            DaemonMsg::PowerUi(ev) => match ev {
+                PhoneUiEvent::HoverFace(face) => {
+                    self.power.handle_hover(face, &self.palette, &self.laptop);
+                    Task::none()
+                }
+                PhoneUiEvent::ScrollWheel(_) => Task::none(),
+                PhoneUiEvent::ClickFace(fx, fy) => {
+                    if let Some(idx) = PowerPhoneState::tile_at(fx, fy)
+                        && let Some(act) =
+                            self.power.trigger_index(idx, &self.palette, &self.laptop)
+                    {
+                        return self.handle_view_action(ViewAction::Power(act));
+                    }
+                    Task::none()
+                }
+            },
             DaemonMsg::IcedEvent(ev) => {
                 if let iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     key,
@@ -523,10 +697,17 @@ impl WibuUiDaemon {
                     ..
                 }) = ev
                 {
-                    if self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some()
-                        && let Some(act) = handle_power_key(key.as_ref())
-                    {
-                        return self.handle_view_action(act);
+                    if self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some() {
+                        if let Some(act) = handle_power_key(
+                            &mut self.power,
+                            &self.palette,
+                            &self.laptop,
+                            key.as_ref(),
+                            modifiers,
+                        ) {
+                            return self.handle_view_action(act);
+                        }
+                        return Task::none();
                     }
                     if self.find_window(|k| matches!(k, WindowKind::Launcher)).is_some() {
                         if let Some(true) = handle_launcher_key(
@@ -558,7 +739,8 @@ impl WibuUiDaemon {
         match act {
             ViewAction::SetPowerMode(m) => {
                 self.laptop.mode = m.clone();
-                self.hub.redraw(&self.palette, &self.laptop, &self.niri);
+                self.hub
+                    .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetMode { mode: m });
@@ -569,7 +751,8 @@ impl WibuUiDaemon {
             }
             ViewAction::SetFanMode(f) => {
                 self.laptop.fan_mode = f.clone();
-                self.hub.redraw(&self.palette, &self.laptop, &self.niri);
+                self.hub
+                    .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetFan { fan_mode: f });
@@ -583,7 +766,8 @@ impl WibuUiDaemon {
                 self.laptop.keyboard.red = r as i64;
                 self.laptop.keyboard.green = g as i64;
                 self.laptop.keyboard.blue = b as i64;
-                self.hub.redraw(&self.palette, &self.laptop, &self.niri);
+                self.hub
+                    .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetKbd { brightness, r, g, b });
@@ -595,7 +779,8 @@ impl WibuUiDaemon {
             ViewAction::ToggleFnLock => {
                 let next = !self.laptop.keyboard.fn_lock;
                 self.laptop.keyboard.fn_lock = next;
-                self.hub.redraw(&self.palette, &self.laptop, &self.niri);
+                self.hub
+                    .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetFnLock { enabled: next });
@@ -607,7 +792,8 @@ impl WibuUiDaemon {
             ViewAction::SetCharge(start, end) => {
                 self.laptop.battery.charge_start = start as i64;
                 self.laptop.battery.charge_end = end as i64;
-                self.hub.redraw(&self.palette, &self.laptop, &self.niri);
+                self.hub
+                    .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetCharge { start, end });
@@ -630,10 +816,31 @@ impl WibuUiDaemon {
                 },
                 |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
             ),
+            ViewAction::MediaToggle => {
+                self.extras.media_playing = !self.extras.media_playing;
+                self.hub
+                    .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| {
+                            let _ = Command::new("playerctl").arg("play-pause").status();
+                            gather_extras()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::ExtrasLoaded,
+                )
+            }
+            ViewAction::RunCommand(cmd) => {
+                run_desktop_cmd(cmd);
+                Task::none()
+            }
             ViewAction::Power(p) => {
                 run_power_action(p);
-                if let Some(id) = self.find_window(|k| matches!(k, WindowKind::PowerMenu)) {
-                    return self.close_window(id);
+                if self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some() {
+                    self.power.start_close_animation();
+                    self.power_cache.clear();
                 }
                 Task::none()
             }
@@ -653,8 +860,9 @@ impl WibuUiDaemon {
                 value: None,
             })),
             ViewAction::Close => {
-                if let Some(id) = self.find_window(|k| matches!(k, WindowKind::PowerMenu)) {
-                    return self.close_window(id);
+                if self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some() {
+                    self.power.start_close_animation();
+                    self.power_cache.clear();
                 }
                 if self.find_window(|k| matches!(k, WindowKind::Hub)).is_some() {
                     self.hub.start_close_animation();
@@ -676,19 +884,19 @@ impl WibuUiDaemon {
                 .hub
                 .view(&self.palette, &self.hub_cache)
                 .map(DaemonMsg::HubUi),
-            Some(WindowKind::PowerMenu) => {
-                view_powermenu(&self.palette, &self.ui_cache, DaemonMsg::Action)
-            }
+            Some(WindowKind::PowerMenu) => self
+                .power
+                .view(&self.palette, &self.power_cache)
+                .map(DaemonMsg::PowerUi),
             Some(WindowKind::Bar) => view_bar(
                 &self.palette,
                 &self.laptop,
                 &self.niri,
-                &self.ui_cache,
+                &self.extras,
+                self.eq_phase,
                 DaemonMsg::Action,
             ),
-            Some(WindowKind::Osd { title, value, .. }) => {
-                view_osd(&self.palette, title, *value, &self.ui_cache)
-            }
+            Some(WindowKind::Osd) => view_osd(&self.palette, &self.osd, &self.osd_cache),
             None => Space::new().into(),
         }
     }
@@ -696,8 +904,8 @@ impl WibuUiDaemon {
 
 fn ui_ipc_stream() -> impl iced::futures::Stream<Item = DaemonMsg> {
     iced::stream::channel(
-        16,
-        |mut tx: iced::futures::channel::mpsc::Sender<DaemonMsg>| async move {
+        64,
+        |tx: iced::futures::channel::mpsc::Sender<DaemonMsg>| async move {
             let sock = ui_socket_path();
             if let Some(parent) = sock.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -710,20 +918,24 @@ fn ui_ipc_stream() -> impl iced::futures::Stream<Item = DaemonMsg> {
                 let Ok((stream, _)) = listener.accept().await else {
                     continue;
                 };
-                let (rx_half, mut tx_half) = stream.into_split();
-                let mut reader = BufReader::new(rx_half);
-                let mut line = String::new();
-                if reader.read_line(&mut line).await.is_ok()
-                    && let Ok(req) = serde_json::from_str::<Request>(line.trim())
-                {
-                    let _ = tx.try_send(DaemonMsg::IpcRequest(req));
-                    if let Ok(ok_json) = serde_json::to_string(&Response::Ok {
-                        message: "ok".into(),
-                    }) {
-                        let _ = tx_half.write_all(ok_json.as_bytes()).await;
-                        let _ = tx_half.write_all(b"\n").await;
+                let mut tx_client = tx.clone();
+                tokio::spawn(async move {
+                    let (rx_half, mut tx_half) = stream.into_split();
+                    let mut reader = BufReader::new(rx_half);
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.is_ok()
+                        && let Ok(req) = serde_json::from_str::<Request>(line.trim())
+                    {
+                        let _ = tx_client.send(DaemonMsg::IpcRequest(req)).await;
+                        if let Ok(ok_json) = serde_json::to_string(&Response::Ok {
+                            message: "ok".into(),
+                        }) {
+                            let _ = tx_half.write_all(ok_json.as_bytes()).await;
+                            let _ = tx_half.write_all(b"\n").await;
+                            let _ = tx_half.flush().await;
+                        }
                     }
-                }
+                });
             }
         },
     )

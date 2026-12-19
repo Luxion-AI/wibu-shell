@@ -1,4 +1,4 @@
-//! Exact 2.5D matrix math ported from SekaiPop PhoneMath.js + 3x3 inverse homography.
+//! Exact 2.5D matrix math ported from SekaiPop PhoneMath.js (portrait & landscape) + 3x3 inverse homography.
 
 pub const FACE_W: f32 = 654.0;
 pub const FACE_H: f32 = 1214.0;
@@ -16,6 +16,28 @@ pub const POWER_Y: f32 = 500.0;
 pub const POWER_H: f32 = 102.0;
 pub const BUTTON_STICK: f32 = 10.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneOrientation {
+    Portrait,
+    Landscape,
+}
+
+impl PhoneOrientation {
+    pub const fn dims(self) -> (f32, f32) {
+        match self {
+            Self::Portrait => (FACE_W, FACE_H),
+            Self::Landscape => (FACE_H, FACE_W),
+        }
+    }
+
+    pub const fn tex_size(self) -> (u32, u32) {
+        match self {
+            Self::Portrait => (FACE_W as u32, FACE_H as u32),
+            Self::Landscape => (FACE_H as u32, FACE_W as u32),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhonePose {
     pub yaw: f32,
@@ -31,6 +53,16 @@ impl Default for PhonePose {
             roll: 0.0,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PhoneViewTransform {
+    pub orientation: PhoneOrientation,
+    pub pose: PhonePose,
+    pub peek_fraction: f32,
+    pub x_shift: f32,
+    pub y_lift: f32,
+    pub pad: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -126,6 +158,7 @@ impl Mat4 {
 
 #[derive(Debug, Clone, Copy)]
 pub struct PhoneProjection {
+    pub orientation: PhoneOrientation,
     pub m: Mat4,
     pub inv_face_h: [[f32; 3]; 3],
 }
@@ -156,15 +189,12 @@ pub fn rounded_rect_points(
     pts
 }
 
-fn core_matrix(pose: PhonePose) -> Mat4 {
+fn core_matrix(w: f32, h: f32, pose: PhonePose) -> Mat4 {
     let rot = Mat4::mul(
         &Mat4::rot_y(-pose.yaw),
         &Mat4::mul(&Mat4::rot_x(pose.pitch), &Mat4::rot_z(pose.roll)),
     );
-    let centered = Mat4::mul(
-        &rot,
-        &Mat4::trans(-FACE_W * 0.5, -FACE_H * 0.5, THICKNESS * 0.5),
-    );
+    let centered = Mat4::mul(&rot, &Mat4::trans(-w * 0.5, -h * 0.5, THICKNESS * 0.5));
     Mat4::mul(&Mat4::persp(PERSPECTIVE), &centered)
 }
 
@@ -190,49 +220,91 @@ fn invert_mat3(m: [[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
     ])
 }
 
-pub fn build_projection(
-    pose: PhonePose,
+pub fn build_projection_oriented(
+    vt: PhoneViewTransform,
     view_w: f32,
     view_h: f32,
-    pad: f32,
-    peek_fraction: f32,
-    y_lift: f32,
+    center_vertical: bool,
 ) -> PhoneProjection {
-    let c = core_matrix(pose);
-    let outline = rounded_rect_points(0.0, 0.0, FACE_W, FACE_H, CORNER_R, 8);
+    let (fw, fh) = vt.orientation.dims();
+    let c = core_matrix(fw, fh, vt.pose);
+    // Compute rest-pose bounds so roll/yaw swing animations scale smoothly around a steady center.
+    let rest_pose = match vt.orientation {
+        PhoneOrientation::Portrait => PhonePose {
+            yaw: vt.pose.yaw,
+            pitch: vt.pose.pitch,
+            roll: 0.0,
+        },
+        PhoneOrientation::Landscape => PhonePose {
+            yaw: 16.0,
+            pitch: 11.0,
+            roll: 0.0,
+        },
+    };
+    let rest_c = core_matrix(fw, fh, rest_pose);
+    let outline = rounded_rect_points(0.0, 0.0, fw, fh, CORNER_R, 8);
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
     let mut max_y = f32::NEG_INFINITY;
 
+    let bounds_c = if center_vertical { rest_c } else { c };
     for z in [0.0, -THICKNESS] {
         for &(x, y) in &outline {
-            let (px, py) = c.apply(x, y, z);
+            let (px, py) = bounds_c.apply(x, y, z);
             min_x = min_x.min(px);
             max_x = max_x.max(px);
             min_y = min_y.min(py);
             max_y = max_y.max(py);
         }
     }
-    for y in [VOLUME_Y, POWER_Y + POWER_H] {
-        let (px, py) = c.apply(FACE_W + BUTTON_STICK + 4.0, y, -THICKNESS * 0.5);
-        min_x = min_x.min(px);
-        max_x = max_x.max(px);
-        min_y = min_y.min(py);
-        max_y = max_y.max(py);
+    match vt.orientation {
+        PhoneOrientation::Portrait => {
+            for y in [VOLUME_Y, POWER_Y + POWER_H] {
+                let (px, py) = bounds_c.apply(fw + BUTTON_STICK + 4.0, y, -THICKNESS * 0.5);
+                min_x = min_x.min(px);
+                max_x = max_x.max(px);
+                min_y = min_y.min(py);
+                max_y = max_y.max(py);
+            }
+        }
+        PhoneOrientation::Landscape => {
+            for x in [VOLUME_Y, POWER_Y + POWER_H] {
+                let (px, py) = bounds_c.apply(x, -BUTTON_STICK - 4.0, -THICKNESS * 0.5);
+                min_x = min_x.min(px);
+                max_x = max_x.max(px);
+                min_y = min_y.min(py);
+                max_y = max_y.max(py);
+            }
+        }
     }
 
     let raw_w = (max_x - min_x).max(1.0);
     let raw_h = (max_y - min_y).max(1.0);
-    let peek = peek_fraction.clamp(0.4, 1.0);
-    let avail_w = (view_w - pad * 2.0).max(64.0);
-    let avail_h = (view_h - pad).max(64.0);
+    let peek = vt.peek_fraction.clamp(0.4, 1.0);
+    let avail_w = if center_vertical {
+        (view_w - vt.pad * 2.0).clamp(64.0, 940.0)
+    } else {
+        (view_w - vt.pad * 2.0).max(64.0)
+    };
+    let avail_h = if center_vertical {
+        (view_h - vt.pad * 2.0).clamp(64.0, 580.0)
+    } else {
+        (view_h - vt.pad).max(64.0)
+    };
     let scale = (avail_w / raw_w).min(avail_h / (raw_h * peek));
 
     let scaled_w = raw_w * scale;
-    let tx = (view_w - scaled_w) * 0.5 - min_x * scale;
-    // Anchor top edge cleanly at `pad` above bottom fraction, so bottom (1 - peek) peeks seamlessly
-    let ty = view_h - (raw_h * peek) * scale - min_y * scale + y_lift;
+    let tx = if center_vertical {
+        view_w * 0.5 + vt.x_shift
+    } else {
+        (view_w - scaled_w) * 0.5 - min_x * scale + vt.x_shift
+    };
+    let ty = if center_vertical {
+        view_h * 0.5 + vt.y_lift
+    } else {
+        view_h - (raw_h * peek) * scale - min_y * scale + vt.y_lift
+    };
     let screen_xform = Mat4::mul(&Mat4::trans(tx, ty, 0.0), &Mat4::scale2d(scale, scale));
     let full = Mat4::mul(&screen_xform, &c);
 
@@ -249,6 +321,7 @@ pub fn build_projection(
     ]);
 
     PhoneProjection {
+        orientation: vt.orientation,
         m: full,
         inv_face_h,
     }
@@ -260,6 +333,7 @@ impl PhoneProjection {
     }
 
     pub fn screen_to_face(&self, sx: f32, sy: f32) -> Option<(f32, f32)> {
+        let (fw, fh) = self.orientation.dims();
         let h = &self.inv_face_h;
         let u = h[0][0] * sx + h[0][1] * sy + h[0][2];
         let v = h[1][0] * sx + h[1][1] * sy + h[1][2];
@@ -269,7 +343,7 @@ impl PhoneProjection {
         }
         let fx = u / q;
         let fy = v / q;
-        if (0.0..=FACE_W).contains(&fx) && (0.0..=FACE_H).contains(&fy) {
+        if (0.0..=fw).contains(&fx) && (0.0..=fh).contains(&fy) {
             Some((fx, fy))
         } else {
             None
@@ -310,7 +384,7 @@ impl PhoneProjection {
         ]
     }
 
-    /// Projects the outer strip of a right-edge physical button protruding along +X.
+    /// Projects a right-edge button strip protruding along +X (portrait).
     pub fn project_side_box(
         &self,
         y: f32,
@@ -330,15 +404,54 @@ impl PhoneProjection {
             self.project(x0, y + h, z_start),
         ]
     }
+
+    /// Projects a top-edge button strip protruding along -Y (landscape).
+    pub fn project_top_box(
+        &self,
+        x: f32,
+        w: f32,
+        stick: f32,
+        z_start: f32,
+        z_end: f32,
+    ) -> Vec<(f32, f32)> {
+        let y0 = 2.0;
+        let y1 = -stick;
+        vec![
+            self.project(x, y0, z_start),
+            self.project(x, y1, z_start),
+            self.project(x, y1, z_end),
+            self.project(x + w, y1, z_end),
+            self.project(x + w, y1, z_start),
+            self.project(x + w, y0, z_start),
+        ]
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn assert_roundtrip(pose: PhonePose) {
-        let proj = build_projection(pose, 680.0, 960.0, 24.0, 0.88, 18.0);
-        for &(fx, fy) in &[(40.0, 80.0), (327.0, 607.0), (600.0, 1100.0), (120.0, 900.0)] {
+    fn assert_roundtrip(orient: PhoneOrientation, pose: PhonePose, centered: bool) {
+        let (fw, fh) = orient.dims();
+        let proj = build_projection_oriented(
+            PhoneViewTransform {
+                orientation: orient,
+                pose,
+                peek_fraction: if centered { 1.0 } else { 0.88 },
+                x_shift: 12.0,
+                y_lift: 18.0,
+                pad: 24.0,
+            },
+            960.0,
+            720.0,
+            centered,
+        );
+        for &(fx, fy) in &[
+            (40.0, 80.0),
+            (fw * 0.5, fh * 0.5),
+            (fw - 60.0, fh - 80.0),
+            (120.0, fh * 0.72),
+        ] {
             let (sx, sy) = proj.project(fx, fy, 0.0);
             let got = proj.screen_to_face(sx, sy).expect("in bounds");
             assert!((got.0 - fx).abs() < 0.05, "x mismatch: {} vs {}", got.0, fx);
@@ -347,17 +460,22 @@ mod tests {
     }
 
     #[test]
-    fn roundtrips_tilted_and_flat_poses() {
-        assert_roundtrip(PhonePose::default());
-        assert_roundtrip(PhonePose {
-            yaw: -20.0,
-            pitch: 10.0,
-            roll: 4.0,
-        });
-        assert_roundtrip(PhonePose {
-            yaw: 0.0,
-            pitch: 0.0,
-            roll: 0.0,
-        });
+    fn roundtrips_portrait_and_landscape_poses() {
+        assert_roundtrip(PhoneOrientation::Portrait, PhonePose::default(), false);
+        assert_roundtrip(
+            PhoneOrientation::Portrait,
+            PhonePose { yaw: -20.0, pitch: 10.0, roll: 4.0 },
+            false,
+        );
+        assert_roundtrip(
+            PhoneOrientation::Landscape,
+            PhonePose { yaw: 18.0, pitch: 11.0, roll: -35.0 },
+            true,
+        );
+        assert_roundtrip(
+            PhoneOrientation::Landscape,
+            PhonePose { yaw: 0.0, pitch: 0.0, roll: 0.0 },
+            true,
+        );
     }
 }
