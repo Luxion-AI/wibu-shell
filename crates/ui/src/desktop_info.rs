@@ -1,13 +1,25 @@
-//! Lightweight async system snapshot for the Floating Bar & Landscape Control Hub
-//! (MPRIS media, PipeWire volume/mic, Wi-Fi SSID/signal, Bluetooth, recording, CPU/RAM, and weather).
+//! Lightweight async system snapshot for the SekaiPop-faithful Bar, Popups & Control Hub
+//! (MPRIS metadata + cached album art, PipeWire volume/mic, Wi-Fi/BT, recording, CPU/RAM GB, weather + forecast).
 
 use std::process::Command;
 
 #[derive(Debug, Clone, Default)]
+pub struct ForecastDay {
+    pub day: String,
+    pub kind: String, // "sun" | "cloud" | "rain"
+    pub high: i32,
+    pub low: i32,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct DesktopExtras {
+    pub media_player: String,
     pub media_title: String,
     pub media_artist: String,
     pub media_playing: bool,
+    pub media_art_path: Option<String>,
+    pub media_pos_secs: u64,
+    pub media_len_secs: u64,
     pub volume_pct: u8,
     pub volume_muted: bool,
     pub mic_muted: bool,
@@ -19,11 +31,16 @@ pub struct DesktopExtras {
     pub weather_temp: String,
     pub weather_kind: String, // "sun" | "cloud" | "rain"
     pub weather_feels: String,
-    pub weather_humidity: String,
+    pub weather_humidity: u8,
     pub weather_wind: String,
     pub weather_label: String,
+    pub weather_high: String,
+    pub weather_low: String,
+    pub forecast: Vec<ForecastDay>,
     pub cpu_pct: u8,
     pub ram_pct: u8,
+    pub mem_used_gb: f32,
+    pub mem_total_gb: f32,
 }
 
 fn read_cpu_sample() -> Option<(u64, u64)> {
@@ -42,9 +59,9 @@ fn read_cpu_sample() -> Option<(u64, u64)> {
     Some((idle, total))
 }
 
-fn read_ram_pct() -> u8 {
+fn read_ram_stats() -> (u8, f32, f32) {
     let Ok(raw) = std::fs::read_to_string("/proc/meminfo") else {
-        return 0;
+        return (0, 0.0, 0.0);
     };
     let mut total_kb: u64 = 0;
     let mut avail_kb: u64 = 0;
@@ -56,10 +73,13 @@ fn read_ram_pct() -> u8 {
         }
     }
     if total_kb == 0 {
-        return 0;
+        return (0, 0.0, 0.0);
     }
-    let used = total_kb.saturating_sub(avail_kb);
-    ((used as f64 / total_kb as f64) * 100.0).round().clamp(0.0, 100.0) as u8
+    let used_kb = total_kb.saturating_sub(avail_kb);
+    let pct = ((used_kb as f64 / total_kb as f64) * 100.0).round().clamp(0.0, 100.0) as u8;
+    let used_gb = (used_kb as f32) / (1024.0 * 1024.0);
+    let total_gb = (total_kb as f32) / (1024.0 * 1024.0);
+    (pct, used_gb, total_gb)
 }
 
 fn run_cmd(bin: &str, args: &[&str]) -> Option<String> {
@@ -88,7 +108,82 @@ fn is_wf_recorder_running() -> bool {
     false
 }
 
-fn read_cached_weather() -> (String, String, String, String, String, String) {
+fn cache_album_art(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(local) = trimmed.strip_prefix("file://") {
+        let p = std::path::Path::new(local);
+        if p.is_file() {
+            return Some(local.to_string());
+        }
+        return None;
+    }
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return None;
+    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
+    let dir = home.join(".cache/wibu-shell/art");
+    let _ = std::fs::create_dir_all(&dir);
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in trimmed.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let dest = dir.join(format!("{hash:016x}.img"));
+    if dest.is_file()
+        && dest.metadata().map(|m| m.len() > 256).unwrap_or(false)
+    {
+        return Some(dest.to_string_lossy().to_string());
+    }
+    let tmp = dir.join(format!("{hash:016x}.tmp"));
+    let ok = Command::new("curl")
+        .args(["-sfL", "--max-time", "4", "-o"])
+        .arg(&tmp)
+        .arg(trimmed)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok && tmp.metadata().map(|m| m.len() > 256).unwrap_or(false) {
+        let _ = std::fs::rename(&tmp, &dest);
+        return Some(dest.to_string_lossy().to_string());
+    }
+    let _ = std::fs::remove_file(&tmp);
+    None
+}
+
+fn wmo_kind_and_label(code: i64) -> (&'static str, &'static str) {
+    match code {
+        0 => ("sun", "Cerah"),
+        1 => ("sun", "Cerah Berawan"),
+        2 => ("cloud", "Berawan Sebagian"),
+        3 => ("cloud", "Berawan"),
+        45 | 48 => ("cloud", "Berkabut"),
+        51..=57 => ("rain", "Gerimis"),
+        61..=67 | 80..=82 => ("rain", "Hujan"),
+        95..=99 => ("rain", "Badai Petir"),
+        _ => ("cloud", "Berawan"),
+    }
+}
+
+fn day_short_from_iso(iso: &str) -> String {
+    // Expects YYYY-MM-DD
+    let mut parts = iso.split('-');
+    let (Some(ys), Some(ms), Some(ds)) = (parts.next(), parts.next(), parts.next()) else {
+        return iso.to_string();
+    };
+    let (Ok(y), Ok(m), Ok(d)) = (ys.parse::<i32>(), ms.parse::<i32>(), ds.parse::<i32>()) else {
+        return iso.to_string();
+    };
+    // Sakamoto's algorithm: 0=Sun..6=Sat
+    let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let yy = if m < 3 { y - 1 } else { y };
+    let idx = ((yy + yy / 4 - yy / 100 + yy / 400 + t[(m - 1).clamp(0, 11) as usize] + d) % 7) as usize;
+    ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"][idx.min(6)].to_string()
+}
+
+fn read_cached_weather(ex: &mut DesktopExtras) {
     let home = std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_default();
@@ -97,23 +192,37 @@ fn read_cached_weather() -> (String, String, String, String, String, String) {
         && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
     {
         let get = |k: &str, def: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or(def).to_string();
-        return (
-            get("temp", "--°C"),
-            get("kind", "cloud"),
-            get("feels", "--°C"),
-            get("humidity", "--%"),
-            get("wind", "-- km/h"),
-            get("label", "Berawan"),
-        );
+        ex.weather_temp = get("temp", "--°C");
+        ex.weather_kind = get("kind", "cloud");
+        ex.weather_feels = get("feels", "--°C");
+        ex.weather_humidity = v.get("humidity_num").and_then(|x| x.as_u64()).unwrap_or(0) as u8;
+        ex.weather_wind = get("wind", "-- km/h");
+        ex.weather_label = get("label", "Berawan");
+        ex.weather_high = get("high", "--°");
+        ex.weather_low = get("low", "--°");
+        if let Some(arr) = v.get("forecast").and_then(|x| x.as_array()) {
+            ex.forecast = arr
+                .iter()
+                .take(4)
+                .filter_map(|item| {
+                    Some(ForecastDay {
+                        day: item.get("day")?.as_str()?.to_string(),
+                        kind: item.get("kind")?.as_str()?.to_string(),
+                        high: item.get("high")?.as_i64()? as i32,
+                        low: item.get("low")?.as_i64()? as i32,
+                    })
+                })
+                .collect();
+        }
+        return;
     }
-    (
-        "--°C".into(),
-        "cloud".into(),
-        "--°C".into(),
-        "--%".into(),
-        "-- km/h".into(),
-        "Berawan".into(),
-    )
+    ex.weather_temp = "--°C".into();
+    ex.weather_kind = "cloud".into();
+    ex.weather_feels = "--°C".into();
+    ex.weather_wind = "-- km/h".into();
+    ex.weather_label = "Berawan".into();
+    ex.weather_high = "--°".into();
+    ex.weather_low = "--°".into();
 }
 
 pub fn refresh_weather_cache_if_stale() {
@@ -125,13 +234,13 @@ pub fn refresh_weather_cache_if_stale() {
         && let Ok(modified) = meta.modified()
         && modified.elapsed().map(|d| d.as_secs() < 900).unwrap_or(false)
         && let Ok(raw) = std::fs::read_to_string(&cache_path)
-        && raw.contains("humidity")
+        && raw.contains("forecast")
     {
         return;
     }
-    // Owabong Purbalingga (-7.392, 109.365) via Open-Meteo (fast, no API key)
-    let url = "https://api.open-meteo.com/v1/forecast?latitude=-7.392&longitude=109.365&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code";
-    let Some(body) = run_cmd("curl", &["-sf", "--max-time", "4", url]) else {
+    // Owabong Purbalingga (-7.392, 109.365) via Open-Meteo (with 4-day daily forecast)
+    let url = "https://api.open-meteo.com/v1/forecast?latitude=-7.392&longitude=109.365&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&timezone=auto";
+    let Some(body) = run_cmd("curl", &["-sf", "--max-time", "5", url]) else {
         return;
     };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else {
@@ -150,28 +259,49 @@ pub fn refresh_weather_cache_if_stale() {
         .and_then(|x| x.as_f64())
         .map(|t| format!("{}°C", t.round() as i32))
         .unwrap_or_else(|| temp_num.clone());
-    let humidity = cur
+    let humidity_num = cur
         .get("relative_humidity_2m")
         .and_then(|x| x.as_f64())
-        .map(|h| format!("{}%", h.round() as i32))
-        .unwrap_or_else(|| "--%".into());
+        .map(|h| h.round().clamp(0.0, 100.0) as u64)
+        .unwrap_or(0);
     let wind = cur
         .get("wind_speed_10m")
         .and_then(|x| x.as_f64())
         .map(|w| format!("{} km/h", w.round() as i32))
         .unwrap_or_else(|| "-- km/h".into());
     let code = cur.get("weather_code").and_then(|x| x.as_i64()).unwrap_or(3);
-    let (kind, label) = match code {
-        0 => ("sun", "Cerah"),
-        1 => ("sun", "Cerah Berawan"),
-        2 => ("cloud", "Berawan Sebagian"),
-        3 => ("cloud", "Berawan"),
-        45 | 48 => ("cloud", "Berkabut"),
-        51..=57 => ("rain", "Gerimis"),
-        61..=67 | 80..=82 => ("rain", "Hujan"),
-        95..=99 => ("rain", "Badai Petir"),
-        _ => ("cloud", "Berawan"),
-    };
+    let (kind, label) = wmo_kind_and_label(code);
+
+    let mut forecast = Vec::new();
+    let mut high_today = "--°".to_string();
+    let mut low_today = "--°".to_string();
+    if let Some(daily) = v.get("daily")
+        && let (Some(times), Some(codes), Some(maxs), Some(mins)) = (
+            daily.get("time").and_then(|x| x.as_array()),
+            daily.get("weather_code").and_then(|x| x.as_array()),
+            daily.get("temperature_2m_max").and_then(|x| x.as_array()),
+            daily.get("temperature_2m_min").and_then(|x| x.as_array()),
+        )
+    {
+        for (i, t_val) in times.iter().enumerate().take(4) {
+            let iso = t_val.as_str().unwrap_or("");
+            let hi = maxs.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0).round() as i32;
+            let lo = mins.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0).round() as i32;
+            let wc = codes.get(i).and_then(|x| x.as_i64()).unwrap_or(3);
+            let (dk, _) = wmo_kind_and_label(wc);
+            if i == 0 {
+                high_today = format!("{hi}°");
+                low_today = format!("{lo}°");
+            }
+            forecast.push(serde_json::json!({
+                "day": if i == 0 { "Today".to_string() } else { day_short_from_iso(iso) },
+                "kind": dk,
+                "high": hi,
+                "low": lo,
+            }));
+        }
+    }
+
     if let Some(parent) = cache_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -179,9 +309,12 @@ pub fn refresh_weather_cache_if_stale() {
         "temp": temp_num,
         "kind": kind,
         "feels": feels,
-        "humidity": humidity,
+        "humidity_num": humidity_num,
         "wind": wind,
         "label": label,
+        "high": high_today,
+        "low": low_today,
+        "forecast": forecast,
     });
     let _ = std::fs::write(cache_path, payload.to_string());
 }
@@ -189,19 +322,33 @@ pub fn refresh_weather_cache_if_stale() {
 pub fn gather_extras() -> DesktopExtras {
     let mut ex = DesktopExtras::default();
 
-    // MPRIS via playerctl (preserve leading tab when artist is empty)
+    // MPRIS via playerctl (preserve empty leading fields)
     if let Ok(out) = Command::new("playerctl")
-        .args(["metadata", "--format", "{{artist}}\t{{title}}\t{{status}}"])
+        .args([
+            "metadata",
+            "--format",
+            "{{playerName}}\t{{artist}}\t{{title}}\t{{status}}\t{{mpris:artUrl}}\t{{mpris:length}}\t{{position}}",
+        ])
         .output()
         && out.status.success()
     {
         let raw = String::from_utf8_lossy(&out.stdout);
         let line = raw.trim_end_matches(&['\r', '\n'][..]);
         let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() >= 3 {
-            ex.media_artist = parts[0].trim().to_string();
-            ex.media_title = parts[1].trim().to_string();
-            ex.media_playing = parts[2].trim().eq_ignore_ascii_case("playing");
+        if parts.len() >= 4 {
+            ex.media_player = parts[0].trim().to_string();
+            ex.media_artist = parts[1].trim().to_string();
+            ex.media_title = parts[2].trim().to_string();
+            ex.media_playing = parts[3].trim().eq_ignore_ascii_case("playing");
+            if let Some(art_url) = parts.get(4) {
+                ex.media_art_path = cache_album_art(art_url);
+            }
+            if let Some(len_us) = parts.get(5).and_then(|s| s.trim().parse::<u64>().ok()) {
+                ex.media_len_secs = len_us / 1_000_000;
+            }
+            if let Some(pos_us) = parts.get(6).and_then(|s| s.trim().parse::<u64>().ok()) {
+                ex.media_pos_secs = pos_us / 1_000_000;
+            }
         }
     }
 
@@ -240,15 +387,9 @@ pub fn gather_extras() -> DesktopExtras {
         ex.bt_on = bt.lines().any(|l| l.trim() == "Powered: yes");
     }
 
-    let (t, k, feels, hum, wind, label) = read_cached_weather();
-    ex.weather_temp = t;
-    ex.weather_kind = k;
-    ex.weather_feels = feels;
-    ex.weather_humidity = hum;
-    ex.weather_wind = wind;
-    ex.weather_label = label;
+    read_cached_weather(&mut ex);
 
-    // Zero-sleep CPU% delta across calls & RAM%
+    // Zero-sleep CPU% delta across calls & RAM GB
     static PREV_CPU: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
     if let Some((i2, t2)) = read_cpu_sample()
         && let Ok(mut guard) = PREV_CPU.lock()
@@ -264,7 +405,10 @@ pub fn gather_extras() -> DesktopExtras {
         }
         *guard = Some((i2, t2));
     }
-    ex.ram_pct = read_ram_pct();
+    let (rp, used, total) = read_ram_stats();
+    ex.ram_pct = rp;
+    ex.mem_used_gb = used;
+    ex.mem_total_gb = total;
 
     ex
 }

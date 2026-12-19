@@ -35,8 +35,8 @@ const LAUNCHER_SZ: (u32, u32) = (740, 840);
 const HUB_SZ: (u32, u32) = (920, 560);
 const POWER_SZ: (u32, u32) = (1360, 1080);
 const OSD_SZ: (u32, u32) = (400, 176);
-const BAR_SZ: (u32, u32) = (1896, 54);
-const BAR_POPUP_H: u32 = 326;
+const BAR_SZ: (u32, u32) = (1896, 56);
+const BAR_POPUP_H: u32 = 390;
 const BAR_ACTIVE_TOP: i32 = 4;
 const BAR_HIDDEN_TOP: i32 = -64;
 const BAR_OPEN_SECS: f32 = 0.26;
@@ -97,6 +97,8 @@ struct WibuUiDaemon {
     bar_close_started: Option<Instant>,
     active_icon_cache: HashMap<String, ActiveAppIcon>,
     active_icon: ActiveAppIcon,
+    album_art_key: Option<String>,
+    album_art: Option<iced::widget::image::Handle>,
     osd_seq: u64,
     eq_phase: f32,
     launcher_cache: canvas::Cache,
@@ -257,6 +259,8 @@ impl WibuUiDaemon {
                 bar_close_started: None,
                 active_icon_cache: HashMap::new(),
                 active_icon: ActiveAppIcon::None,
+                album_art_key: None,
+                album_art: None,
                 osd_seq: 0,
                 eq_phase: 0.0,
                 launcher_cache: canvas::Cache::default(),
@@ -779,6 +783,15 @@ impl WibuUiDaemon {
                 Task::none()
             }
             DaemonMsg::ExtrasLoaded(ex) => {
+                if ex.media_art_path != self.album_art_key {
+                    self.album_art_key = ex.media_art_path.clone();
+                    self.album_art = ex.media_art_path.as_deref().and_then(|p| {
+                        std::fs::read(p)
+                            .ok()
+                            .filter(|b| b.len() > 256)
+                            .map(iced::widget::image::Handle::from_bytes)
+                    });
+                }
                 self.extras = ex;
                 if self.hub_vis {
                     self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
@@ -1273,6 +1286,7 @@ impl WibuUiDaemon {
                     niri: &self.niri,
                     extras: &self.extras,
                     active_icon: &self.active_icon,
+                    album_art: self.album_art.as_ref(),
                     eq_phase: self.eq_phase,
                     popup: self.bar_popup,
                 },

@@ -828,6 +828,7 @@ impl WibuApp {
                     niri: &self.niri,
                     extras: &self.extras,
                     active_icon: &self.active_icon,
+                    album_art: None,
                     eq_phase: self.eq_phase,
                     popup: self.bar_popup,
                 },

@@ -3,10 +3,10 @@ use crate::desktop_info::DesktopExtras;
 use crate::theme::hex_color;
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
-use iced::widget::{button, column, container, row, rule, text};
+use iced::widget::{Space, button, column, container, row, rule, text};
 use iced::{
-    Alignment, Background, Border, Color, Element, Gradient, Length, Point, Radians, Rectangle,
-    Shadow, Size, Vector,
+    Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Point, Radians,
+    Rectangle, Shadow, Size, Vector,
 };
 use std::time::Instant;
 use wibu_proto::{LaptopStatus, NiriSnapshot, ThemePalette};
@@ -26,6 +26,7 @@ pub enum PowerAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarPopup {
     None,
+    Media,
     Calendar,
     Weather,
     Resources,
@@ -62,6 +63,13 @@ pub enum ViewAction {
 const MS_FONT: iced::Font = iced::Font {
     family: iced::font::Family::Name("Material Symbols Rounded"),
     weight: iced::font::Weight::Normal,
+    stretch: iced::font::Stretch::Normal,
+    style: iced::font::Style::Normal,
+};
+
+const BOLD_FONT: iced::Font = iced::Font {
+    family: iced::font::Family::Name("Google Sans Flex"),
+    weight: iced::font::Weight::ExtraBold,
     stretch: iced::font::Stretch::Normal,
     style: iced::font::Style::Normal,
 };
@@ -108,122 +116,26 @@ fn mix_col(a: Color, b: Color, t: f32) -> Color {
     )
 }
 
-/// Tactile glossy keycap texture layer drawn inside every pill & workspace cap:
-/// vertical enamel gradient, top glass sheen, subtle halftone micro-dots, and inner bevel rim.
-struct KeycapTextureCanvas {
-    top_col: Color,
-    bot_col: Color,
-    radius: f32,
-    light_mode: bool,
-    is_circle: bool,
+fn v_grad(top: Color, bot: Color) -> Background {
+    Background::Gradient(Gradient::Linear(
+        iced::gradient::Linear::new(Radians(std::f32::consts::PI))
+            .add_stop(0.0, top)
+            .add_stop(1.0, bot),
+    ))
 }
 
-impl<M> canvas::Program<M> for KeycapTextureCanvas {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &iced::Renderer,
-        _theme: &iced::Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let w = bounds.width;
-        let h = bounds.height;
-        let r = if self.is_circle { w.min(h) * 0.5 } else { self.radius.min(h * 0.5) };
-
-        // 1. Base vertical gradient body
-        let body = Path::rounded_rectangle(Point::ORIGIN, Size::new(w, h), r.into());
-        let grad = canvas::Gradient::Linear(
-            canvas::gradient::Linear::new(Point::new(0.0, 0.0), Point::new(0.0, h))
-                .add_stop(0.0, self.top_col)
-                .add_stop(0.55, mix_col(self.top_col, self.bot_col, 0.45))
-                .add_stop(1.0, self.bot_col),
-        );
-        frame.fill(&body, grad);
-
-        // 2. Subtle bottom bevel lip
-        let lip_col = if self.light_mode {
-            Color::from_rgba(0.0, 0.25, 0.26, 0.16)
-        } else {
-            Color::from_rgba(0.0, 0.0, 0.0, 0.30)
-        };
-        let lip = Path::rounded_rectangle(
-            Point::new(1.5, h - 4.0),
-            Size::new((w - 3.0).max(2.0), 3.0),
-            2.0.into(),
-        );
-        frame.fill(&lip, lip_col);
-
-        // 3. Delicate halftone micro-dot texture along lower/right band
-        let dot_col = if self.light_mode {
-            Color::from_rgba(0.0, 0.30, 0.31, 0.09)
-        } else {
-            Color::from_rgba(0.75, 1.0, 0.98, 0.075)
-        };
-        let step_x = 7.0;
-        let step_y = 6.0;
-        let start_x = 6.0;
-        let mut row_idx = 0usize;
-        let mut y = 5.5;
-        while y < h - 4.0 {
-            let offset = if row_idx % 2 == 1 { step_x * 0.5 } else { 0.0 };
-            let mut x = start_x + offset;
-            while x < w - 5.5 {
-                let edge_ok = if self.is_circle {
-                    let dx = x - w * 0.5;
-                    let dy = y - h * 0.5;
-                    dx * dx + dy * dy <= (r - 4.0).max(1.0).powi(2)
-                } else {
-                    true
-                };
-                if edge_ok {
-                    frame.fill(&Path::circle(Point::new(x, y), 1.05), dot_col);
-                }
-                x += step_x;
-            }
-            y += step_y;
-            row_idx += 1;
-        }
-
-        // 4. Glossy top acrylic sheen bar (soft so dark & light text stay razor sharp)
-        let sheen_a = if self.light_mode { 0.24 } else { 0.11 };
-        let sheen_h = (h * 0.38).max(5.0);
-        let sheen_inset = if self.is_circle { w * 0.20 } else { 5.0 };
-        let sheen_w = (w - sheen_inset * 2.0).max(4.0);
-        let sheen = Path::rounded_rectangle(
-            Point::new(sheen_inset, 2.0),
-            Size::new(sheen_w, sheen_h),
-            (sheen_h * 0.5).into(),
-        );
-        let sheen_grad = canvas::Gradient::Linear(
-            canvas::gradient::Linear::new(Point::new(0.0, 2.0), Point::new(0.0, 2.0 + sheen_h))
-                .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, sheen_a))
-                .add_stop(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.02)),
-        );
-        frame.fill(&sheen, sheen_grad);
-
-        // 5. Crisp inner rim highlight stroke
-        let rim_col = if self.light_mode {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.42)
-        } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.14)
-        };
-        let rim = Path::rounded_rectangle(
-            Point::new(0.8, 0.8),
-            Size::new((w - 1.6).max(2.0), (h - 1.6).max(2.0)),
-            (r - 0.8).max(2.0).into(),
-        );
-        frame.stroke(&rim, Stroke::default().with_color(rim_col).with_width(1.0));
-
-        vec![frame.into_geometry()]
-    }
+fn slanted_poly(x: f32, y: f32, w: f32, h: f32, skew: f32) -> Path {
+    Path::new(|b| {
+        b.move_to(Point::new(x + skew, y));
+        b.line_to(Point::new(x + w + skew, y));
+        b.line_to(Point::new(x + w, y + h));
+        b.line_to(Point::new(x, y + h));
+        b.close();
+    })
 }
 
 // ---------------------------------------------------------------------------
-// Animated OSD state (persistent surface -> instant 0-frame pop-in!)
+// Animated OSD state (persistent surface -> instant pop-in!)
 // ---------------------------------------------------------------------------
 
 const OSD_OPEN_SECS: f32 = 0.24;
@@ -385,7 +297,7 @@ impl OsdState {
 }
 
 // ---------------------------------------------------------------------------
-// OSD Canvas (uses Material Symbols Rounded glyphs cleanly inside keycap)
+// OSD Canvas (SekaiPop OSDIndicator.qml faithful)
 // ---------------------------------------------------------------------------
 
 struct OsdSekaiCanvas<'a> {
@@ -470,13 +382,13 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
 
             let low = self.title.to_ascii_lowercase();
             let icon_cp = if low.contains("bright") {
-                "\u{E81A}" // sunny
+                "\u{E81A}"
             } else if low.contains("mic") {
-                "\u{E029}" // mic
+                "\u{E31D}"
             } else if self.muted {
-                "\u{E04F}" // volume_off
+                "\u{E04F}"
             } else {
-                "\u{E050}" // volume_up
+                "\u{E050}"
             };
             frame.fill_text(canvas::Text {
                 content: icon_cp.to_string(),
@@ -489,11 +401,6 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
                 ..Default::default()
             });
 
-            let osd_font = iced::Font {
-                family: iced::font::Family::Name("Google Sans Flex"),
-                weight: iced::font::Weight::Bold,
-                ..Default::default()
-            };
             let label_text = if self.muted && self.title.eq_ignore_ascii_case("mute") {
                 "AUDIO".to_string()
             } else {
@@ -504,7 +411,7 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
                 position: Point::new(px + 64.0, py + 29.0),
                 color: self.border_col,
                 size: 16.0.into(),
-                font: osd_font,
+                font: BOLD_FONT,
                 align_x: iced::alignment::Horizontal::Left.into(),
                 align_y: iced::alignment::Vertical::Center,
                 ..Default::default()
@@ -538,54 +445,84 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
                 position: Point::new(bx + bw * 0.5, by + bh * 0.5),
                 color: if self.muted { Color::WHITE } else { self.border_col },
                 size: 20.0.into(),
-                font: osd_font,
+                font: BOLD_FONT,
                 align_x: iced::alignment::Horizontal::Center.into(),
                 align_y: iced::alignment::Vertical::Center,
                 ..Default::default()
             });
 
-            let gx = px + 14.0;
-            let gy = py + ph - 26.0;
-            let gw = pw - 28.0;
-            let gh = 14.0;
-            let segs = 10usize;
-            let gap = 5.0;
-            let skew = 4.5;
-            let seg_w = (gw - gap * ((segs - 1) as f32) - skew) / (segs as f32);
-            let fill_val = (self.shown_value / 100.0).clamp(0.0, 1.0);
-
-            for i in 0..segs {
-                let sx = gx + (i as f32) * (seg_w + gap);
-                let seg_start = (i as f32) / (segs as f32);
-                let seg_end = ((i + 1) as f32) / (segs as f32);
-                let frac = ((fill_val - seg_start) / (seg_end - seg_start)).clamp(0.0, 1.0);
-
-                let slot = slanted_poly(sx, gy, seg_w, gh, skew);
-                frame.fill(&slot, Color::from_rgba(self.border_col.r, self.border_col.g, self.border_col.b, 0.22));
-                if frac > 0.01 {
-                    let lit = slanted_poly(sx, gy, seg_w * frac, gh, skew);
-                    let lit_col = if self.muted {
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.45)
-                    } else {
-                        Color::WHITE
-                    };
-                    frame.fill(&lit, lit_col);
-                    frame.stroke(&lit, Stroke::default().with_color(self.border_col).with_width(1.6));
-                }
-            }
+            draw_slanted_segments(
+                frame,
+                Rectangle::new(Point::new(px + 14.0, py + ph - 26.0), Size::new(pw - 28.0, 14.0)),
+                (self.shown_value / 100.0).clamp(0.0, 1.0),
+                if self.muted {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.45)
+                } else {
+                    Color::WHITE
+                },
+                self.border_col,
+            );
         });
         vec![geom]
     }
 }
 
-fn slanted_poly(x: f32, y: f32, w: f32, h: f32, skew: f32) -> Path {
-    Path::new(|b| {
-        b.move_to(Point::new(x + skew, y));
-        b.line_to(Point::new(x + w + skew, y));
-        b.line_to(Point::new(x + w, y + h));
-        b.line_to(Point::new(x, y + h));
-        b.close();
-    })
+fn draw_slanted_segments(
+    frame: &mut canvas::Frame,
+    rect: Rectangle,
+    fill_val: f32,
+    lit_col: Color,
+    border_col: Color,
+) {
+    let segs = 10usize;
+    let gap = 5.0;
+    let skew = 4.5;
+    let seg_w = (rect.width - gap * ((segs - 1) as f32) - skew) / (segs as f32);
+    for i in 0..segs {
+        let sx = rect.x + (i as f32) * (seg_w + gap);
+        let seg_start = (i as f32) / (segs as f32);
+        let seg_end = ((i + 1) as f32) / (segs as f32);
+        let frac = ((fill_val - seg_start) / (seg_end - seg_start)).clamp(0.0, 1.0);
+        let slot = slanted_poly(sx, rect.y, seg_w, rect.height, skew);
+        frame.fill(&slot, Color::from_rgba(border_col.r, border_col.g, border_col.b, 0.20));
+        if frac > 0.01 {
+            let lit = slanted_poly(sx, rect.y, seg_w * frac, rect.height, skew);
+            frame.fill(&lit, lit_col);
+            frame.stroke(&lit, Stroke::default().with_color(border_col).with_width(1.6));
+        }
+    }
+}
+
+struct SlantedGaugeWidget {
+    frac: f32,
+    lit_col: Color,
+    border_col: Color,
+}
+
+impl<M> canvas::Program<M> for SlantedGaugeWidget {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        draw_slanted_segments(
+            &mut frame,
+            Rectangle::new(
+                Point::new(2.0, 2.0),
+                Size::new((bounds.width - 4.0).max(40.0), (bounds.height - 4.0).max(10.0)),
+            ),
+            self.frac.clamp(0.0, 1.0),
+            self.lit_col,
+            self.border_col,
+        );
+        vec![frame.into_geometry()]
+    }
 }
 
 pub fn view_osd<'a, M>(
@@ -615,7 +552,8 @@ where
 }
 
 // ---------------------------------------------------------------------------
-// SekaiPop Float Bar (exact Pill.qml geometry + Material Symbols Rounded!)
+// Authentic SekaiPop Pill (Pill.qml: clean matte fill/gradient, thick white ring,
+// 3px dark teal outline, 4px straight downward hard drop shadow — ZERO noisy dots!)
 // ---------------------------------------------------------------------------
 
 struct EqBarsCanvas {
@@ -642,7 +580,7 @@ impl<M> canvas::Program<M> for EqBarsCanvas {
         for i in 0..4 {
             let h = if self.playing {
                 let s = (self.phase * 5.6 + (i as f32) * 1.55).sin() * 0.5 + 0.5;
-                4.0 + s * (max_h - 4.0)
+                3.5 + s * (max_h - 3.5)
             } else {
                 3.5
             };
@@ -659,56 +597,36 @@ impl<M> canvas::Program<M> for EqBarsCanvas {
 
 #[derive(Clone, Copy)]
 struct PillStyle {
-    fill: Color,
+    bg: Background,
     border: Color,
     shadow: Color,
+    ring: f32,
     pad_x: u16,
     radius: f32,
-    light: bool,
 }
 
-/// Exact SekaiPop Pill: 2.6px dark outline + 3.5px crisp white ring + glossy textured fill + 4px hard shadow.
 fn sekai_pill<'a, M: Clone + 'a>(
     inner: Element<'a, M>,
     st: PillStyle,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    let ring_pad = 3.5_f32;
-    let height = 37.0_f32;
-    let inner_r = (st.radius - ring_pad - 2.0).max(5.0);
-
-    let (top_col, bot_col) = if st.light {
-        (
-            mix_col(st.fill, Color::WHITE, 0.22),
-            mix_col(st.fill, st.border, 0.12),
-        )
-    } else {
-        (
-            mix_col(st.fill, Color::from_rgb8(0x2d, 0x99, 0x97), 0.24),
-            mix_col(st.fill, Color::BLACK, 0.26),
-        )
-    };
-
-    let bg_tex = Canvas::new(KeycapTextureCanvas {
-        top_col,
-        bot_col,
-        radius: inner_r,
-        light_mode: st.light,
-        is_circle: false,
-    })
-    .width(Length::Fill)
-    .height(Length::Fill);
-
-    let content = container(inner)
-        .width(Length::Shrink)
+    let height = 39.0_f32;
+    let border_w = 2.8_f32;
+    // In iced, border draws inside padding -> add border_w so visible white ring is genuinely `st.ring` px thick!
+    let pad = border_w + st.ring;
+    let inner_r = (st.radius - pad).max(4.0);
+    let inner_box = container(inner)
         .height(Length::Fill)
-        .center_y(Length::Fill)
-        .padding([0, st.pad_x]);
-
-    let inner_box = iced::widget::Stack::new()
-        .push(content)
-        .push_under(bg_tex)
-        .height(Length::Fill);
+        .align_y(Alignment::Center)
+        .padding([0, st.pad_x])
+        .style(move |_| container::Style {
+            background: Some(st.bg),
+            border: Border {
+                radius: inner_r.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
 
     let shadow = Shadow {
         color: st.shadow,
@@ -716,28 +634,22 @@ fn sekai_pill<'a, M: Clone + 'a>(
         blur_radius: 0.0,
     };
 
-    let ring_grad = Background::Gradient(Gradient::Linear(
-        iced::gradient::Linear::new(Radians(std::f32::consts::PI))
-            .add_stop(0.0, Color::WHITE)
-            .add_stop(1.0, Color::from_rgb8(0xea, 0xf6, 0xf5)),
-    ));
-
     if let Some(msg) = on_press {
         button(inner_box)
             .height(height)
-            .padding(ring_pad)
+            .padding(pad)
             .style(move |_, status| {
                 let pressed = matches!(status, button::Status::Pressed);
                 let hov = matches!(status, button::Status::Hovered);
                 button::Style {
-                    background: Some(if hov {
-                        Background::Color(Color::from_rgb8(0xff, 0xf2, 0xf7))
+                    background: Some(Background::Color(if hov {
+                        Color::from_rgb8(0xff, 0xf6, 0xf9)
                     } else {
-                        ring_grad
-                    }),
+                        Color::WHITE
+                    })),
                     border: Border {
                         color: st.border,
-                        width: 2.6,
+                        width: border_w,
                         radius: st.radius.into(),
                     },
                     shadow: if pressed {
@@ -757,12 +669,12 @@ fn sekai_pill<'a, M: Clone + 'a>(
     } else {
         container(inner_box)
             .height(height)
-            .padding(ring_pad)
+            .padding(pad)
             .style(move |_| container::Style {
-                background: Some(ring_grad),
+                background: Some(Background::Color(Color::WHITE)),
                 border: Border {
                     color: st.border,
-                    width: 2.6,
+                    width: border_w,
                     radius: st.radius.into(),
                 },
                 shadow,
@@ -793,32 +705,7 @@ fn util_key<'a, M: Clone + 'a>(
             button::Style {
                 background: bg,
                 border: Border {
-                    color: if active_bg.is_some() || hov {
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.30)
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                    width: if active_bg.is_some() || hov { 1.0 } else { 0.0 },
-                    radius: 8.0.into(),
-                },
-                ..Default::default()
-            }
-        })
-        .on_press(msg)
-        .into()
-}
-
-fn mini_media_btn<'a, M: Clone + 'a>(cp: &'static str, ink: Color, msg: M) -> Element<'a, M> {
-    button(ms_icon_box(cp, 15.5, ink, 18.0, 20.0))
-        .width(18)
-        .height(20)
-        .padding(0)
-        .style(move |_, status| {
-            let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: hov.then_some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.14))),
-                border: Border {
-                    radius: 6.0.into(),
+                    radius: 7.0.into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -834,74 +721,91 @@ pub struct BarViewArgs<'a> {
     pub niri: &'a NiriSnapshot,
     pub extras: &'a DesktopExtras,
     pub active_icon: &'a ActiveAppIcon,
+    pub album_art: Option<&'a iced::widget::image::Handle>,
     pub eq_phase: f32,
     pub popup: BarPopup,
 }
 
-fn popup_card<'a, M: Clone + 'a>(
-    title: &'a str,
-    accent: Color,
+// ---------------------------------------------------------------------------
+// Authentic SekaiPop Popup Frame & SekaiPlate Header
+// ---------------------------------------------------------------------------
+
+fn sekai_plate<'a, M: 'a>(
+    inner: Element<'a, M>,
+    top_col: Color,
+    bot_col: Color,
+    border: Color,
+    shadow: Color,
+) -> Element<'a, M> {
+    container(inner)
+        .width(Length::Fill)
+        .padding([12, 14])
+        .style(move |_| container::Style {
+            background: Some(v_grad(top_col, bot_col)),
+            border: Border {
+                color: border,
+                width: 2.6,
+                radius: 18.0.into(),
+            },
+            shadow: Shadow {
+                color: shadow,
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 0.0,
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn stamp_badge<'a, M: 'a>(label: String, fill: Color, ink: Color, border: Color) -> Element<'a, M> {
+    container(text(label).size(10.5).color(ink).line_height(1.0))
+        .padding([4, 9])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(fill)),
+            border: Border {
+                color: border,
+                width: 2.0,
+                radius: 999.0.into(),
+            },
+            shadow: Shadow {
+                color: border,
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 0.0,
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn sekai_popup_frame<'a, M: Clone + 'a>(
+    body: Element<'a, M>,
     dark: Color,
     shadow_col: Color,
-    body: Element<'a, M>,
+    surface: Color,
     width: f32,
-    on_close: M,
 ) -> Element<'a, M> {
-    let header = row![
-        container(text(title.to_string()).size(12.0).color(dark))
-            .padding([3, 10])
-            .style(move |_| container::Style {
-                background: Some(Background::Color(accent)),
-                border: Border {
-                    color: dark,
-                    width: 2.0,
-                    radius: 999.0.into(),
-                },
-                ..Default::default()
-            }),
-        iced::widget::Space::new().width(Length::Fill),
-        button(ms_icon_box("\u{E5CD}", 15.0, dark, 22.0, 22.0))
-            .width(22)
-            .height(22)
-            .padding(0)
-            .style(move |_, status| {
-                let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: Some(Background::Color(if hov { accent } else { Color::WHITE })),
-                    border: Border {
-                        color: dark,
-                        width: 1.8,
-                        radius: 999.0.into(),
-                    },
-                    ..Default::default()
-                }
-            })
-            .on_press(on_close),
-    ]
-    .align_y(Alignment::Center);
-
-    let inner = container(column![header, body].spacing(10))
-        .padding([12, 14])
+    let inner = container(body)
+        .padding(14)
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgb8(0xf4, 0xfa, 0xf8))),
+            background: Some(Background::Color(surface)),
             border: Border {
                 color: dark,
-                width: 2.0,
-                radius: 16.0.into(),
+                width: 2.2,
+                radius: 19.0.into(),
             },
             ..Default::default()
         });
 
     container(inner)
         .width(width)
-        .padding(4)
+        .padding(5)
         .style(move |_| container::Style {
             background: Some(Background::Color(Color::WHITE)),
             border: Border {
                 color: dark,
-                width: 2.8,
-                radius: 20.0.into(),
+                width: 3.0,
+                radius: 24.0.into(),
             },
             shadow: Shadow {
                 color: shadow_col,
@@ -913,28 +817,254 @@ fn popup_card<'a, M: Clone + 'a>(
         .into()
 }
 
-fn build_bar_popup<'a, M: Clone + 'a>(
-    args: &BarViewArgs<'a>,
+fn load_tier(pct: u8) -> (&'static str, Color, Color) {
+    if pct >= 90 {
+        ("MAXED", Color::from_rgb8(0xe0, 0x57, 0x5b), Color::WHITE)
+    } else if pct >= 75 {
+        ("HEAVY", Color::from_rgb8(0xff, 0x9e, 0xcb), Color::from_rgb8(0x04, 0x36, 0x39))
+    } else if pct >= 50 {
+        ("BUSY", Color::from_rgb8(0xff, 0xe0, 0x66), Color::from_rgb8(0x04, 0x36, 0x39))
+    } else if pct >= 20 {
+        ("STEADY", Color::from_rgb8(0x80, 0xd5, 0xd3), Color::from_rgb8(0x04, 0x36, 0x39))
+    } else {
+        ("CHILL", Color::from_rgb8(0x80, 0xd5, 0xd3), Color::from_rgb8(0x04, 0x36, 0x39))
+    }
+}
+
+fn bat_tier(pct: u8, plugged: bool) -> (&'static str, Color) {
+    if pct >= 98 && plugged {
+        ("ALL PERFECT", Color::from_rgb8(0xff, 0xe0, 0x66))
+    } else if pct >= 80 {
+        ("PERFECT", Color::from_rgb8(0x80, 0xd5, 0xd3))
+    } else if pct >= 60 {
+        ("GREAT", Color::from_rgb8(0xff, 0x9e, 0xcb))
+    } else if pct >= 40 {
+        ("GOOD", Color::from_rgb8(0xa5, 0xe6, 0xa5))
+    } else if pct >= 20 {
+        ("BAD", Color::from_rgb8(0xb3, 0x9d, 0xdb))
+    } else {
+        ("MISS", Color::from_rgb8(0xe0, 0x57, 0x5b))
+    }
+}
+
+fn keycap_btn<'a, M: Clone + 'a>(
+    label: Element<'a, M>,
+    bg: Color,
+    hover_bg: Color,
     dark: Color,
-    shadow_col: Color,
+    pressed_look: bool,
+    on_press: M,
+) -> Element<'a, M> {
+    button(
+        container(label)
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .align_y(Alignment::Center),
+    )
+    .padding([7, 10])
+    .width(Length::Fill)
+    .style(move |_, status| {
+        let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if hov { hover_bg } else { bg })),
+            border: Border {
+                color: dark,
+                width: 2.2,
+                radius: 12.0.into(),
+            },
+            shadow: Shadow {
+                color: dark,
+                offset: Vector::new(0.0, if pressed_look { 1.0 } else { 3.0 }),
+                blur_radius: 0.0,
+            },
+            ..Default::default()
+        }
+    })
+    .on_press(on_press)
+    .into()
+}
+
+fn fmt_mmss(secs: u64) -> String {
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+#[derive(Clone, Copy)]
+struct BarTheme {
+    dark: Color,
+    shadow: Color,
     mint: Color,
     cyan: Color,
     rose: Color,
+    surface: Color,
+}
+
+fn build_bar_popup<'a, M: Clone + 'a>(
+    args: &BarViewArgs<'a>,
+    t: BarTheme,
     map_msg: fn(ViewAction) -> M,
 ) -> Option<Element<'a, M>> {
-    let close = map_msg(ViewAction::ToggleBarPopup(BarPopup::None));
+    let BarTheme {
+        dark,
+        shadow: shadow_col,
+        mint,
+        cyan,
+        rose,
+        surface,
+    } = t;
+    let white = Color::WHITE;
     match args.popup {
         BarPopup::None => None,
+        BarPopup::Media => {
+            let ex = args.extras;
+            let art_box: Element<'a, M> = if let Some(h) = args.album_art {
+                iced::widget::image((*h).clone())
+                    .width(86)
+                    .height(86)
+                    .content_fit(ContentFit::Cover)
+                    .into()
+            } else {
+                container(ms_icon_box("\u{E6EE}", 42.0, white, 86.0, 86.0))
+                    .width(86)
+                    .height(86)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(dark)),
+                        ..Default::default()
+                    })
+                    .into()
+            };
+            let title = if ex.media_title.is_empty() {
+                "Nothing Playing".into()
+            } else {
+                truncate_chars(&ex.media_title, 26)
+            };
+            let artist = if ex.media_artist.is_empty() {
+                if ex.media_player.is_empty() {
+                    "Tidak ada player".into()
+                } else {
+                    ex.media_player.clone()
+                }
+            } else {
+                truncate_chars(&ex.media_artist, 26)
+            };
+            let plate = sekai_plate(
+                row![
+                    container(art_box)
+                        .width(90)
+                        .height(90)
+                        .padding(2)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(white)),
+                            border: Border {
+                                color: dark,
+                                width: 2.2,
+                                radius: 14.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                    column![
+                        stamp_badge(
+                            if ex.media_player.is_empty() {
+                                "MEDIA".into()
+                            } else {
+                                ex.media_player.to_ascii_uppercase()
+                            },
+                            white,
+                            dark,
+                            dark
+                        ),
+                        text(title).size(15.0).color(dark).line_height(1.1),
+                        text(artist)
+                            .size(11.5)
+                            .color(Color::from_rgba(dark.r, dark.g, dark.b, 0.80)),
+                    ]
+                    .spacing(6)
+                    .width(Length::Fill),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .into(),
+                mint,
+                cyan,
+                dark,
+                shadow_col,
+            );
+            let frac = if ex.media_len_secs > 0 {
+                (ex.media_pos_secs as f32 / ex.media_len_secs as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let prog = column![
+                row![
+                    text(fmt_mmss(ex.media_pos_secs)).size(11.0).color(dark),
+                    Space::new().width(Length::Fill),
+                    text(if ex.media_len_secs > 0 {
+                        fmt_mmss(ex.media_len_secs)
+                    } else {
+                        "--:--".into()
+                    })
+                    .size(11.0)
+                    .color(dark),
+                ],
+                Canvas::new(SlantedGaugeWidget {
+                    frac,
+                    lit_col: mint,
+                    border_col: dark,
+                })
+                .width(Length::Fill)
+                .height(16),
+            ]
+            .spacing(4);
+            let controls = row![
+                keycap_btn(ms_icon_box("\u{E045}", 22.0, dark, 24.0, 22.0), white, cyan, dark, false, map_msg(ViewAction::MediaPrev)),
+                keycap_btn(
+                    ms_icon_box(if ex.media_playing { "\u{E034}" } else { "\u{E037}" }, 24.0, white, 26.0, 22.0),
+                    dark,
+                    mix_col(dark, mint, 0.25),
+                    dark,
+                    ex.media_playing,
+                    map_msg(ViewAction::MediaToggle)
+                ),
+                keycap_btn(ms_icon_box("\u{E044}", 22.0, dark, 24.0, 22.0), white, cyan, dark, false, map_msg(ViewAction::MediaNext)),
+            ]
+            .spacing(8);
+
+            let card = sekai_popup_frame(
+                column![plate, prog, controls].spacing(12).into(),
+                dark,
+                shadow_col,
+                surface,
+                340.0,
+            );
+            Some(container(card).width(Length::Fill).align_x(Alignment::Start).padding(iced::Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 10.0 }).into())
+        }
         BarPopup::Calendar => {
             let cal = local_calendar_info();
             let (hm, dt) = local_hm_and_date();
-            let mut grid = column![].spacing(3);
-            let mut hdr = row![].spacing(3);
-            for d in ["S", "S", "R", "K", "J", "S", "M"] {
+            let plate = sekai_plate(
+                row![
+                    column![
+                        text(hm).size(30.0).color(white).line_height(1.0),
+                        text(dt).size(12.0).color(dark),
+                    ]
+                    .spacing(3),
+                    Space::new().width(Length::Fill),
+                    stamp_badge(cal.month_year.to_ascii_uppercase(), white, dark, dark),
+                ]
+                .align_y(Alignment::Center)
+                .into(),
+                mint,
+                cyan,
+                dark,
+                shadow_col,
+            );
+
+            let mut grid = column![].spacing(4);
+            let mut hdr = row![].spacing(4);
+            for d in ["SEN", "SEL", "RAB", "KAM", "JUM", "SAB", "MIN"] {
                 hdr = hdr.push(
-                    container(text(d).size(10.5).color(Color::from_rgba(dark.r, dark.g, dark.b, 0.65)))
-                        .width(30)
-                        .center_x(30),
+                    container(text(d).size(9.5).color(Color::from_rgba(dark.r, dark.g, dark.b, 0.65)))
+                        .width(36)
+                        .center_x(36),
                 );
             }
             grid = grid.push(hdr);
@@ -942,31 +1072,48 @@ fn build_bar_popup<'a, M: Clone + 'a>(
             let mut day = 1u32;
             let mut slot = 0u32;
             while day <= cal.days_in_month {
-                let mut wk = row![].spacing(3);
+                let mut wk = row![].spacing(4);
                 for _ in 0..7 {
                     if slot < cal.first_weekday_mon0 || day > cal.days_in_month {
-                        wk = wk.push(iced::widget::Space::new().width(30).height(22));
+                        wk = wk.push(Space::new().width(36).height(25));
                     } else {
                         let is_today = day == cal.today;
                         wk = wk.push(
                             container(
                                 text(format!("{day}"))
-                                    .size(11.0)
+                                    .size(11.5)
                                     .color(dark)
                                     .line_height(1.0)
                                     .align_x(iced::alignment::Horizontal::Center)
                                     .align_y(iced::alignment::Vertical::Center),
                             )
-                            .width(30)
-                            .height(22)
-                            .center_x(30)
-                            .center_y(22)
+                            .width(36)
+                            .height(25)
+                            .center_x(36)
+                            .center_y(25)
                             .style(move |_| container::Style {
-                                background: is_today.then_some(Background::Color(rose)),
+                                background: Some(Background::Color(if is_today {
+                                    rose
+                                } else {
+                                    white
+                                })),
                                 border: Border {
-                                    color: if is_today { dark } else { Color::TRANSPARENT },
-                                    width: if is_today { 1.8 } else { 0.0 },
-                                    radius: 999.0.into(),
+                                    color: if is_today {
+                                        dark
+                                    } else {
+                                        Color::from_rgba(dark.r, dark.g, dark.b, 0.16)
+                                    },
+                                    width: if is_today { 2.2 } else { 1.0 },
+                                    radius: 9.0.into(),
+                                },
+                                shadow: if is_today {
+                                    Shadow {
+                                        color: dark,
+                                        offset: Vector::new(0.0, 2.0),
+                                        blur_radius: 0.0,
+                                    }
+                                } else {
+                                    Shadow::default()
                                 },
                                 ..Default::default()
                             }),
@@ -977,17 +1124,13 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                 }
                 grid = grid.push(wk);
             }
-            let body = column![
-                row![
-                    text(hm).size(22.0).color(dark),
-                    iced::widget::Space::new().width(Length::Fill),
-                    text(format!("{} · {dt}", cal.month_year)).size(11.5).color(dark),
-                ]
-                .align_y(Alignment::Center),
-                grid,
-            ]
-            .spacing(8);
-            let card = popup_card("CALENDAR", mint, dark, shadow_col, body.into(), 268.0, close);
+            let card = sekai_popup_frame(
+                column![plate, grid].spacing(12).into(),
+                dark,
+                shadow_col,
+                surface,
+                316.0,
+            );
             Some(container(card).width(Length::Fill).center_x(Length::Fill).into())
         }
         BarPopup::Weather => {
@@ -997,154 +1140,316 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                 "rain" => "\u{F176}",
                 _ => "\u{F15C}",
             };
-            let body = column![
+            let plate = sekai_plate(
                 row![
-                    ms_icon_box(icon_cp, 38.0, dark, 44.0, 44.0),
                     column![
-                        text(ex.weather_temp.clone()).size(24.0).color(dark).line_height(1.0),
-                        text(ex.weather_label.clone()).size(12.0).color(Color::from_rgba(dark.r, dark.g, dark.b, 0.78)),
+                        text(ex.weather_temp.clone()).size(34.0).color(white).line_height(1.0),
+                        text(format!("{}  ·  H:{} L:{}", ex.weather_label, ex.weather_high, ex.weather_low))
+                            .size(11.5)
+                            .color(dark),
+                        stamp_badge("OWABONG PURBALINGGA".into(), white, dark, dark),
                     ]
-                    .spacing(2),
+                    .spacing(5)
+                    .width(Length::Fill),
+                    container(ms_icon_box(icon_cp, 38.0, white, 58.0, 58.0))
+                        .width(58)
+                        .height(58)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(dark)),
+                            border: Border {
+                                color: white,
+                                width: 3.0,
+                                radius: 999.0.into(),
+                            },
+                            shadow: Shadow {
+                                color: shadow_col,
+                                offset: Vector::new(0.0, 3.0),
+                                blur_radius: 0.0,
+                            },
+                            ..Default::default()
+                        }),
                 ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-                row![
-                    ms_icon_box("\u{F076}", 16.0, dark, 18.0, 18.0),
-                    text(format!("Terasa {}", ex.weather_feels)).size(11.5).color(dark),
-                    iced::widget::Space::new().width(8),
-                    ms_icon_box("\u{E798}", 16.0, dark, 18.0, 18.0),
-                    text(ex.weather_humidity.clone()).size(11.5).color(dark),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center),
-                row![
-                    ms_icon_box("\u{EFD8}", 16.0, dark, 18.0, 18.0),
-                    text(format!("Angin {}  ·  Owabong Purbalingga", ex.weather_wind)).size(11.0).color(dark),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center),
+                .align_y(Alignment::Center)
+                .into(),
+                cyan,
+                mint,
+                dark,
+                shadow_col,
+            );
+
+            let gauge_tile = |ic: &'static str, lbl: &'static str, val: String| -> Element<'a, M> {
+                container(
+                    column![
+                        row![ms_icon_box(ic, 15.0, dark, 16.0, 16.0), text(lbl).size(9.5).color(Color::from_rgba(dark.r, dark.g, dark.b, 0.7))]
+                            .spacing(3)
+                            .align_y(Alignment::Center),
+                        text(val).size(13.5).color(dark),
+                    ]
+                    .spacing(3)
+                    .align_x(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([8, 6])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(white)),
+                    border: Border {
+                        color: dark,
+                        width: 2.0,
+                        radius: 13.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: dark,
+                        offset: Vector::new(0.0, 2.5),
+                        blur_radius: 0.0,
+                    },
+                    ..Default::default()
+                })
+                .into()
+            };
+
+            let gauges = row![
+                gauge_tile("\u{E798}", "HUMIDITY", format!("{}%", ex.weather_humidity)),
+                gauge_tile("\u{EFD8}", "WIND", ex.weather_wind.clone()),
+                gauge_tile("\u{F076}", "FEELS", ex.weather_feels.clone()),
             ]
             .spacing(8);
-            let card = popup_card("CUACA", cyan, dark, shadow_col, body.into(), 292.0, close);
+
+            let mut fc_col = column![].spacing(5);
+            for d in ex.forecast.iter().take(4) {
+                let dcp = match d.kind.as_str() {
+                    "sun" => "\u{E81A}",
+                    "rain" => "\u{F176}",
+                    _ => "\u{F15C}",
+                };
+                fc_col = fc_col.push(
+                    container(
+                        row![
+                            text(d.day.clone()).size(11.5).color(dark).width(54),
+                            ms_icon_box(dcp, 17.0, dark, 20.0, 18.0),
+                            Space::new().width(Length::Fill),
+                            text(format!("{}° / {}°", d.low, d.high)).size(11.5).color(dark),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([5, 10])
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(white)),
+                        border: Border {
+                            color: Color::from_rgba(dark.r, dark.g, dark.b, 0.25),
+                            width: 1.5,
+                            radius: 10.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                );
+            }
+
+            let card = sekai_popup_frame(
+                column![plate, gauges, fc_col].spacing(10).into(),
+                dark,
+                shadow_col,
+                surface,
+                340.0,
+            );
             Some(container(card).width(Length::Fill).center_x(Length::Fill).into())
         }
         BarPopup::Resources => {
             let ex = args.extras;
             let tel = &args.laptop.telemetry;
-            let stat_row = |ic: &'static str, lbl: &str, val: String| -> Element<'a, M> {
-                row![
-                    ms_icon_box(ic, 16.5, dark, 20.0, 20.0),
-                    text(lbl.to_string()).size(11.5).color(dark).width(Length::Fill),
-                    text(val).size(12.0).color(dark),
+            let (cpu_word, cpu_col, cpu_ink) = load_tier(ex.cpu_pct);
+            let (mem_word, mem_col, mem_ink) = load_tier(ex.ram_pct);
+
+            let cpu_plate = sekai_plate(
+                column![
+                    row![
+                        ms_icon_box("\u{E9E4}", 18.0, cpu_ink, 20.0, 18.0),
+                        text("CPU").size(11.5).color(cpu_ink),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                    text(format!("{}%", ex.cpu_pct)).size(28.0).color(cpu_ink).line_height(1.0),
+                    stamp_badge(cpu_word.into(), white, dark, dark),
                 ]
-                .spacing(6)
-                .align_y(Alignment::Center)
+                .spacing(5)
+                .into(),
+                mix_col(cpu_col, white, 0.16),
+                cpu_col,
+                dark,
+                shadow_col,
+            );
+            let mem_plate = sekai_plate(
+                column![
+                    row![
+                        ms_icon_box("\u{E322}", 18.0, mem_ink, 20.0, 18.0),
+                        text("RAM").size(11.5).color(mem_ink),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                    text(format!("{}%", ex.ram_pct)).size(28.0).color(mem_ink).line_height(1.0),
+                    stamp_badge(mem_word.into(), white, dark, dark),
+                ]
+                .spacing(5)
+                .into(),
+                mix_col(mem_col, white, 0.16),
+                mem_col,
+                dark,
+                shadow_col,
+            );
+
+            let gauge_block = |lbl: &str, pct: u8, col: Color| -> Element<'a, M> {
+                column![
+                    row![
+                        text(lbl.to_string()).size(10.5).color(dark),
+                        Space::new().width(Length::Fill),
+                        text(format!("{pct}%")).size(10.5).color(dark),
+                    ],
+                    Canvas::new(SlantedGaugeWidget {
+                        frac: (pct as f32) / 100.0,
+                        lit_col: col,
+                        border_col: dark,
+                    })
+                    .width(Length::Fill)
+                    .height(15),
+                ]
+                .spacing(3)
                 .into()
             };
-            let btop_btn = button(
-                container(text("Buka btop Monitor").size(11.5).color(dark))
-                    .width(Length::Fill)
-                    .center_x(Length::Fill),
-            )
-            .padding([6, 10])
-            .width(Length::Fill)
-            .style(move |_, status| {
-                let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: Some(Background::Color(if hov { mint } else { Color::WHITE })),
-                    border: Border { color: dark, width: 2.0, radius: 12.0.into() },
-                    ..Default::default()
-                }
-            })
-            .on_press(map_msg(ViewAction::RunCommand("monitor")));
-            let body = column![
-                stat_row("\u{E9E4}", "CPU Usage", format!("{}%", ex.cpu_pct)),
-                stat_row("\u{E322}", "Memory Usage", format!("{}%", ex.ram_pct)),
-                stat_row("\u{F076}", "CPU / GPU Temp", format!("{}°C / {}°C", tel.cpu_temp, tel.gpu_temp)),
-                stat_row("\u{F168}", "Fan Curve", args.laptop.fan_mode.clone()),
-                btop_btn,
+
+            let meta_row = row![
+                stamp_badge(format!("{:.1} / {:.1} GB", ex.mem_used_gb, ex.mem_total_gb), white, dark, dark),
+                Space::new().width(Length::Fill),
+                stamp_badge(format!("{}°C / {}°C", tel.cpu_temp, tel.gpu_temp), white, dark, dark),
             ]
-            .spacing(7);
-            let card = popup_card("RESOURCES", mint, dark, shadow_col, body.into(), 272.0, close);
-            Some(container(card).width(Length::Fill).align_x(Alignment::End).padding([0, 12]).into())
+            .align_y(Alignment::Center);
+
+            let btop_btn = keycap_btn(
+                text("Buka btop Monitor").size(11.5).color(dark).into(),
+                white,
+                mint,
+                dark,
+                false,
+                map_msg(ViewAction::RunCommand("monitor")),
+            );
+
+            let card = sekai_popup_frame(
+                column![
+                    row![cpu_plate, mem_plate].spacing(10),
+                    gauge_block("CPU LOAD", ex.cpu_pct, cpu_col),
+                    gauge_block("MEMORY LOAD", ex.ram_pct, mem_col),
+                    meta_row,
+                    btop_btn,
+                ]
+                .spacing(9)
+                .into(),
+                dark,
+                shadow_col,
+                surface,
+                336.0,
+            );
+            Some(container(card).width(Length::Fill).align_x(Alignment::End).padding(iced::Padding { top: 0.0, right: 10.0, bottom: 0.0, left: 0.0 }).into())
         }
         BarPopup::Battery => {
-            let cap = args.laptop.power_supply.battery_capacity.clamp(0, 100);
+            let cap = args.laptop.power_supply.battery_capacity.clamp(0, 100) as u8;
             let ac = args.laptop.power_supply.ac_online;
-            let mode = args.laptop.mode.as_str();
-            let mode_btn = |id: &'static str, lbl: &'static str| -> Element<'a, M> {
-                let active = mode == id;
-                button(
-                    container(text(lbl).size(11.0).color(dark))
-                        .center_x(Length::Fill),
-                )
-                .padding([5, 8])
-                .width(Length::Fill)
-                .style(move |_, status| {
-                    let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    button::Style {
-                        background: Some(Background::Color(if active {
-                            mint
-                        } else if hov {
-                            cyan
-                        } else {
-                            Color::WHITE
-                        })),
-                        border: Border { color: dark, width: 1.8, radius: 10.0.into() },
-                        ..Default::default()
-                    }
-                })
-                .on_press(map_msg(ViewAction::SetPowerMode(id.into())))
-                .into()
-            };
-            let hub_btn = button(
-                container(text("Buka Control Hub").size(11.5).color(dark))
-                    .width(Length::Fill)
-                    .center_x(Length::Fill),
-            )
-            .padding([6, 10])
-            .width(Length::Fill)
-            .style(move |_, status| {
-                let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: Some(Background::Color(if hov { cyan } else { Color::WHITE })),
-                    border: Border { color: dark, width: 2.0, radius: 12.0.into() },
-                    ..Default::default()
-                }
-            })
-            .on_press(map_msg(ViewAction::OpenHub));
+            let (word, tier_col) = bat_tier(cap, ac);
+            let num_col = if cap <= 20 && !ac { Color::WHITE } else { dark };
 
-            let body = column![
+            let plate = sekai_plate(
                 row![
-                    ms_icon_box(battery_icon_cp(cap as u8, ac), 28.0, dark, 32.0, 32.0),
                     column![
-                        text(format!("{cap}%  ·  {}", if ac { "Charging (AC)" } else { "Discharging" }))
-                            .size(13.0)
-                            .color(dark),
-                        text(format!(
-                            "Charge Guard: {}–{}%   •   Fan: {}",
-                            args.laptop.battery.charge_start,
-                            args.laptop.battery.charge_end,
-                            args.laptop.fan_mode
-                        ))
-                        .size(10.5)
-                        .color(Color::from_rgba(dark.r, dark.g, dark.b, 0.78)),
+                        text(format!("{cap}%")).size(34.0).color(num_col).line_height(1.0),
+                        text(if ac {
+                            "Charging (AC)"
+                        } else {
+                            "On Battery"
+                        })
+                        .size(11.5)
+                        .color(num_col),
                     ]
-                    .spacing(1),
+                    .spacing(3)
+                    .width(Length::Fill),
+                    column![
+                        stamp_badge(word.into(), white, dark, dark),
+                        ms_icon_box(battery_icon_cp(cap, ac), 28.0, num_col, 32.0, 28.0),
+                    ]
+                    .spacing(4)
+                    .align_x(Alignment::End),
                 ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                row![
-                    mode_btn("performance", "Perf"),
-                    mode_btn("balanced", "Balanced"),
-                    mode_btn("battery", "Battery"),
+                .align_y(Alignment::Center)
+                .into(),
+                mix_col(tier_col, white, 0.16),
+                tier_col,
+                dark,
+                shadow_col,
+            );
+
+            let gauge = Canvas::new(SlantedGaugeWidget {
+                frac: (cap as f32) / 100.0,
+                lit_col: tier_col,
+                border_col: dark,
+            })
+            .width(Length::Fill)
+            .height(17);
+
+            let cur_mode = args.laptop.mode.as_str();
+            let mode_key = |id: &'static str, lbl: &'static str| {
+                let on = cur_mode == id;
+                keycap_btn(
+                    text(lbl).size(11.5).color(dark).into(),
+                    if on { mint } else { white },
+                    cyan,
+                    dark,
+                    on,
+                    map_msg(ViewAction::SetPowerMode(id.into())),
+                )
+            };
+
+            let guard = row![
+                stamp_badge(
+                    format!(
+                        "GUARD {}–{}%",
+                        args.laptop.battery.charge_start, args.laptop.battery.charge_end
+                    ),
+                    white,
+                    dark,
+                    dark
+                ),
+                Space::new().width(Length::Fill),
+                stamp_badge(format!("FAN: {}", args.laptop.fan_mode.to_ascii_uppercase()), white, dark, dark),
+            ];
+
+            let hub_btn = keycap_btn(
+                text("Buka Control Hub").size(11.5).color(dark).into(),
+                white,
+                cyan,
+                dark,
+                false,
+                map_msg(ViewAction::OpenHub),
+            );
+
+            let card = sekai_popup_frame(
+                column![
+                    plate,
+                    gauge,
+                    row![
+                        mode_key("battery", "Saver"),
+                        mode_key("balanced", "Balanced"),
+                        mode_key("performance", "Boost"),
+                    ]
+                    .spacing(6),
+                    guard,
+                    hub_btn,
                 ]
-                .spacing(6),
-                hub_btn,
-            ]
-            .spacing(8);
-            let card = popup_card("BATTERY & POWER", cyan, dark, shadow_col, body.into(), 292.0, close);
-            Some(container(card).width(Length::Fill).align_x(Alignment::End).padding([0, 12]).into())
+                .spacing(9)
+                .into(),
+                dark,
+                shadow_col,
+                surface,
+                336.0,
+            );
+            Some(container(card).width(Length::Fill).align_x(Alignment::End).padding(iced::Padding { top: 0.0, right: 10.0, bottom: 0.0, left: 0.0 }).into())
         }
     }
 }
@@ -1161,17 +1466,17 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 
 fn battery_icon_cp(percent: u8, charging: bool) -> &'static str {
     if charging {
-        return "\u{F250}"; // battery_android_frame_bolt
+        return "\u{F250}";
     }
     match percent {
-        96..=100 => "\u{F24F}", // battery_android_frame_full
-        80..=95 => "\u{F0A1}",  // battery_6_bar
-        64..=79 => "\u{F0A0}",  // battery_5_bar
-        48..=63 => "\u{F09F}",  // battery_4_bar
-        32..=47 => "\u{F09E}",  // battery_3_bar
-        18..=31 => "\u{F09D}",  // battery_2_bar
-        8..=17 => "\u{F09C}",   // battery_1_bar
-        _ => "\u{EBDC}",        // battery_0_bar
+        96..=100 => "\u{F24F}",
+        80..=95 => "\u{F0A1}",
+        64..=79 => "\u{F0A0}",
+        48..=63 => "\u{F09F}",
+        32..=47 => "\u{F09E}",
+        18..=31 => "\u{F09D}",
+        8..=17 => "\u{F09C}",
+        _ => "\u{EBDC}",
     }
 }
 
@@ -1185,11 +1490,13 @@ where
         niri,
         extras,
         active_icon,
+        album_art,
         eq_phase,
         popup,
     } = &args;
     let dark = hex_color(&palette.sticker_border);
     let shadow_col = hex_color(&palette.sticker_shadow);
+    let surface = hex_color(&palette.light_surface);
     let mint = hex_color(&palette.primary);
     let cyan = hex_color(&palette.tertiary);
     let white = Color::WHITE;
@@ -1199,32 +1506,33 @@ where
     let amber = Color::from_rgb8(0xfd, 0xe2, 0x8a);
     let lavender = Color::from_rgb8(0xcb, 0xb8, 0xf0);
     let ws_colors = [cyan, rose, amber, lavender, mint];
-    let ps = |fill: Color, pad_x: u16, radius: f32| PillStyle {
-        fill,
+
+    let chip_ps = |fill: Color, pad_x: u16| PillStyle {
+        bg: Background::Color(fill),
         border: dark,
         shadow: shadow_col,
+        ring: 2.6,
         pad_x,
-        radius,
-        light: false,
+        radius: 15.0,
     };
-    let ps_light = |fill: Color, pad_x: u16, radius: f32| PillStyle {
-        fill,
+    let grad_ps = |top: Color, bot: Color, pad_x: u16, ring: f32| PillStyle {
+        bg: v_grad(top, bot),
         border: dark,
         shadow: shadow_col,
+        ring,
         pad_x,
-        radius,
-        light: true,
+        radius: 15.0,
     };
 
     let (clock_hm, date_str) = local_hm_and_date();
 
-    // ---------------- LEFT: ActiveWindowKey (REAL APP ICON!) + MediaPill ----------------
+    // ---------------- LEFT: ActiveWindowKey + MediaPill (SekaiPop clean mint->cyan!) ----------------
     let focused_win = niri.windows.iter().find(|w| w.is_focused);
     let app_raw = focused_win.and_then(|w| w.app_id.as_deref()).unwrap_or("Desktop");
-    let app_name = truncate_chars(app_raw, 14);
+    let app_name = truncate_chars(app_raw, 15);
     let win_title = focused_win
         .and_then(|w| w.title.as_deref())
-        .map(|s| truncate_chars(s, 20))
+        .map(|s| truncate_chars(s, 22))
         .unwrap_or_else(|| "Wibu-Shell".into());
 
     let app_letter = app_raw
@@ -1233,117 +1541,104 @@ where
         .map(|c| c.to_ascii_uppercase().to_string())
         .unwrap_or_else(|| "W".into());
 
-    let icon_tile_bg = if matches!(active_icon, ActiveAppIcon::None) {
-        dark
-    } else {
-        Color::WHITE
-    };
-    let icon_content: Element<'a, M> = match active_icon {
+    let icon_el: Element<'a, M> = match active_icon {
         ActiveAppIcon::Png(h) => iced::widget::image(h.clone())
-            .width(18)
-            .height(18)
-            .content_fit(iced::ContentFit::Contain)
+            .width(20)
+            .height(20)
+            .content_fit(ContentFit::Contain)
             .into(),
         ActiveAppIcon::Svg(h) => iced::widget::svg(h.clone())
-            .width(18)
-            .height(18)
-            .content_fit(iced::ContentFit::Contain)
+            .width(20)
+            .height(20)
+            .content_fit(ContentFit::Contain)
             .into(),
-        ActiveAppIcon::None => text(app_letter)
-            .size(13.0)
-            .color(white)
-            .line_height(1.0)
-            .align_x(iced::alignment::Horizontal::Center)
-            .align_y(iced::alignment::Vertical::Center)
-            .into(),
+        ActiveAppIcon::None => container(
+            text(app_letter)
+                .size(13.0)
+                .color(white)
+                .line_height(1.0)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Center),
+        )
+        .width(22)
+        .height(22)
+        .center_x(22)
+        .center_y(22)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(dark)),
+            border: Border {
+                radius: 7.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .into(),
     };
 
     let active_pill = sekai_pill(
         row![
-            container(icon_content)
-                .width(22)
-                .height(22)
-                .center_x(22)
-                .center_y(22)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(icon_tile_bg)),
-                    border: Border {
-                        color: Color::from_rgba(dark.r, dark.g, dark.b, 0.35),
-                        width: 1.0,
-                        radius: 7.0.into(),
-                    },
-                    ..Default::default()
-                }),
-            container(rule::vertical(2))
-                .height(18)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(dark.r, dark.g, dark.b, 0.32))),
-                    ..Default::default()
-                }),
+            icon_el,
             column![
-                text(app_name).size(11.5).color(dark).line_height(1.0),
+                text(app_name).font(BOLD_FONT).size(11.5).color(dark).line_height(1.0),
                 text(win_title)
-                    .size(8.8)
+                    .size(8.6)
                     .color(Color::from_rgba(dark.r, dark.g, dark.b, 0.78))
                     .line_height(1.0),
             ]
             .spacing(1),
         ]
-        .spacing(6)
+        .spacing(7)
         .align_y(Alignment::Center)
         .into(),
-        ps_light(mint, 8, 14.0),
+        grad_ps(mint, cyan, 9, 2.8),
         Some(map_msg(ViewAction::OpenLauncher)),
     );
 
-    let mut left_zone = row![active_pill].spacing(7).align_y(Alignment::Center);
-
-    if !extras.media_title.is_empty() {
-        let track = truncate_chars(&extras.media_title, 18);
+    let media_active = !extras.media_title.is_empty();
+    let media_pill = if media_active {
+        let track = truncate_chars(&extras.media_title, 22);
         let sub = if !extras.media_artist.is_empty() {
-            truncate_chars(&extras.media_artist, 18)
+            truncate_chars(&extras.media_artist, 22)
         } else if extras.media_playing {
             "Playing".into()
         } else {
             "Paused".into()
         };
-        let play_cp = if extras.media_playing { "\u{E034}" } else { "\u{E037}" };
-        let media_pill = sekai_pill(
+        let art_el: Element<'a, M> = if let Some(h) = album_art {
+            container(
+                iced::widget::image((*h).clone())
+                    .width(28)
+                    .height(28)
+                    .content_fit(ContentFit::Cover),
+            )
+            .width(28)
+            .height(28)
+            .clip(true)
+            .style(|_| container::Style {
+                border: Border {
+                    radius: 6.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .into()
+        } else {
+            ms_icon_box("\u{E6EE}", 18.0, dark, 24.0, 24.0)
+        };
+        sekai_pill(
             row![
-                button(ms_icon_box(play_cp, 16.0, white, 22.0, 22.0))
-                    .width(22)
-                    .height(22)
-                    .padding(0)
-                    .style(move |_, status| {
-                        let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                        button::Style {
-                            background: Some(Background::Color(if hov {
-                                mix_col(dark, mint, 0.25)
-                            } else {
-                                dark
-                            })),
-                            border: Border {
-                                color: Color::from_rgba(1.0, 1.0, 1.0, 0.25),
-                                width: 1.0,
-                                radius: 7.0.into(),
-                            },
-                            ..Default::default()
-                        }
-                    })
-                    .on_press(map_msg(ViewAction::MediaToggle)),
-                mini_media_btn("\u{E045}", dark, map_msg(ViewAction::MediaPrev)),
-                mini_media_btn("\u{E044}", dark, map_msg(ViewAction::MediaNext)),
+                art_el,
                 container(rule::vertical(2))
-                    .height(18)
+                    .height(22)
                     .style(move |_| container::Style {
-                        background: Some(Background::Color(Color::from_rgba(dark.r, dark.g, dark.b, 0.32))),
+                        background: Some(Background::Color(dark)),
                         ..Default::default()
                     }),
                 column![
-                    text(track).size(10.8).color(dark).line_height(1.0),
+                    text(track).font(BOLD_FONT).size(11.2).color(dark).line_height(1.0),
                     text(sub)
                         .size(8.6)
-                        .color(Color::from_rgba(dark.r, dark.g, dark.b, 0.78))
+                        .color(Color::from_rgba(dark.r, dark.g, dark.b, 0.80))
                         .line_height(1.0),
                 ]
                 .spacing(1),
@@ -1352,30 +1647,30 @@ where
                     phase: *eq_phase,
                     color: dark,
                 })
-                .width(19)
-                .height(16),
+                .width(18)
+                .height(14),
             ]
-            .spacing(4)
+            .spacing(7)
             .align_y(Alignment::Center)
             .into(),
-            ps_light(cyan, 7, 14.0),
-            None,
-        );
-        left_zone = left_zone.push(media_pill);
+            grad_ps(mint, cyan, 6, 2.2),
+            Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Media))),
+        )
     } else {
-        let idle_media = sekai_pill(
+        sekai_pill(
             row![
                 ms_icon("\u{E6EE}", 17.0, dark),
-                text("Nothing Playing").size(11.0).color(dark),
+                text("Nothing Playing").font(BOLD_FONT).size(11.0).color(dark),
             ]
             .spacing(6)
             .align_y(Alignment::Center)
             .into(),
-            ps_light(mint, 10, 14.0),
-            None,
-        );
-        left_zone = left_zone.push(idle_media);
-    }
+            grad_ps(mint, cyan, 10, 2.2),
+            Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Media))),
+        )
+    };
+
+    let left_zone = row![active_pill, media_pill].spacing(7).align_y(Alignment::Center);
 
     // ---------------- CENTER: Status, Weather*, Workspaces, Clock*, Date* ----------------
     let wifi_cp = if extras.wifi_on { "\u{E63E}" } else { "\u{E648}" };
@@ -1388,14 +1683,14 @@ where
 
     let status_pill = sekai_pill(
         row![
-            ms_icon(wifi_cp, 17.0, if extras.wifi_on { white } else { dim_white }),
-            ms_icon(bt_cp, 17.0, if extras.bt_on { white } else { dim_white }),
-            ms_icon(spk_cp, 17.0, if extras.volume_muted { rose } else { white }),
+            ms_icon(wifi_cp, 17.5, if extras.wifi_on { white } else { dim_white }),
+            ms_icon(bt_cp, 17.5, if extras.bt_on { white } else { dim_white }),
+            ms_icon(spk_cp, 17.5, if extras.volume_muted { rose } else { white }),
         ]
-        .spacing(6)
+        .spacing(7)
         .align_y(Alignment::Center)
         .into(),
-        ps(dark, 9, 15.0),
+        chip_ps(dark, 10),
         Some(map_msg(ViewAction::OpenHub)),
     );
 
@@ -1406,13 +1701,13 @@ where
     };
     let weather_pill = sekai_pill(
         row![
-            ms_icon(weather_cp, 18.0, white),
+            ms_icon(weather_cp, 19.0, white),
             text(extras.weather_temp.clone()).size(12.0).color(white),
         ]
         .spacing(5)
         .align_y(Alignment::Center)
         .into(),
-        ps(if *popup == BarPopup::Weather { mix_col(dark, cyan, 0.28) } else { dark }, 9, 15.0),
+        chip_ps(if *popup == BarPopup::Weather { mix_col(dark, cyan, 0.25) } else { dark }, 10),
         Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Weather))),
     );
 
@@ -1427,39 +1722,34 @@ where
         } else if occupied {
             mint
         } else {
-            Color::from_rgb8(0xde, 0xf2, 0xef)
+            Color::from_rgb8(0xd8, 0xf2, 0xee)
         };
         let ws_btn = button(
-            iced::widget::Stack::new()
-                .push(
-                    container(
-                        text(label)
-                            .size(if active { 14.5 } else { 12.5 })
-                            .color(dark)
-                            .line_height(1.0)
-                            .align_x(iced::alignment::Horizontal::Center)
-                            .align_y(iced::alignment::Vertical::Center),
-                    )
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-                )
-                .push_under(
-                    Canvas::new(KeycapTextureCanvas {
-                        top_col: mix_col(fill, Color::WHITE, 0.30),
-                        bot_col: mix_col(fill, dark, 0.14),
-                        radius: sz * 0.5,
-                        light_mode: true,
-                        is_circle: true,
-                    })
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-                ),
+            container(
+                text(label)
+                    .font(BOLD_FONT)
+                    .size(if active { 15.0 } else { 13.0 })
+                    .color(dark)
+                    .line_height(1.0)
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .align_y(iced::alignment::Vertical::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(fill)),
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
         )
         .width(sz)
         .height(sz)
-        .padding(if active { 4.0 } else { 3.5 })
+        .padding(if active { 7.2 } else { 6.6 })
         .style(move |_, status| {
             let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
@@ -1470,7 +1760,7 @@ where
                 })),
                 border: Border {
                     color: dark,
-                    width: if active { 2.8 } else { 2.5 },
+                    width: if active { 3.0 } else { 2.6 },
                     radius: 999.0.into(),
                 },
                 shadow: Shadow {
@@ -1488,42 +1778,42 @@ where
     let cal_active = *popup == BarPopup::Calendar;
     let clock_pill = sekai_pill(
         text(clock_hm).size(12.5).color(white).into(),
-        ps(if cal_active { mix_col(dark, rose, 0.28) } else { dark }, 10, 15.0),
+        chip_ps(if cal_active { mix_col(dark, rose, 0.25) } else { dark }, 11),
         Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Calendar))),
     );
 
     let date_pill = sekai_pill(
         row![
-            ms_icon("\u{EBCC}", 16.0, white),
-            text(date_str).size(11.5).color(white),
+            ms_icon("\u{EBCC}", 16.5, white),
+            text(date_str).size(11.8).color(white),
         ]
-        .spacing(5)
+        .spacing(6)
         .align_y(Alignment::Center)
         .into(),
-        ps(if cal_active { mix_col(dark, rose, 0.28) } else { dark }, 9, 15.0),
+        chip_ps(if cal_active { mix_col(dark, rose, 0.25) } else { dark }, 10),
         Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Calendar))),
     );
 
-    // ---------------- RIGHT: Resources*, Full SekaiPop UtilKeys, Battery* ----------------
+    // ---------------- RIGHT: Resources*, UtilKeys, Battery* ----------------
     let res_pill = sekai_pill(
         row![
-            ms_icon("\u{E9E4}", 15.0, mint),
-            text(format!("{}%", extras.cpu_pct)).size(11.0).color(white),
-            ms_icon("\u{E322}", 15.0, cyan),
-            text(format!("{}%", extras.ram_pct)).size(11.0).color(white),
+            ms_icon("\u{E9E4}", 15.5, mint),
+            text(format!("{}%", extras.cpu_pct)).size(11.2).color(white),
+            ms_icon("\u{E322}", 15.5, cyan),
+            text(format!("{}%", extras.ram_pct)).size(11.2).color(white),
         ]
         .spacing(3)
         .align_y(Alignment::Center)
         .into(),
-        ps(if *popup == BarPopup::Resources { mix_col(dark, mint, 0.28) } else { dark }, 8, 15.0),
+        chip_ps(if *popup == BarPopup::Resources { mix_col(dark, mint, 0.25) } else { dark }, 9),
         Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Resources))),
     );
 
     let tool_hover = Color::from_rgba(1.0, 1.0, 1.0, 0.16);
     let profile_cp = match laptop.mode.as_str() {
-        "performance" => "\u{E9E4}", // speed
-        "battery" => "\u{EC1A}",     // energy_savings_leaf
-        _ => "\u{EAF6}",             // balance
+        "performance" => "\u{E9E4}",
+        "battery" => "\u{EC1A}",
+        _ => "\u{EAF6}",
     };
     let profile_lit = (laptop.mode == "performance").then_some(Color::from_rgba(rose.r, rose.g, rose.b, 0.30));
     let mic_cp = if extras.mic_muted { "\u{E02B}" } else { "\u{E31D}" };
@@ -1547,7 +1837,7 @@ where
         .spacing(1)
         .align_y(Alignment::Center)
         .into(),
-        ps(dark, 5, 15.0),
+        chip_ps(dark, 6),
         None,
     );
 
@@ -1556,13 +1846,13 @@ where
     let bat_col = if cap <= 15 && !ac { coral } else { white };
     let bat_pill = sekai_pill(
         row![
-            ms_icon(battery_icon_cp(cap, ac), 18.0, bat_col),
+            ms_icon(battery_icon_cp(cap, ac), 18.5, bat_col),
             text(format!("{cap}%")).size(12.0).color(white),
         ]
-        .spacing(3)
+        .spacing(4)
         .align_y(Alignment::Center)
         .into(),
-        ps(if *popup == BarPopup::Battery { mix_col(dark, cyan, 0.28) } else { dark }, 9, 15.0),
+        chip_ps(if *popup == BarPopup::Battery { mix_col(dark, cyan, 0.25) } else { dark }, 10),
         Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Battery))),
     );
 
@@ -1585,11 +1875,19 @@ where
         .spacing(6)
         .align_y(Alignment::Center),
     )
-    .height(54)
+    .height(56)
     .padding([3, 4])
     .width(Length::Fill);
 
-    if let Some(pop) = build_bar_popup(&args, dark, shadow_col, mint, cyan, rose, map_msg) {
+    let bt = BarTheme {
+        dark,
+        shadow: shadow_col,
+        mint,
+        cyan,
+        rose,
+        surface,
+    };
+    if let Some(pop) = build_bar_popup(&args, bt, map_msg) {
         column![
             bar_row,
             container(pop).padding(iced::Padding {
@@ -1599,9 +1897,9 @@ where
                 left: 0.0,
             }),
         ]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     } else {
         bar_row.into()
     }
