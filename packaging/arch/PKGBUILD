@@ -40,4 +40,5 @@ package() {
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 
     find dotfiles -type f -exec install -Dm644 {} "$pkgdir/usr/share/wibu-shell/{}" \;
+    find assets -type f -exec install -Dm644 {} "$pkgdir/usr/share/wibu-shell/{}" \;
 }

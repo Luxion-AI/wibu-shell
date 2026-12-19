@@ -44,9 +44,14 @@ for bin in wibud wibu-ctl wibu-ui wibu-setup; do
     install -Dm755 "$ROOT/target/release/$bin" "$BIN_DIR/$bin"
 done
 
-echo "[3/4] Installing user systemd service & default wibu-shell config..."
+echo "[3/4] Installing user systemd service, icons & default wibu-shell config..."
 sed "s|/usr/bin/wibud|$BIN_DIR/wibud|g" \
     "$ROOT/packaging/systemd/wibud.service" > "$UNIT_DIR/wibud.service"
+
+if [ -d "$ROOT/assets/icons/webapps" ]; then
+    mkdir -p "${HOME}/.local/share/wibu-shell/icons/webapps"
+    cp -f "$ROOT/assets/icons/webapps/"*.png "${HOME}/.local/share/wibu-shell/icons/webapps/"
+fi
 
 if [ ! -f "${CFG_DIR}/wibu-shell/config.toml" ] && [ -f "$ROOT/dotfiles/wibu-shell/config.toml" ]; then
     sed "s|{{HOME}}|$HOME|g" "$ROOT/dotfiles/wibu-shell/config.toml" > "${CFG_DIR}/wibu-shell/config.toml"

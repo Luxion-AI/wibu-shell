@@ -31,6 +31,8 @@ pub enum Request {
     LaptopSetBrightness { percent: u8 },
     ThemePalette,
     ThemeSync,
+    LauncherList,
+    LauncherLaunch { id: String },
     UiShow { panel: String, title: Option<String>, value: Option<u8> },
     UiClose { panel: Option<String> },
 }
@@ -42,8 +44,29 @@ pub enum Response {
     NiriSnapshot(NiriSnapshot),
     LaptopStatus(LaptopStatus),
     ThemePalette(ThemePalette),
+    LauncherApps { apps: Vec<AppEntry> },
     Ok { message: String },
     Error { message: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppKind {
+    Desktop,
+    Web,
+    Panel,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppEntry {
+    pub id: String,
+    pub name: String,
+    pub kind: AppKind,
+    pub icon_path: Option<String>,
+    pub keywords: String,
+    pub exec: Vec<String>,
+    pub working_dir: Option<String>,
+    pub launch_count: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
