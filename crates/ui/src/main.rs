@@ -1,15 +1,17 @@
 mod calc;
 mod config;
 mod daemon_ui;
+mod hub_screen;
 mod ipc;
 mod launcher;
 mod phone_math;
 mod phone_renderer;
 mod phone_screen;
+mod sticker_ui;
 mod theme;
-mod views;
 
 use config::{UiConfig, load_ui_config};
+use hub_screen::{HubHit, HubPhoneState};
 use iced::keyboard;
 use iced::widget::canvas;
 use iced::{Color, Element, Subscription, Task};
@@ -23,7 +25,7 @@ use phone_renderer::PhoneUiEvent;
 use phone_screen::PhoneHit;
 use std::process::Command;
 use std::time::Duration;
-use views::{HubViewState, PowerAction, ViewAction, view_bar, view_hub, view_osd, view_powermenu};
+use sticker_ui::{PowerAction, ViewAction, view_bar, view_osd, view_powermenu};
 use wibu_proto::{AppEntry, LaptopStatus, NiriSnapshot, Request, ThemePalette};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,17 +96,17 @@ pub fn main() -> Result<(), iced_layershell::Error> {
     iced_layershell::disable_clipboard();
     let layer_settings = match &mode {
         UiMode::Osd { .. } => LayerShellSettings {
-            size: Some((360, 92)),
+            size: Some((364, 148)),
             exclusive_zone: -1,
             anchor: Anchor::Top,
-            margin: (20, 0, 0, 0),
+            margin: (18, 0, 0, 0),
             layer: Layer::Overlay,
             keyboard_interactivity: KeyboardInteractivity::None,
             start_mode: StartMode::Active,
             events_transparent: true,
         },
         UiMode::PowerMenu => LayerShellSettings {
-            size: Some((432, 342)),
+            size: Some((464, 388)),
             exclusive_zone: -1,
             anchor: Anchor::empty(),
             margin: (0, 0, 0, 0),
@@ -114,8 +116,8 @@ pub fn main() -> Result<(), iced_layershell::Error> {
             events_transparent: false,
         },
         UiMode::Bar => LayerShellSettings {
-            size: Some((0, 56)),
-            exclusive_zone: 56,
+            size: Some((1896, 62)),
+            exclusive_zone: 62,
             anchor: Anchor::Top | Anchor::Left | Anchor::Right,
             margin: (6, 12, 0, 12),
             layer: Layer::Top,
@@ -124,10 +126,10 @@ pub fn main() -> Result<(), iced_layershell::Error> {
             events_transparent: false,
         },
         UiMode::Hub => LayerShellSettings {
-            size: Some((488, 800)),
-            exclusive_zone: 0,
-            anchor: Anchor::Right | Anchor::Bottom,
-            margin: (0, 20, 20, 0),
+            size: Some((740, 840)),
+            exclusive_zone: -1,
+            anchor: Anchor::Bottom | Anchor::Right,
+            margin: (0, 12, 0, 0),
             layer: Layer::Overlay,
             keyboard_interactivity: KeyboardInteractivity::OnDemand,
             start_mode: StartMode::Active,
@@ -172,14 +174,14 @@ fn namespace() -> String {
 
 struct WibuApp {
     mode: UiMode,
-    ui_cfg: UiConfig,
     palette: ThemePalette,
     laptop: LaptopStatus,
     niri: NiriSnapshot,
     launcher: LauncherState,
-    depth_tilt: f32,
-    status_msg: String,
+    hub: HubPhoneState,
     cache: canvas::Cache,
+    ui_cache: canvas::Cache,
+    osd_ms: u64,
 }
 
 #[to_layer_message]
@@ -193,44 +195,42 @@ enum Message {
     LauncherLoaded(Vec<AppEntry>),
     Action(ViewAction),
     PhoneUi(PhoneUiEvent),
+    HubUi(PhoneUiEvent),
     IcedEvent(iced::Event),
     Close,
 }
 
 impl WibuApp {
     fn new(mode: UiMode) -> (Self, Task<Message>) {
-        let ui_cfg = load_ui_config();
+        let ui_cfg: UiConfig = load_ui_config();
         let (palette, laptop, niri) = fetch_all_sync();
-        let mut launcher = LauncherState::new(Vec::new(), &palette, ui_cfg.depth_effect == "flat");
-        if matches!(mode, UiMode::Launcher) {
-            launcher.start_open_animation(&palette);
+        let flat = ui_cfg.depth_effect == "flat";
+        let mut launcher = LauncherState::new(Vec::new(), &palette, flat);
+        let mut hub = HubPhoneState::new(&palette, &laptop, &niri, flat);
+        match mode {
+            UiMode::Launcher => launcher.start_open_animation(&palette),
+            UiMode::Hub => hub.start_open_animation(&palette, &laptop, &niri),
+            _ => {}
         }
         let osd_ms = ui_cfg.osd_timeout_ms;
-        let initial_tilt = match ui_cfg.depth_effect.as_str() {
-            "flat" => 0.0,
-            "minimal" => 0.15,
-            _ => 0.35,
-        };
         let init_task = match mode {
             UiMode::Osd { .. } => {
                 Task::perform(tokio::time::sleep(Duration::from_millis(osd_ms)), |_| Message::Close)
             }
-            UiMode::Launcher => {
-                Task::perform(async { fetch_apps_sync() }, Message::LauncherLoaded)
-            }
+            UiMode::Launcher => Task::perform(async { fetch_apps_sync() }, Message::LauncherLoaded),
             _ => Task::none(),
         };
         (
             Self {
                 mode,
-                ui_cfg,
                 palette,
                 laptop,
                 niri,
                 launcher,
-                depth_tilt: initial_tilt,
-                status_msg: String::new(),
+                hub,
                 cache: canvas::Cache::default(),
+                ui_cache: canvas::Cache::default(),
+                osd_ms,
             },
             init_task,
         )
@@ -239,9 +239,23 @@ impl WibuApp {
     fn subscription(&self) -> Subscription<Message> {
         let events = iced::event::listen().map(Message::IcedEvent);
         match self.mode {
-            UiMode::Hub | UiMode::Bar => {
+            UiMode::Bar => {
                 let tick = iced::time::every(Duration::from_secs(2)).map(|_| Message::Refresh);
                 Subscription::batch([events, tick])
+            }
+            UiMode::Hub => {
+                let opened = iced::window::open_events().map(|_| Message::WindowOpened);
+                let refresh = iced::time::every(Duration::from_secs(2)).map(|_| Message::Refresh);
+                if self.hub.has_active_animation() {
+                    Subscription::batch([
+                        events,
+                        opened,
+                        refresh,
+                        iced::window::frames().map(Message::AnimTick),
+                    ])
+                } else {
+                    Subscription::batch([events, opened, refresh])
+                }
             }
             UiMode::Launcher => {
                 let opened = iced::window::open_events().map(|_| Message::WindowOpened);
@@ -262,16 +276,35 @@ impl WibuApp {
                 Message::DataLoaded(p, l, n)
             }),
             Message::WindowOpened => {
-                self.launcher.notify_surface_ready(std::time::Instant::now());
+                let now = std::time::Instant::now();
+                match self.mode {
+                    UiMode::Launcher => self.launcher.notify_surface_ready(now),
+                    UiMode::Hub => self.hub.notify_surface_ready(now),
+                    _ => {}
+                }
                 Task::none()
             }
             Message::AnimTick(now) => {
-                let res = self.launcher.step_animations(now, &self.palette);
-                if res.changed_chassis {
-                    self.cache.clear();
-                }
-                if res.finished_close {
-                    std::process::exit(0);
+                match self.mode {
+                    UiMode::Launcher => {
+                        let res = self.launcher.step_animations(now, &self.palette);
+                        if res.changed_chassis {
+                            self.cache.clear();
+                        }
+                        if res.finished_close {
+                            std::process::exit(0);
+                        }
+                    }
+                    UiMode::Hub => {
+                        let (changed, finished) = self.hub.step_animations(now);
+                        if changed {
+                            self.cache.clear();
+                        }
+                        if finished {
+                            std::process::exit(0);
+                        }
+                    }
+                    _ => {}
                 }
                 Task::none()
             }
@@ -283,9 +316,11 @@ impl WibuApp {
                 self.palette = p;
                 self.laptop = l;
                 self.niri = n;
-                self.cache.clear();
-                if matches!(self.mode, UiMode::Launcher) {
-                    self.launcher.redraw_screen(&self.palette);
+                self.ui_cache.clear();
+                match self.mode {
+                    UiMode::Launcher => self.launcher.redraw_screen(&self.palette),
+                    UiMode::Hub => self.hub.redraw(&self.palette, &self.laptop, &self.niri),
+                    _ => {}
                 }
                 Task::none()
             }
@@ -342,9 +377,50 @@ impl WibuApp {
                 }
                 Task::none()
             }
+            Message::HubUi(ev) => match ev {
+                PhoneUiEvent::HoverFace(face) => {
+                    self.hub.handle_hover(face, &self.palette, &self.laptop, &self.niri);
+                    Task::none()
+                }
+                PhoneUiEvent::ScrollWheel(_) => Task::none(),
+                PhoneUiEvent::ClickFace(fx, fy) => {
+                    match HubPhoneState::hit_test(&self.palette, &self.niri, fx, fy) {
+                        HubHit::OpenLauncher => self.update(Message::Action(ViewAction::OpenLauncher)),
+                        HubHit::OpenPowerMenu => self.update(Message::Action(ViewAction::OpenPowerMenu)),
+                        HubHit::PowerMode(m) => self.update(Message::Action(ViewAction::SetPowerMode(m))),
+                        HubHit::FanMode(f) => self.update(Message::Action(ViewAction::SetFanMode(f))),
+                        HubHit::SetBrightness(pct) => {
+                            self.laptop.backlight.percent = pct as i64;
+                            self.hub.redraw(&self.palette, &self.laptop, &self.niri);
+                            Task::perform(
+                                async move {
+                                    let _ = rpc(&Request::LaptopSetBrightness { percent: pct });
+                                    fetch_all_sync()
+                                },
+                                |(p, l, n)| Message::DataLoaded(p, l, n),
+                            )
+                        }
+                        HubHit::KbdRgb(br, r, g, b) => {
+                            self.update(Message::Action(ViewAction::SetKbdRgb(br, r, g, b)))
+                        }
+                        HubHit::ToggleFnLock => self.update(Message::Action(ViewAction::ToggleFnLock)),
+                        HubHit::SetCharge(s, e) => {
+                            self.update(Message::Action(ViewAction::SetCharge(s, e)))
+                        }
+                        HubHit::FocusWorkspace(id) => {
+                            self.update(Message::Action(ViewAction::FocusWorkspace(id)))
+                        }
+                        HubHit::FocusWindow(id) => {
+                            self.update(Message::Action(ViewAction::FocusWindow(id)))
+                        }
+                        HubHit::None => Task::none(),
+                    }
+                }
+            },
             Message::Action(act) => match act {
                 ViewAction::SetPowerMode(m) => {
-                    self.status_msg = format!("Power: {m}");
+                    self.laptop.mode = m.clone();
+                    self.hub.redraw(&self.palette, &self.laptop, &self.niri);
                     Task::perform(
                         async move {
                             let _ = rpc(&Request::LaptopSetMode { mode: m });
@@ -354,7 +430,8 @@ impl WibuApp {
                     )
                 }
                 ViewAction::SetFanMode(f) => {
-                    self.status_msg = format!("Fan: {f}");
+                    self.laptop.fan_mode = f.clone();
+                    self.hub.redraw(&self.palette, &self.laptop, &self.niri);
                     Task::perform(
                         async move {
                             let _ = rpc(&Request::LaptopSetFan { fan_mode: f });
@@ -364,7 +441,11 @@ impl WibuApp {
                     )
                 }
                 ViewAction::SetKbdRgb(brightness, r, g, b) => {
-                    self.status_msg = format!("KBD RGB: {brightness} ({r},{g},{b})");
+                    self.laptop.keyboard.brightness = brightness as i64;
+                    self.laptop.keyboard.red = r as i64;
+                    self.laptop.keyboard.green = g as i64;
+                    self.laptop.keyboard.blue = b as i64;
+                    self.hub.redraw(&self.palette, &self.laptop, &self.niri);
                     Task::perform(
                         async move {
                             let _ = rpc(&Request::LaptopSetKbd { brightness, r, g, b });
@@ -375,7 +456,8 @@ impl WibuApp {
                 }
                 ViewAction::ToggleFnLock => {
                     let next = !self.laptop.keyboard.fn_lock;
-                    self.status_msg = format!("FnLock: {}", if next { "ON" } else { "OFF" });
+                    self.laptop.keyboard.fn_lock = next;
+                    self.hub.redraw(&self.palette, &self.laptop, &self.niri);
                     Task::perform(
                         async move {
                             let _ = rpc(&Request::LaptopSetFnLock { enabled: next });
@@ -385,21 +467,12 @@ impl WibuApp {
                     )
                 }
                 ViewAction::SetCharge(start, end) => {
-                    self.status_msg = format!("Charge limit: {start}-{end}%");
+                    self.laptop.battery.charge_start = start as i64;
+                    self.laptop.battery.charge_end = end as i64;
+                    self.hub.redraw(&self.palette, &self.laptop, &self.niri);
                     Task::perform(
                         async move {
                             let _ = rpc(&Request::LaptopSetCharge { start, end });
-                            fetch_all_sync()
-                        },
-                        |(p, l, n)| Message::DataLoaded(p, l, n),
-                    )
-                }
-                ViewAction::StepBrightness(delta) => {
-                    let next = (self.laptop.backlight.percent as i16 + delta as i16).clamp(5, 100) as u8;
-                    self.laptop.backlight.percent = next as i64;
-                    Task::perform(
-                        async move {
-                            let _ = rpc(&Request::LaptopSetBrightness { percent: next });
                             fetch_all_sync()
                         },
                         |(p, l, n)| Message::DataLoaded(p, l, n),
@@ -423,13 +496,8 @@ impl WibuApp {
                     run_power_action(p);
                     std::process::exit(0);
                 }
-                ViewAction::Tilt(t) => {
-                    self.depth_tilt = if self.ui_cfg.depth_effect == "flat" {
-                        0.0
-                    } else {
-                        t.clamp(-1.0, 1.0)
-                    };
-                    self.cache.clear();
+                ViewAction::OpenLauncher => {
+                    let _ = Command::new("wibu-ui").arg("launcher").spawn();
                     Task::none()
                 }
                 ViewAction::OpenHub => {
@@ -451,8 +519,8 @@ impl WibuApp {
                             }
                         }
                         UiMode::Hub => {
-                            if let Some(act) = handle_hub_key(key.as_ref(), self.depth_tilt) {
-                                return self.update(Message::Action(act));
+                            if let Some(true) = handle_hub_key(&mut self.hub, key.as_ref(), modifiers) {
+                                self.hub.start_close_animation();
                             }
                         }
                         UiMode::Launcher => {
@@ -471,7 +539,10 @@ impl WibuApp {
                 }
                 Task::none()
             }
-            Message::Close => std::process::exit(0),
+            Message::Close => {
+                let _ = self.osd_ms;
+                std::process::exit(0)
+            }
             _ => Task::none(),
         }
     }
@@ -482,19 +553,17 @@ impl WibuApp {
                 .launcher
                 .view(&self.palette, &self.cache)
                 .map(Message::PhoneUi),
-            UiMode::Osd { title, value } => view_osd(&self.palette, title, *value, &self.cache),
-            UiMode::PowerMenu => view_powermenu(&self.palette, &self.cache, Message::Action),
-            UiMode::Bar => view_bar(&self.palette, &self.laptop, &self.niri, &self.cache, Message::Action),
-            UiMode::Hub => view_hub(
-                HubViewState {
-                    palette: &self.palette,
-                    laptop: &self.laptop,
-                    niri: &self.niri,
-                    depth_tilt: self.depth_tilt,
-                    depth_mode: &self.ui_cfg.depth_effect,
-                    status_msg: &self.status_msg,
-                    cache: &self.cache,
-                },
+            UiMode::Hub => self
+                .hub
+                .view(&self.palette, &self.cache)
+                .map(Message::HubUi),
+            UiMode::Osd { title, value } => view_osd(&self.palette, title, *value, &self.ui_cache),
+            UiMode::PowerMenu => view_powermenu(&self.palette, &self.ui_cache, Message::Action),
+            UiMode::Bar => view_bar(
+                &self.palette,
+                &self.laptop,
+                &self.niri,
+                &self.ui_cache,
                 Message::Action,
             ),
         }
@@ -515,11 +584,41 @@ pub(crate) fn handle_power_key(key: keyboard::Key<&str>) -> Option<ViewAction> {
     }
 }
 
-pub(crate) fn handle_hub_key(key: keyboard::Key<&str>, depth_tilt: f32) -> Option<ViewAction> {
+pub(crate) fn handle_hub_key(
+    hub: &mut HubPhoneState,
+    key: keyboard::Key<&str>,
+    modifiers: keyboard::Modifiers,
+) -> Option<bool> {
     match key {
-        keyboard::Key::Named(keyboard::key::Named::Escape) => Some(ViewAction::Close),
-        keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => Some(ViewAction::Tilt(depth_tilt - 0.35)),
-        keyboard::Key::Named(keyboard::key::Named::ArrowRight) => Some(ViewAction::Tilt(depth_tilt + 0.35)),
+        keyboard::Key::Named(keyboard::key::Named::Escape) => Some(true),
+        keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
+            if modifiers.alt() {
+                hub.target_pose.yaw = (hub.target_pose.yaw - 11.0).clamp(-36.0, 36.0);
+            }
+            None
+        }
+        keyboard::Key::Named(keyboard::key::Named::ArrowRight) => {
+            if modifiers.alt() {
+                hub.target_pose.yaw = (hub.target_pose.yaw + 11.0).clamp(-36.0, 36.0);
+            }
+            None
+        }
+        keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
+            if modifiers.alt() {
+                hub.target_pose.pitch = (hub.target_pose.pitch - 6.0).clamp(0.0, 30.0);
+            }
+            None
+        }
+        keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
+            if modifiers.alt() {
+                hub.target_pose.pitch = (hub.target_pose.pitch + 6.0).clamp(0.0, 30.0);
+            }
+            None
+        }
+        keyboard::Key::Character("0") if modifiers.alt() => {
+            hub.reset_pose();
+            None
+        }
         _ => None,
     }
 }

@@ -61,30 +61,33 @@ impl Default for PhoneScreenRenderer {
     }
 }
 
+pub(crate) fn init_font_system() -> FontSystem {
+    let mut db = cosmic_text::fontdb::Database::new();
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    let fast_fonts = [
+        home.join(".local/share/fonts/sekaipop-google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf"),
+        std::path::PathBuf::from("/usr/share/fonts/noto/NotoSans-Regular.ttf"),
+        std::path::PathBuf::from("/usr/share/fonts/TTF/DejaVuSans.ttf"),
+        std::path::PathBuf::from("/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"),
+    ];
+    for path in fast_fonts {
+        if path.is_file() {
+            let _ = db.load_font_file(path);
+        }
+    }
+    if db.is_empty() {
+        FontSystem::new()
+    } else {
+        FontSystem::new_with_locale_and_db("en-US".to_string(), db)
+    }
+}
+
 impl PhoneScreenRenderer {
     pub fn new() -> Self {
-        let mut db = cosmic_text::fontdb::Database::new();
-        let home = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_default();
-        let fast_fonts = [
-            home.join(".local/share/fonts/sekaipop-google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf"),
-            std::path::PathBuf::from("/usr/share/fonts/noto/NotoSans-Regular.ttf"),
-            std::path::PathBuf::from("/usr/share/fonts/TTF/DejaVuSans.ttf"),
-            std::path::PathBuf::from("/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"),
-        ];
-        for path in fast_fonts {
-            if path.is_file() {
-                let _ = db.load_font_file(path);
-            }
-        }
-        let font_system = if db.is_empty() {
-            FontSystem::new()
-        } else {
-            FontSystem::new_with_locale_and_db("en-US".to_string(), db)
-        };
         Self {
-            font_system,
+            font_system: init_font_system(),
             swash_cache: SwashCache::new(),
             icons: HashMap::new(),
         }
@@ -749,7 +752,7 @@ fn load_icon_pixmap(path: &str) -> Option<Pixmap> {
     Some(pm)
 }
 
-fn color_from_hex(hex: &str, fallback: (u8, u8, u8), alpha: u8) -> Color {
+pub(crate) fn color_from_hex(hex: &str, fallback: (u8, u8, u8), alpha: u8) -> Color {
     let (r, g, b) = if hex.trim_start_matches('#').len() >= 6 {
         hex_rgb(hex)
     } else {
@@ -758,13 +761,61 @@ fn color_from_hex(hex: &str, fallback: (u8, u8, u8), alpha: u8) -> Color {
     Color::from_rgba8(r, g, b, alpha)
 }
 
-fn text_color_from_hex(hex: &str, fallback: (u8, u8, u8), alpha: u8) -> TextColor {
+pub(crate) fn text_color_from_hex(hex: &str, fallback: (u8, u8, u8), alpha: u8) -> TextColor {
     let (r, g, b) = if hex.trim_start_matches('#').len() >= 6 {
         hex_rgb(hex)
     } else {
         fallback
     };
     TextColor::rgba(r, g, b, alpha)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_text_into(
+    font_system: &mut FontSystem,
+    swash_cache: &mut SwashCache,
+    pixmap: &mut Pixmap,
+    content: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    font_size: f32,
+    line_h: f32,
+    bold: bool,
+    align: Align,
+    color: TextColor,
+) {
+    let mut buffer = Buffer::new(font_system, Metrics::new(font_size, line_h));
+    buffer.set_wrap(font_system, Wrap::WordOrGlyph);
+    buffer.set_size(font_system, Some(w), Some(h));
+    let attrs = Attrs::new()
+        .family(Family::Name("Google Sans Flex"))
+        .weight(if bold { Weight::BOLD } else { Weight::MEDIUM });
+    buffer.set_text(font_system, content, &attrs, Shaping::Advanced, Some(align));
+    buffer.shape_until_scroll(font_system, false);
+
+    let pw = pixmap.width() as i32;
+    let ph = pixmap.height() as i32;
+    let ox = x.round() as i32;
+    let oy = y.round() as i32;
+    let max_x = (x + w).ceil() as i32;
+    let max_y = (y + h).ceil() as i32;
+    let data = pixmap.data_mut();
+
+    buffer.draw(font_system, swash_cache, color, |gx, gy, _, _, c| {
+        let px = ox + gx;
+        let py = oy + gy;
+        if px < 0 || py < 0 || px >= pw || py >= ph || px >= max_x || py >= max_y {
+            return;
+        }
+        let a = c.a();
+        if a == 0 {
+            return;
+        }
+        let idx_pixel = (py as usize) * (pw as usize) + (px as usize);
+        blend_premul_pixel(&mut data[idx_pixel * 4..idx_pixel * 4 + 4], c.r(), c.g(), c.b(), a);
+    });
 }
 
 fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
@@ -783,7 +834,7 @@ fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     pb.finish()
 }
 
-fn fill_rounded_rect(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
+pub(crate) fn fill_rounded_rect(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
     let Some(path) = rounded_rect_path(x, y, w, h, r) else {
         return;
     };
@@ -814,7 +865,7 @@ fn fill_rounded_rect_masked(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stroke_rounded_rect(
+pub(crate) fn stroke_rounded_rect(
     pixmap: &mut Pixmap,
     x: f32,
     y: f32,
