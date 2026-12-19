@@ -5,7 +5,7 @@ binds {
 
     // ─── Bantuan / Daftar Shortcut ───
     Mod+Slash                           hotkey-overlay-title="Tampilkan Daftar Keybind Niri" { show-hotkey-overlay; }
-    Mod+Shift+Slash                     hotkey-overlay-title="SekaiPop CheatSheet" { spawn "qs" "-c" "sekaipop" "ipc" "call" "cheatsheet" "toggle"; }
+    Mod+Shift+Slash                     hotkey-overlay-title="Wibu CheatSheet" { spawn "qs" "-c" "sekaipop" "ipc" "call" "cheatsheet" "toggle"; }
 
     // ─── Aplikasi Utama ───
     Mod+Return                          hotkey-overlay-title="Terminal (Alacritty)" { spawn "alacritty"; }
@@ -13,17 +13,19 @@ binds {
     Mod+E                               hotkey-overlay-title="File Manager (Thunar)" { spawn "thunar"; }
     Mod+Shift+E                         hotkey-overlay-title="Text Editor (Zed)" { spawn "zeditor"; }
 
-    // ─── SekaiPop & skwd-wall ───
-    Mod+Space                           hotkey-overlay-title="SekaiPop App Launcher" { spawn "qs" "-c" "sekaipop" "ipc" "call" "applauncher" "toggle"; }
-    Mod+A                               hotkey-overlay-title="SekaiPop Quick Panel (Phone)" { spawn "qs" "-c" "sekaipop" "ipc" "call" "quickpanel" "toggle"; }
-    Mod+S                               hotkey-overlay-title="SekaiPop Settings" { spawn "qs" "-c" "sekaipop" "ipc" "call" "settings" "toggle"; }
-    Mod+D                               hotkey-overlay-title="SekaiPop Edit Desktop" { spawn "qs" "-c" "sekaipop" "ipc" "call" "desktopedit" "toggle"; }
-    Mod+Shift+W                         hotkey-overlay-title="Wallpaper Selector (skwd-wall)" { spawn "skwd-wall-v2"; }
-    Mod+Shift+T                         hotkey-overlay-title="SekaiPop Theme Picker" { spawn "qs" "-c" "sekaipop" "ipc" "call" "theme" "toggle"; }
-    Mod+Shift+L                         hotkey-overlay-title="SekaiPop Lock Screen" { spawn "qs" "-c" "sekaipop" "ipc" "call" "lock" "lock"; }
-    Mod+P                               hotkey-overlay-title="SekaiPop Region Screenshot" { spawn "qs" "-c" "sekaipop" "ipc" "call" "region" "screenshot"; }
-    Mod+G                               hotkey-overlay-title="Minecraft Server Tablet (Alstore)" { spawn "qs" "-c" "sekaipop" "ipc" "call" "minecraft" "toggle"; }
-    Mod+Shift+C                         hotkey-overlay-title="SekaiPop Control Center" { spawn "qs" "-c" "sekaipop" "ipc" "call" "controlcenter" "toggle"; }
+    // ─── Wibu-Shell ───
+    Mod+Space                           hotkey-overlay-title="Wibu App Launcher" { spawn "qs" "-c" "sekaipop" "ipc" "call" "applauncher" "toggle"; }
+    Mod+A                               hotkey-overlay-title="Wibu Quick Panel (Phone)" { spawn "qs" "-c" "sekaipop" "ipc" "call" "quickpanel" "toggle"; }
+    Mod+S                               hotkey-overlay-title="Wibu Settings" { spawn "qs" "-c" "sekaipop" "ipc" "call" "settings" "toggle"; }
+    Mod+D                               hotkey-overlay-title="Wibu Edit Desktop" { spawn "qs" "-c" "sekaipop" "ipc" "call" "desktopedit" "toggle"; }
+    Mod+Shift+W                         hotkey-overlay-title="Wibu Wallpaper Selector" { spawn "skwd-wall-v2"; }
+    Mod+Shift+T                         hotkey-overlay-title="Wibu Theme Picker" { spawn "qs" "-c" "sekaipop" "ipc" "call" "theme" "toggle"; }
+    Mod+Shift+L                         hotkey-overlay-title="Wibu Lock Screen" { spawn "qs" "-c" "sekaipop" "ipc" "call" "lock" "lock"; }
+    Mod+P                               hotkey-overlay-title="Wibu Region Screenshot" { spawn "qs" "-c" "sekaipop" "ipc" "call" "region" "screenshot"; }
+    Mod+G                               hotkey-overlay-title="Wibu MC Tablet (Alstore)" { spawn "qs" "-c" "sekaipop" "ipc" "call" "minecraft" "toggle"; }
+    Mod+Shift+C                         hotkey-overlay-title="Wibu Control Center" { spawn "qs" "-c" "sekaipop" "ipc" "call" "controlcenter" "toggle"; }
+    Mod+Alt+C                           hotkey-overlay-title="Wibu Control Hub (Rust/Iced)" { spawn "wibu-ui"; }
+    Mod+Alt+B                           hotkey-overlay-title="Wibu Top Bar (Rust/Iced)" { spawn "wibu-ui" "bar"; }
 
     // ─── Media, Volume & Brightness ───
     XF86AudioRaiseVolume                allow-when-locked=true { spawn "wpctl" "set-volume" "-l" "1.0" "@DEFAULT_AUDIO_SINK@" "5%+"; }
@@ -140,12 +142,12 @@ binds {
     Mod+M                               { maximize-window-to-edges; }
 
     // ─── Screenshot ───
-    Print                               hotkey-overlay-title="SekaiPop Region Screenshot" { spawn "qs" "-c" "sekaipop" "ipc" "call" "region" "screenshot"; }
+    Print                               hotkey-overlay-title="Wibu Region Screenshot" { spawn "qs" "-c" "sekaipop" "ipc" "call" "region" "screenshot"; }
     Shift+Print                         { screenshot-screen; }
     Alt+Print                           { screenshot-window; }
 
     // ─── Emergency & Power ───
-    XF86PowerOff                        allow-when-locked=true repeat=false hotkey-overlay-title="SekaiPop Power Menu" { spawn "qs" "-c" "sekaipop" "ipc" "call" "powermenu" "toggle"; }
+    XF86PowerOff                        allow-when-locked=true repeat=false hotkey-overlay-title="Wibu Power Menu (Rust/Iced)" { spawn "wibu-ui" "powermenu"; }
     Mod+Escape                          allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
     Mod+Ctrl+P                          { power-off-monitors; }
     Ctrl+Alt+Delete                     { quit; }

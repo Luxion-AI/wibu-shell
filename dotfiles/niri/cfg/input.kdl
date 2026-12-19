@@ -25,5 +25,5 @@ input {
 
     focus-follows-mouse // Automatically focus windows under the mouse pointer
     workspace-auto-back-and-forth // Enable workspace back & forth switching
-    disable-power-key-handling // Let XF86PowerOff keybind open SekaiPop Power Menu instead of Niri auto-suspend
+    disable-power-key-handling // Let XF86PowerOff keybind open Wibu Power Menu instead of Niri auto-suspend
 }

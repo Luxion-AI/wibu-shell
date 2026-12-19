@@ -1,7 +1,7 @@
 [general]
 working_directory = "None"
 live_config_reload = true
-import = ["{{HOME}}/.config/alacritty/sekaipop-colors.toml"]
+import = ["{{HOME}}/.config/alacritty/wibu-colors.toml"]
 
 [env]
 TERM = "xterm-256color"

@@ -23,7 +23,7 @@
     }
 
     debug {
-        // Allows notification actions and window activation from SekaiPop.
+        // Allows notification actions and window activation from Wibu-Shell.
         honor-xdg-activation-with-invalid-serial
     }
 

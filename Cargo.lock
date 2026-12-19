@@ -3218,6 +3218,7 @@ dependencies = [
  "iced",
  "iced_layershell",
  "iced_runtime",
+ "libc",
  "serde",
  "serde_json",
  "tokio",

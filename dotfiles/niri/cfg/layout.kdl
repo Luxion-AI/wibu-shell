@@ -2,7 +2,7 @@
         gaps 16 // Gap between windows
         center-focused-column "never"
 
-        background-color "transparent" // Let skwd-wall / SekaiPop render behind windows
+        background-color "transparent" // Let Wibu wallpaper backdrop render behind windows
 
         preset-column-widths {
             proportion 0.33333
