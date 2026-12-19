@@ -13,40 +13,40 @@ use iced::keyboard;
 use iced::widget::{Space, canvas};
 use iced::window::Id;
 use iced::{Color, Element, Subscription, Task};
+use iced_layershell::actions::ActionCallback;
 use iced_layershell::build_pattern::daemon;
 use iced_layershell::reexport::{
     Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption,
 };
 use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 use iced_layershell::to_layer_message;
-use iced_runtime::Action as RuntimeAction;
-use iced_runtime::window::Action as WindowAction;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use wibu_proto::{
     AppEntry, LaptopStatus, NiriSnapshot, Request, Response, ThemePalette, ui_socket_path,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum WindowKind {
-    Warmup,
-    Launcher,
-    Hub,
-    PowerMenu,
-    Bar,
-    Osd,
-}
+const LAUNCHER_SZ: (u32, u32) = (740, 840);
+const HUB_SZ: (u32, u32) = (920, 560);
+const POWER_SZ: (u32, u32) = (1360, 1080);
+const OSD_SZ: (u32, u32) = (400, 176);
+const BAR_SZ: (u32, u32) = (1896, 54);
+const BAR_ACTIVE_TOP: i32 = 4;
+const BAR_HIDDEN_TOP: i32 = -64;
+const BAR_OPEN_SECS: f32 = 0.26;
+const BAR_CLOSE_SECS: f32 = 0.18;
 
 #[to_layer_message(multi)]
 #[derive(Debug, Clone)]
 enum DaemonMsg {
-    WarmupDone(Id),
+    Noop,
     WindowOpened(Id),
     IpcRequest(Request),
-    AnimTick(std::time::Instant),
+    AnimTick(Instant),
+    BarTick,
     EqTick,
     MetricsTick,
     RefreshHub,
@@ -61,7 +61,6 @@ enum DaemonMsg {
     PowerUi(PhoneUiEvent),
     IcedEvent(iced::Event),
     OsdTimeout(u64),
-    WindowClosed(Id),
 }
 
 struct WibuUiDaemon {
@@ -74,13 +73,94 @@ struct WibuUiDaemon {
     hub: HubPhoneState,
     power: PowerPhoneState,
     osd: OsdState,
-    windows: HashMap<Id, WindowKind>,
+    // Persistent pre-warmed layer surface IDs (allocated once at boot -> zero swapchain stall!)
+    launcher_id: Id,
+    hub_id: Id,
+    power_id: Id,
+    osd_id: Id,
+    bar_id: Id,
+    ready: HashSet<Id>,
+    launcher_vis: bool,
+    hub_vis: bool,
+    power_vis: bool,
+    osd_vis: bool,
+    bar_vis: bool,
+    bar_margin_top: i32,
+    bar_open_started: Option<Instant>,
+    bar_close_started: Option<Instant>,
     osd_seq: u64,
     eq_phase: f32,
     launcher_cache: canvas::Cache,
     hub_cache: canvas::Cache,
     power_cache: canvas::Cache,
     osd_cache: canvas::Cache,
+}
+
+fn empty_region() -> ActionCallback {
+    ActionCallback::new(|_region| {})
+}
+
+fn full_region(w: i32, h: i32) -> ActionCallback {
+    ActionCallback::new(move |region| {
+        region.add(0, 0, w, h);
+    })
+}
+
+fn park_surface(id: Id, exclusive_zone: i32, margin: Option<(i32, i32, i32, i32)>, interactive: bool) -> Task<DaemonMsg> {
+    let mut tasks = vec![
+        Task::done(DaemonMsg::LayerChange {
+            id,
+            layer: Layer::Background,
+        }),
+        Task::done(DaemonMsg::KeyboardInteractivityChange {
+            id,
+            keyboard_interactivity: KeyboardInteractivity::None,
+        }),
+        Task::done(DaemonMsg::ExclusiveZoneChange {
+            id,
+            zone_size: exclusive_zone,
+        }),
+    ];
+    if interactive {
+        tasks.push(Task::done(DaemonMsg::SetInputRegion {
+            id,
+            callback: empty_region(),
+        }));
+    }
+    if let Some(m) = margin {
+        tasks.push(Task::done(DaemonMsg::MarginChange { id, margin: m }));
+    }
+    Task::batch(tasks)
+}
+
+fn show_surface(
+    id: Id,
+    layer: Layer,
+    kbd: KeyboardInteractivity,
+    size: (u32, u32),
+    exclusive_zone: i32,
+    margin: (i32, i32, i32, i32),
+    interactive: bool,
+) -> Task<DaemonMsg> {
+    let mut tasks = vec![
+        Task::done(DaemonMsg::LayerChange { id, layer }),
+        Task::done(DaemonMsg::KeyboardInteractivityChange {
+            id,
+            keyboard_interactivity: kbd,
+        }),
+        Task::done(DaemonMsg::ExclusiveZoneChange {
+            id,
+            zone_size: exclusive_zone,
+        }),
+        Task::done(DaemonMsg::MarginChange { id, margin }),
+    ];
+    if interactive {
+        tasks.push(Task::done(DaemonMsg::SetInputRegion {
+            id,
+            callback: full_region(size.0 as i32, size.1 as i32),
+        }));
+    }
+    Task::batch(tasks)
 }
 
 impl WibuUiDaemon {
@@ -95,37 +175,49 @@ impl WibuUiDaemon {
         let power = PowerPhoneState::new(&palette, &laptop, flat);
         let osd = OsdState::new();
 
-        let warm_id = Id::unique();
-        let mut windows = HashMap::new();
-        windows.insert(warm_id, WindowKind::Warmup);
-        let warm_open = Task::done(DaemonMsg::NewLayerShell {
-            settings: NewLayerShellSettings {
-                size: Some((1, 1)),
-                exclusive_zone: None,
-                anchor: Anchor::Top | Anchor::Left,
-                layer: Layer::Background,
-                margin: None,
-                keyboard_interactivity: KeyboardInteractivity::None,
-                output_option: OutputOption::Active,
-                events_transparent: true,
-                ..Default::default()
-            },
-            id: warm_id,
-        });
-        let warm_close = Task::perform(tokio::time::sleep(Duration::from_millis(350)), move |_| {
-            DaemonMsg::WarmupDone(warm_id)
-        });
-        let init_extras = Task::perform(
-            async {
-                tokio::task::spawn_blocking(|| {
-                    refresh_weather_cache_if_stale();
-                    gather_extras()
-                })
-                .await
-                .unwrap_or_default()
-            },
-            DaemonMsg::ExtrasLoaded,
-        );
+        let launcher_id = Id::unique();
+        let hub_id = Id::unique();
+        let power_id = Id::unique();
+        let osd_id = Id::unique();
+        let bar_id = Id::unique();
+
+        // Allocate all 5 layer surfaces ONCE on boot (parked on Layer::Background, empty view)
+        let mk_spawn = |id: Id, size: (u32, u32), anchor: Anchor, margin: (i32, i32, i32, i32), events_transparent: bool| {
+            Task::done(DaemonMsg::NewLayerShell {
+                settings: NewLayerShellSettings {
+                    size: Some(size),
+                    exclusive_zone: Some(if id == bar_id { 0 } else { -1 }),
+                    anchor,
+                    layer: Layer::Background,
+                    margin: Some(margin),
+                    keyboard_interactivity: KeyboardInteractivity::None,
+                    output_option: OutputOption::Active,
+                    events_transparent,
+                    ..Default::default()
+                },
+                id,
+            })
+        };
+
+        let init_tasks = Task::batch([
+            mk_spawn(launcher_id, LAUNCHER_SZ, Anchor::Bottom, (0, 0, 0, 0), false),
+            mk_spawn(hub_id, HUB_SZ, Anchor::Bottom | Anchor::Right, (0, 12, 0, 0), false),
+            mk_spawn(power_id, POWER_SZ, Anchor::empty(), (0, 0, 0, 0), false),
+            mk_spawn(osd_id, OSD_SZ, Anchor::Top, (0, 0, 0, 0), true),
+            mk_spawn(bar_id, BAR_SZ, Anchor::Top | Anchor::Left | Anchor::Right, (BAR_HIDDEN_TOP, 12, 0, 12), false),
+            Task::perform(
+                async {
+                    tokio::task::spawn_blocking(|| {
+                        refresh_weather_cache_if_stale();
+                        let _ = gather_extras(); // primes CPU delta baseline
+                        gather_extras()
+                    })
+                    .await
+                    .unwrap_or_default()
+                },
+                DaemonMsg::ExtrasLoaded,
+            ),
+        ]);
 
         (
             Self {
@@ -138,7 +230,20 @@ impl WibuUiDaemon {
                 hub,
                 power,
                 osd,
-                windows,
+                launcher_id,
+                hub_id,
+                power_id,
+                osd_id,
+                bar_id,
+                ready: HashSet::new(),
+                launcher_vis: false,
+                hub_vis: false,
+                power_vis: false,
+                osd_vis: false,
+                bar_vis: false,
+                bar_margin_top: BAR_HIDDEN_TOP,
+                bar_open_started: None,
+                bar_close_started: None,
                 osd_seq: 0,
                 eq_phase: 0.0,
                 launcher_cache: canvas::Cache::default(),
@@ -146,7 +251,7 @@ impl WibuUiDaemon {
                 power_cache: canvas::Cache::default(),
                 osd_cache: canvas::Cache::default(),
             },
-            Task::batch([warm_open, warm_close, init_extras]),
+            init_tasks,
         )
     }
 
@@ -154,13 +259,12 @@ impl WibuUiDaemon {
         String::from("wibu-shell")
     }
 
-    fn find_window(&self, pred: impl Fn(&WindowKind) -> bool) -> Option<Id> {
-        self.windows.iter().find_map(|(&id, k)| pred(k).then_some(id))
-    }
-
-    fn close_window(&mut self, id: Id) -> Task<DaemonMsg> {
-        self.windows.remove(&id);
-        iced_runtime::task::effect(RuntimeAction::Window(WindowAction::Close(id)))
+    fn is_visible(&self, id: Id) -> bool {
+        (id == self.launcher_id && self.launcher_vis)
+            || (id == self.hub_id && self.hub_vis)
+            || (id == self.power_id && self.power_vis)
+            || (id == self.osd_id && self.osd_vis)
+            || (id == self.bar_id && self.bar_vis)
     }
 
     fn subscription(&self) -> Subscription<DaemonMsg> {
@@ -169,39 +273,36 @@ impl WibuUiDaemon {
             iced::time::every(Duration::from_secs(900)).map(|_| DaemonMsg::RefreshWeather),
         ];
 
-        let has_interactive = self
-            .windows
-            .values()
-            .any(|k| !matches!(k, WindowKind::Warmup | WindowKind::Osd));
+        if self.ready.len() < 5 {
+            subs.push(iced::window::open_events().map(DaemonMsg::WindowOpened));
+        }
+
+        let has_interactive = self.launcher_vis || self.hub_vis || self.power_vis || self.bar_vis;
         if has_interactive {
             subs.push(iced::event::listen().map(DaemonMsg::IcedEvent));
         }
 
-        let launcher_open = self.find_window(|k| matches!(k, WindowKind::Launcher)).is_some();
-        let hub_open = self.find_window(|k| matches!(k, WindowKind::Hub)).is_some();
-        let power_open = self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some();
-        let osd_open = self.find_window(|k| matches!(k, WindowKind::Osd)).is_some();
-        let bar_open = self.find_window(|k| matches!(k, WindowKind::Bar)).is_some();
+        let any_anim = (self.launcher_vis && self.launcher.has_active_animation())
+            || (self.hub_vis && self.hub.has_active_animation())
+            || (self.power_vis && self.power.has_active_animation())
+            || (self.osd_vis && self.osd.has_active_animation());
 
-        if launcher_open || hub_open || power_open || osd_open {
-            subs.push(iced::window::open_events().map(DaemonMsg::WindowOpened));
-        }
-
-        let any_anim = (launcher_open && self.launcher.has_active_animation())
-            || (hub_open && self.hub.has_active_animation())
-            || (power_open && self.power.has_active_animation())
-            || (osd_open && self.osd.has_active_animation());
         if any_anim {
             subs.push(iced::window::frames().map(DaemonMsg::AnimTick));
-        } else if launcher_open {
+        } else if self.launcher_vis {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| DaemonMsg::MetricsTick));
         }
 
-        if hub_open || bar_open {
+        // Use a compositor-independent 16ms timer for Bar open/close so fullscreen windows never stall hiding.
+        if self.bar_open_started.is_some() || self.bar_close_started.is_some() {
+            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::BarTick));
+        }
+
+        if self.hub_vis || self.bar_vis {
             subs.push(iced::time::every(Duration::from_secs(2)).map(|_| DaemonMsg::RefreshHub));
             subs.push(iced::time::every(Duration::from_secs(3)).map(|_| DaemonMsg::RefreshExtras));
         }
-        if bar_open && self.extras.media_playing {
+        if self.bar_vis && self.extras.media_playing {
             subs.push(iced::time::every(Duration::from_millis(125)).map(|_| DaemonMsg::EqTick));
         }
 
@@ -219,210 +320,250 @@ impl WibuUiDaemon {
         )
     }
 
+    fn hide_launcher(&mut self) -> Task<DaemonMsg> {
+        self.launcher_vis = false;
+        self.launcher_cache.clear();
+        park_surface(self.launcher_id, -1, Some((0, 0, 0, 0)), true)
+    }
+
+    fn hide_hub(&mut self) -> Task<DaemonMsg> {
+        self.hub_vis = false;
+        self.hub_cache.clear();
+        park_surface(self.hub_id, -1, Some((0, 12, 0, 0)), true)
+    }
+
+    fn hide_power(&mut self) -> Task<DaemonMsg> {
+        self.power_vis = false;
+        self.power_cache.clear();
+        park_surface(self.power_id, -1, Some((0, 0, 0, 0)), true)
+    }
+
+    fn hide_osd(&mut self) -> Task<DaemonMsg> {
+        self.osd_vis = false;
+        self.osd_cache.clear();
+        park_surface(self.osd_id, -1, Some((0, 0, 0, 0)), false)
+    }
+
+    fn hide_bar(&mut self) -> Task<DaemonMsg> {
+        self.bar_vis = false;
+        self.bar_open_started = None;
+        self.bar_close_started = None;
+        self.bar_margin_top = BAR_HIDDEN_TOP;
+        park_surface(self.bar_id, 0, Some((BAR_HIDDEN_TOP, 12, 0, 12)), true)
+    }
+
+    fn launch_app_async(id: String) -> Task<DaemonMsg> {
+        Task::perform(
+            async move {
+                let _ = tokio::task::spawn_blocking(move || rpc(&Request::LauncherLaunch { id })).await;
+            },
+            |()| DaemonMsg::Noop,
+        )
+    }
+
     fn update(&mut self, message: DaemonMsg) -> Task<DaemonMsg> {
         match message {
-            DaemonMsg::WarmupDone(id) => self.close_window(id),
+            DaemonMsg::Noop => Task::none(),
             DaemonMsg::WindowOpened(id) => {
-                let now = std::time::Instant::now();
-                match self.windows.get(&id) {
-                    Some(WindowKind::Launcher) => self.launcher.notify_surface_ready(now),
-                    Some(WindowKind::Hub) => self.hub.notify_surface_ready(now),
-                    Some(WindowKind::PowerMenu) => self.power.notify_surface_ready(now),
-                    Some(WindowKind::Osd) => self.osd.notify_surface_ready(now),
-                    _ => {}
+                self.ready.insert(id);
+                let now = Instant::now();
+                if id == self.launcher_id && self.launcher_vis {
+                    self.launcher.notify_surface_ready(now);
+                    return Task::none();
                 }
-                Task::none()
-            }
-            DaemonMsg::WindowClosed(id) => {
-                self.windows.remove(&id);
+                if id == self.hub_id && self.hub_vis {
+                    self.hub.notify_surface_ready(now);
+                    return Task::none();
+                }
+                if id == self.power_id && self.power_vis {
+                    self.power.notify_surface_ready(now);
+                    return Task::none();
+                }
+                if id == self.osd_id && self.osd_vis {
+                    self.osd.notify_surface_ready(now);
+                    return Task::none();
+                }
+                // Make freshly booted hidden surfaces immediately click-through while parked
+                if !self.is_visible(id) {
+                    let interactive = id != self.osd_id;
+                    if interactive {
+                        return Task::done(DaemonMsg::SetInputRegion {
+                            id,
+                            callback: empty_region(),
+                        });
+                    }
+                }
                 Task::none()
             }
             DaemonMsg::IpcRequest(req) => match req {
                 Request::UiShow { panel, title, value } => match panel.as_str() {
                     "launcher" => {
-                        if self.find_window(|k| matches!(k, WindowKind::Launcher)).is_some() {
+                        if self.launcher_vis {
                             if !self.launcher.is_closing() {
                                 self.launcher.start_close_animation();
                                 self.launcher_cache.clear();
                             }
                             return Task::none();
                         }
-                        let id = Id::unique();
-                        self.windows.insert(id, WindowKind::Launcher);
-                        self.launcher.start_open_animation(&self.palette);
+                        self.launcher_vis = true;
+                        let ready = self.ready.contains(&self.launcher_id);
+                        self.launcher.start_open_animation(&self.palette, ready);
                         self.launcher_cache.clear();
-                        let open = Task::done(DaemonMsg::NewLayerShell {
-                            settings: NewLayerShellSettings {
-                                size: Some((740, 840)),
-                                exclusive_zone: Some(-1),
-                                anchor: Anchor::Bottom,
-                                layer: Layer::Overlay,
-                                margin: Some((0, 0, 0, 0)),
-                                keyboard_interactivity: KeyboardInteractivity::Exclusive,
-                                output_option: OutputOption::Active,
-                                events_transparent: false,
-                                ..Default::default()
-                            },
-                            id,
-                        });
+                        let show = show_surface(
+                            self.launcher_id,
+                            Layer::Overlay,
+                            KeyboardInteractivity::Exclusive,
+                            LAUNCHER_SZ,
+                            -1,
+                            (0, 0, 0, 0),
+                            true,
+                        );
                         let refresh_data = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
                             DaemonMsg::DataLoaded(p, l, n)
                         });
                         let refresh_apps =
                             Task::perform(async { fetch_apps_sync() }, DaemonMsg::AppsRefreshed);
-                        Task::batch([open, refresh_data, refresh_apps])
+                        Task::batch([show, refresh_data, refresh_apps])
                     }
                     "control" | "hub" | "phone" => {
-                        if self.find_window(|k| matches!(k, WindowKind::Hub)).is_some() {
+                        if self.hub_vis {
                             if !self.hub.is_closing() {
                                 self.hub.start_close_animation();
                                 self.hub_cache.clear();
                             }
                             return Task::none();
                         }
-                        let id = Id::unique();
-                        self.windows.insert(id, WindowKind::Hub);
-                        self.hub
-                            .start_open_animation(&self.palette, &self.laptop, &self.niri, &self.extras);
+                        self.hub_vis = true;
+                        let ready = self.ready.contains(&self.hub_id);
+                        self.hub.start_open_animation(
+                            &self.palette,
+                            &self.laptop,
+                            &self.niri,
+                            &self.extras,
+                            ready,
+                        );
                         self.hub_cache.clear();
-                        let open = Task::done(DaemonMsg::NewLayerShell {
-                            settings: NewLayerShellSettings {
-                                size: Some((920, 560)),
-                                exclusive_zone: Some(-1),
-                                anchor: Anchor::Bottom | Anchor::Right,
-                                layer: Layer::Overlay,
-                                margin: Some((0, 12, 0, 0)),
-                                keyboard_interactivity: KeyboardInteractivity::OnDemand,
-                                output_option: OutputOption::Active,
-                                events_transparent: false,
-                                ..Default::default()
-                            },
-                            id,
-                        });
+                        let show = show_surface(
+                            self.hub_id,
+                            Layer::Overlay,
+                            KeyboardInteractivity::OnDemand,
+                            HUB_SZ,
+                            -1,
+                            (0, 12, 0, 0),
+                            true,
+                        );
                         let refresh = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
                             DaemonMsg::DataLoaded(p, l, n)
                         });
-                        Task::batch([open, refresh, self.refresh_extras_task()])
+                        Task::batch([show, refresh, self.refresh_extras_task()])
                     }
                     "powermenu" => {
-                        if self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some() {
+                        if self.power_vis {
                             if !self.power.is_closing() {
                                 self.power.start_close_animation();
                                 self.power_cache.clear();
                             }
                             return Task::none();
                         }
-                        let id = Id::unique();
-                        self.windows.insert(id, WindowKind::PowerMenu);
-                        self.power.start_open_animation(&self.palette, &self.laptop);
+                        self.power_vis = true;
+                        let ready = self.ready.contains(&self.power_id);
+                        self.power.start_open_animation(&self.palette, &self.laptop, ready);
                         self.power_cache.clear();
-                        let open = Task::done(DaemonMsg::NewLayerShell {
-                            settings: NewLayerShellSettings {
-                                size: Some((1360, 1080)),
-                                exclusive_zone: Some(-1),
-                                anchor: Anchor::empty(),
-                                layer: Layer::Overlay,
-                                margin: Some((0, 0, 0, 0)),
-                                keyboard_interactivity: KeyboardInteractivity::Exclusive,
-                                output_option: OutputOption::Active,
-                                events_transparent: false,
-                                ..Default::default()
-                            },
-                            id,
-                        });
+                        let show = show_surface(
+                            self.power_id,
+                            Layer::Overlay,
+                            KeyboardInteractivity::Exclusive,
+                            POWER_SZ,
+                            -1,
+                            (0, 0, 0, 0),
+                            true,
+                        );
                         let refresh = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
                             DaemonMsg::DataLoaded(p, l, n)
                         });
-                        Task::batch([open, refresh])
+                        Task::batch([show, refresh])
                     }
                     "bar" => {
-                        if let Some(id) = self.find_window(|k| matches!(k, WindowKind::Bar)) {
-                            return self.close_window(id);
+                        if self.bar_vis && self.bar_close_started.is_none() {
+                            self.bar_open_started = None;
+                            self.bar_close_started = Some(Instant::now());
+                            return Task::none();
                         }
-                        let id = Id::unique();
-                        self.windows.insert(id, WindowKind::Bar);
-                        let open = Task::done(DaemonMsg::NewLayerShell {
-                            settings: NewLayerShellSettings {
-                                size: Some((1896, 52)),
-                                exclusive_zone: Some(50),
-                                anchor: Anchor::Top | Anchor::Left | Anchor::Right,
-                                layer: Layer::Top,
-                                margin: Some((6, 12, 0, 12)),
-                                keyboard_interactivity: KeyboardInteractivity::None,
-                                output_option: OutputOption::Active,
-                                events_transparent: false,
-                                ..Default::default()
-                            },
-                            id,
-                        });
+                        self.bar_vis = true;
+                        self.bar_close_started = None;
+                        self.bar_open_started = Some(Instant::now());
+                        self.bar_margin_top = BAR_HIDDEN_TOP;
+                        let show = show_surface(
+                            self.bar_id,
+                            Layer::Top,
+                            KeyboardInteractivity::None,
+                            BAR_SZ,
+                            52,
+                            (BAR_HIDDEN_TOP, 12, 0, 12),
+                            true,
+                        );
                         let refresh = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
                             DaemonMsg::DataLoaded(p, l, n)
                         });
-                        Task::batch([open, refresh, self.refresh_extras_task()])
+                        Task::batch([show, refresh, self.refresh_extras_task()])
                     }
                     "osd" => {
-                        // Reuse existing OSD layer-shell window for instant, race-free updates.
-                        let existing = self.find_window(|k| matches!(k, WindowKind::Osd));
+                        let already_open = self.osd_vis;
+                        self.osd_vis = true;
                         self.osd_seq = self.osd_seq.wrapping_add(1);
                         let seq = self.osd_seq;
+                        let ready = self.ready.contains(&self.osd_id);
                         self.osd.trigger(
                             title.unwrap_or_else(|| "Volume".into()),
                             value,
-                            existing.is_some(),
+                            already_open,
+                            ready,
                         );
                         self.osd_cache.clear();
-
                         let ms = self.ui_cfg.osd_timeout_ms;
                         let timer = Task::perform(tokio::time::sleep(Duration::from_millis(ms)), move |_| {
                             DaemonMsg::OsdTimeout(seq)
                         });
-                        if existing.is_some() {
+                        if already_open {
                             timer
                         } else {
-                            let id = Id::unique();
-                            self.windows.insert(id, WindowKind::Osd);
-                            let open = Task::done(DaemonMsg::NewLayerShell {
-                                settings: NewLayerShellSettings {
-                                    size: Some((400, 176)),
-                                    exclusive_zone: Some(-1),
-                                    anchor: Anchor::Top,
-                                    layer: Layer::Overlay,
-                                    margin: Some((0, 0, 0, 0)),
-                                    keyboard_interactivity: KeyboardInteractivity::None,
-                                    output_option: OutputOption::Active,
-                                    events_transparent: true,
-                                    ..Default::default()
-                                },
-                                id,
-                            });
-                            Task::batch([open, timer])
+                            let show = show_surface(
+                                self.osd_id,
+                                Layer::Overlay,
+                                KeyboardInteractivity::None,
+                                OSD_SZ,
+                                -1,
+                                (0, 0, 0, 0),
+                                false,
+                            );
+                            Task::batch([show, timer])
                         }
                     }
                     _ => Task::none(),
                 },
                 Request::UiClose { panel } => {
-                    let targets: Vec<Id> = self
-                        .windows
-                        .iter()
-                        .filter_map(|(&id, k)| match (panel.as_deref(), k) {
-                            (_, WindowKind::Warmup) => None,
-                            (None, _) => Some(id),
-                            (Some("launcher"), WindowKind::Launcher)
-                            | (Some("control" | "hub" | "phone"), WindowKind::Hub)
-                            | (Some("powermenu"), WindowKind::PowerMenu)
-                            | (Some("bar"), WindowKind::Bar)
-                            | (Some("osd"), WindowKind::Osd) => Some(id),
-                            _ => None,
-                        })
-                        .collect();
-                    let tasks: Vec<Task<DaemonMsg>> =
-                        targets.into_iter().map(|id| self.close_window(id)).collect();
+                    let mut tasks = Vec::new();
+                    match panel.as_deref() {
+                        None => {
+                            if self.launcher_vis { tasks.push(self.hide_launcher()); }
+                            if self.hub_vis { tasks.push(self.hide_hub()); }
+                            if self.power_vis { tasks.push(self.hide_power()); }
+                            if self.osd_vis { tasks.push(self.hide_osd()); }
+                            if self.bar_vis { tasks.push(self.hide_bar()); }
+                        }
+                        Some("launcher") if self.launcher_vis => tasks.push(self.hide_launcher()),
+                        Some("control" | "hub" | "phone") if self.hub_vis => tasks.push(self.hide_hub()),
+                        Some("powermenu") if self.power_vis => tasks.push(self.hide_power()),
+                        Some("bar") if self.bar_vis => tasks.push(self.hide_bar()),
+                        Some("osd") if self.osd_vis => tasks.push(self.hide_osd()),
+                        _ => {}
+                    }
                     Task::batch(tasks)
                 }
                 _ => Task::none(),
             },
             DaemonMsg::OsdTimeout(seq) => {
-                if seq == self.osd_seq && self.find_window(|k| matches!(k, WindowKind::Osd)).is_some() {
+                if seq == self.osd_seq && self.osd_vis {
                     self.osd.start_close_animation();
                     self.osd_cache.clear();
                 }
@@ -430,48 +571,80 @@ impl WibuUiDaemon {
             }
             DaemonMsg::AnimTick(now) => {
                 let mut tasks = Vec::new();
-                if self.find_window(|k| matches!(k, WindowKind::Launcher)).is_some() {
+                if self.launcher_vis {
                     let res = self.launcher.step_animations(now, &self.palette);
                     if res.changed_chassis {
                         self.launcher_cache.clear();
                     }
-                    if res.finished_close
-                        && let Some(id) = self.find_window(|k| matches!(k, WindowKind::Launcher))
-                    {
-                        tasks.push(self.close_window(id));
+                    if res.finished_close {
+                        tasks.push(self.hide_launcher());
                     }
                 }
-                if self.find_window(|k| matches!(k, WindowKind::Hub)).is_some() {
+                if self.hub_vis {
                     let (changed, finished) = self.hub.step_animations(now);
                     if changed {
                         self.hub_cache.clear();
                     }
-                    if finished
-                        && let Some(id) = self.find_window(|k| matches!(k, WindowKind::Hub))
-                    {
-                        tasks.push(self.close_window(id));
+                    if finished {
+                        tasks.push(self.hide_hub());
                     }
                 }
-                if self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some() {
+                if self.power_vis {
                     let (changed, finished) = self.power.step_animations(now);
                     if changed {
                         self.power_cache.clear();
                     }
-                    if finished
-                        && let Some(id) = self.find_window(|k| matches!(k, WindowKind::PowerMenu))
-                    {
-                        tasks.push(self.close_window(id));
+                    if finished {
+                        tasks.push(self.hide_power());
                     }
                 }
-                if self.find_window(|k| matches!(k, WindowKind::Osd)).is_some() {
+                if self.osd_vis {
                     let (changed, finished) = self.osd.step_animations(now);
                     if changed {
                         self.osd_cache.clear();
                     }
-                    if finished
-                        && let Some(id) = self.find_window(|k| matches!(k, WindowKind::Osd))
-                    {
-                        tasks.push(self.close_window(id));
+                    if finished {
+                        tasks.push(self.hide_osd());
+                    }
+                }
+                Task::batch(tasks)
+            }
+            DaemonMsg::BarTick => {
+                let now = Instant::now();
+                let mut tasks = Vec::new();
+                if let Some(t0) = self.bar_open_started {
+                    let t = (now.saturating_duration_since(t0).as_secs_f32() / BAR_OPEN_SECS).clamp(0.0, 1.0);
+                    let inv = t - 1.0;
+                    let k = 1.0 + 1.8 * inv.powi(3) + 0.8 * inv.powi(2);
+                    let top = (BAR_HIDDEN_TOP as f32 + k * ((BAR_ACTIVE_TOP - BAR_HIDDEN_TOP) as f32)).round() as i32;
+                    if top != self.bar_margin_top {
+                        self.bar_margin_top = top;
+                        tasks.push(Task::done(DaemonMsg::MarginChange {
+                            id: self.bar_id,
+                            margin: (top, 12, 0, 12),
+                        }));
+                    }
+                    if t >= 1.0 {
+                        self.bar_open_started = None;
+                        self.bar_margin_top = BAR_ACTIVE_TOP;
+                        tasks.push(Task::done(DaemonMsg::MarginChange {
+                            id: self.bar_id,
+                            margin: (BAR_ACTIVE_TOP, 12, 0, 12),
+                        }));
+                    }
+                } else if let Some(t0) = self.bar_close_started {
+                    let t = (now.saturating_duration_since(t0).as_secs_f32() / BAR_CLOSE_SECS).clamp(0.0, 1.0);
+                    let k = t * t * (0.45 + 0.55 * t);
+                    let top = (BAR_ACTIVE_TOP as f32 + k * ((BAR_HIDDEN_TOP - BAR_ACTIVE_TOP) as f32)).round() as i32;
+                    if top != self.bar_margin_top {
+                        self.bar_margin_top = top;
+                        tasks.push(Task::done(DaemonMsg::MarginChange {
+                            id: self.bar_id,
+                            margin: (top, 12, 0, 12),
+                        }));
+                    }
+                    if t >= 1.0 {
+                        tasks.push(self.hide_bar());
                     }
                 }
                 Task::batch(tasks)
@@ -481,7 +654,7 @@ impl WibuUiDaemon {
                 Task::none()
             }
             DaemonMsg::MetricsTick => {
-                if self.find_window(|k| matches!(k, WindowKind::Launcher)).is_some() {
+                if self.launcher_vis {
                     self.launcher.tick_metrics(&self.palette);
                 }
                 Task::none()
@@ -505,26 +678,24 @@ impl WibuUiDaemon {
                 self.palette = p;
                 self.laptop = l;
                 self.niri = n;
-                if self.find_window(|k| matches!(k, WindowKind::Launcher)).is_some() {
+                if self.launcher_vis {
                     self.launcher.redraw_screen(&self.palette);
                 }
-                if self.find_window(|k| matches!(k, WindowKind::Hub)).is_some() {
-                    self.hub
-                        .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                if self.hub_vis {
+                    self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 }
-                if self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some() {
+                if self.power_vis {
                     self.power.redraw(&self.palette, &self.laptop);
                 }
-                if self.find_window(|k| matches!(k, WindowKind::Osd)).is_some() {
+                if self.osd_vis {
                     self.osd_cache.clear();
                 }
                 Task::none()
             }
             DaemonMsg::ExtrasLoaded(ex) => {
                 self.extras = ex;
-                if self.find_window(|k| matches!(k, WindowKind::Hub)).is_some() {
-                    self.hub
-                        .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                if self.hub_vis {
+                    self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 }
                 Task::none()
             }
@@ -534,6 +705,9 @@ impl WibuUiDaemon {
             }
             DaemonMsg::Action(act) => self.handle_view_action(act),
             DaemonMsg::PhoneUi(ev) => {
+                if !self.launcher_vis {
+                    return Task::none();
+                }
                 match ev {
                     PhoneUiEvent::HoverFace(face) => {
                         self.launcher.handle_hover(face, &self.palette);
@@ -574,9 +748,9 @@ impl WibuUiDaemon {
                         PhoneHit::AppTile(idx) => {
                             self.launcher.selected_idx = idx;
                             if let Some(id) = self.launcher.selected_entry().map(|e| e.id.clone()) {
-                                let _ = rpc(&Request::LauncherLaunch { id });
                                 self.launcher.start_close_animation();
                                 self.launcher_cache.clear();
+                                return Self::launch_app_async(id);
                             }
                         }
                         PhoneHit::SearchBox | PhoneHit::None => {}
@@ -584,111 +758,107 @@ impl WibuUiDaemon {
                 }
                 Task::none()
             }
-            DaemonMsg::HubUi(ev) => match ev {
-                PhoneUiEvent::HoverFace(face) => {
-                    self.hub.handle_hover(
-                        face,
-                        &self.palette,
-                        &self.laptop,
-                        &self.niri,
-                        &self.extras,
-                    );
-                    Task::none()
+            DaemonMsg::HubUi(ev) => {
+                if !self.hub_vis {
+                    return Task::none();
                 }
-                PhoneUiEvent::ScrollWheel(_) => Task::none(),
-                PhoneUiEvent::ClickFace(fx, fy) => {
-                    match HubPhoneState::hit_test(&self.palette, &self.niri, fx, fy) {
-                        HubHit::OpenLauncher => self.handle_view_action(ViewAction::OpenLauncher),
-                        HubHit::OpenPowerMenu => self.handle_view_action(ViewAction::OpenPowerMenu),
-                        HubHit::PowerMode(m) => self.handle_view_action(ViewAction::SetPowerMode(m)),
-                        HubHit::FanMode(f) => self.handle_view_action(ViewAction::SetFanMode(f)),
-                        HubHit::SetBrightness(pct) => {
-                            self.laptop.backlight.percent = pct as i64;
-                            self.hub
-                                .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
-                            Task::perform(
-                                async move {
-                                    let _ = rpc(&Request::LaptopSetBrightness { percent: pct });
-                                    fetch_all_sync()
-                                },
-                                |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
-                            )
+                match ev {
+                    PhoneUiEvent::HoverFace(face) => {
+                        self.hub.handle_hover(
+                            face,
+                            &self.palette,
+                            &self.laptop,
+                            &self.niri,
+                            &self.extras,
+                        );
+                        Task::none()
+                    }
+                    PhoneUiEvent::ScrollWheel(_) => Task::none(),
+                    PhoneUiEvent::ClickFace(fx, fy) => {
+                        match HubPhoneState::hit_test(&self.palette, &self.niri, fx, fy) {
+                            HubHit::OpenLauncher => self.handle_view_action(ViewAction::OpenLauncher),
+                            HubHit::OpenPowerMenu => self.handle_view_action(ViewAction::OpenPowerMenu),
+                            HubHit::PowerMode(m) => self.handle_view_action(ViewAction::SetPowerMode(m)),
+                            HubHit::FanMode(f) => self.handle_view_action(ViewAction::SetFanMode(f)),
+                            HubHit::SetBrightness(pct) => {
+                                self.laptop.backlight.percent = pct as i64;
+                                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                                Task::perform(
+                                    async move {
+                                        let _ = rpc(&Request::LaptopSetBrightness { percent: pct });
+                                        fetch_all_sync()
+                                    },
+                                    |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
+                                )
+                            }
+                            HubHit::SetVolume(pct) => {
+                                self.extras.volume_pct = pct;
+                                self.extras.volume_muted = pct == 0;
+                                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                                let pct_str = format!("{pct}%");
+                                Task::perform(
+                                    async move {
+                                        tokio::task::spawn_blocking(move || {
+                                            let _ = Command::new("wpctl")
+                                                .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &pct_str])
+                                                .status();
+                                            gather_extras()
+                                        })
+                                        .await
+                                        .unwrap_or_default()
+                                    },
+                                    DaemonMsg::ExtrasLoaded,
+                                )
+                            }
+                            HubHit::ToggleMute => {
+                                self.extras.volume_muted = !self.extras.volume_muted;
+                                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                                Task::perform(
+                                    async {
+                                        tokio::task::spawn_blocking(|| {
+                                            let _ = Command::new("wpctl")
+                                                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+                                                .status();
+                                            gather_extras()
+                                        })
+                                        .await
+                                        .unwrap_or_default()
+                                    },
+                                    DaemonMsg::ExtrasLoaded,
+                                )
+                            }
+                            HubHit::MediaToggle => self.handle_view_action(ViewAction::MediaToggle),
+                            HubHit::RunCommand(cmd) => self.handle_view_action(ViewAction::RunCommand(cmd)),
+                            HubHit::KbdRgb(br, r, g, b) => self.handle_view_action(ViewAction::SetKbdRgb(br, r, g, b)),
+                            HubHit::ToggleFnLock => self.handle_view_action(ViewAction::ToggleFnLock),
+                            HubHit::SetCharge(s, e) => self.handle_view_action(ViewAction::SetCharge(s, e)),
+                            HubHit::FocusWorkspace(id) => self.handle_view_action(ViewAction::FocusWorkspace(id)),
+                            HubHit::FocusWindow(id) => self.handle_view_action(ViewAction::FocusWindow(id)),
+                            HubHit::None => Task::none(),
                         }
-                        HubHit::SetVolume(pct) => {
-                            self.extras.volume_pct = pct;
-                            self.extras.volume_muted = pct == 0;
-                            self.hub
-                                .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
-                            let pct_str = format!("{pct}%");
-                            Task::perform(
-                                async move {
-                                    tokio::task::spawn_blocking(move || {
-                                        let _ = Command::new("wpctl")
-                                            .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &pct_str])
-                                            .status();
-                                        gather_extras()
-                                    })
-                                    .await
-                                    .unwrap_or_default()
-                                },
-                                DaemonMsg::ExtrasLoaded,
-                            )
-                        }
-                        HubHit::ToggleMute => {
-                            self.extras.volume_muted = !self.extras.volume_muted;
-                            self.hub
-                                .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
-                            Task::perform(
-                                async {
-                                    tokio::task::spawn_blocking(|| {
-                                        let _ = Command::new("wpctl")
-                                            .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
-                                            .status();
-                                        gather_extras()
-                                    })
-                                    .await
-                                    .unwrap_or_default()
-                                },
-                                DaemonMsg::ExtrasLoaded,
-                            )
-                        }
-                        HubHit::MediaToggle => self.handle_view_action(ViewAction::MediaToggle),
-                        HubHit::RunCommand(cmd) => {
-                            self.handle_view_action(ViewAction::RunCommand(cmd))
-                        }
-                        HubHit::KbdRgb(br, r, g, b) => {
-                            self.handle_view_action(ViewAction::SetKbdRgb(br, r, g, b))
-                        }
-                        HubHit::ToggleFnLock => self.handle_view_action(ViewAction::ToggleFnLock),
-                        HubHit::SetCharge(s, e) => {
-                            self.handle_view_action(ViewAction::SetCharge(s, e))
-                        }
-                        HubHit::FocusWorkspace(id) => {
-                            self.handle_view_action(ViewAction::FocusWorkspace(id))
-                        }
-                        HubHit::FocusWindow(id) => {
-                            self.handle_view_action(ViewAction::FocusWindow(id))
-                        }
-                        HubHit::None => Task::none(),
                     }
                 }
-            },
-            DaemonMsg::PowerUi(ev) => match ev {
-                PhoneUiEvent::HoverFace(face) => {
-                    self.power.handle_hover(face, &self.palette, &self.laptop);
-                    Task::none()
+            }
+            DaemonMsg::PowerUi(ev) => {
+                if !self.power_vis {
+                    return Task::none();
                 }
-                PhoneUiEvent::ScrollWheel(_) => Task::none(),
-                PhoneUiEvent::ClickFace(fx, fy) => {
-                    if let Some(idx) = PowerPhoneState::tile_at(fx, fy)
-                        && let Some(act) =
-                            self.power.trigger_index(idx, &self.palette, &self.laptop)
-                    {
-                        return self.handle_view_action(ViewAction::Power(act));
+                match ev {
+                    PhoneUiEvent::HoverFace(face) => {
+                        self.power.handle_hover(face, &self.palette, &self.laptop);
+                        Task::none()
                     }
-                    Task::none()
+                    PhoneUiEvent::ScrollWheel(_) => Task::none(),
+                    PhoneUiEvent::ClickFace(fx, fy) => {
+                        if let Some(idx) = PowerPhoneState::tile_at(fx, fy)
+                            && let Some(act) = self.power.trigger_index(idx, &self.palette, &self.laptop)
+                        {
+                            return self.handle_view_action(ViewAction::Power(act));
+                        }
+                        Task::none()
+                    }
                 }
-            },
+            }
             DaemonMsg::IcedEvent(ev) => {
                 if let iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     key,
@@ -697,7 +867,7 @@ impl WibuUiDaemon {
                     ..
                 }) = ev
                 {
-                    if self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some() {
+                    if self.power_vis {
                         if let Some(act) = handle_power_key(
                             &mut self.power,
                             &self.palette,
@@ -709,20 +879,29 @@ impl WibuUiDaemon {
                         }
                         return Task::none();
                     }
-                    if self.find_window(|k| matches!(k, WindowKind::Launcher)).is_some() {
+                    if self.launcher_vis {
+                        let launch_id = if matches!(key.as_ref(), keyboard::Key::Named(keyboard::key::Named::Enter)) {
+                            self.launcher.selected_entry().map(|e| e.id.clone())
+                        } else {
+                            None
+                        };
                         if let Some(true) = handle_launcher_key(
                             &mut self.launcher,
                             &self.palette,
                             key.as_ref(),
                             modifiers,
                             text.as_deref(),
+                            false,
                         ) {
                             self.launcher.start_close_animation();
                             self.launcher_cache.clear();
+                            if let Some(id) = launch_id {
+                                return Self::launch_app_async(id);
+                            }
                         }
                         return Task::none();
                     }
-                    if self.find_window(|k| matches!(k, WindowKind::Hub)).is_some()
+                    if self.hub_vis
                         && let Some(true) = handle_hub_key(&mut self.hub, key.as_ref(), modifiers)
                     {
                         self.hub.start_close_animation();
@@ -739,8 +918,7 @@ impl WibuUiDaemon {
         match act {
             ViewAction::SetPowerMode(m) => {
                 self.laptop.mode = m.clone();
-                self.hub
-                    .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetMode { mode: m });
@@ -751,8 +929,7 @@ impl WibuUiDaemon {
             }
             ViewAction::SetFanMode(f) => {
                 self.laptop.fan_mode = f.clone();
-                self.hub
-                    .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetFan { fan_mode: f });
@@ -766,8 +943,7 @@ impl WibuUiDaemon {
                 self.laptop.keyboard.red = r as i64;
                 self.laptop.keyboard.green = g as i64;
                 self.laptop.keyboard.blue = b as i64;
-                self.hub
-                    .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetKbd { brightness, r, g, b });
@@ -779,8 +955,7 @@ impl WibuUiDaemon {
             ViewAction::ToggleFnLock => {
                 let next = !self.laptop.keyboard.fn_lock;
                 self.laptop.keyboard.fn_lock = next;
-                self.hub
-                    .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetFnLock { enabled: next });
@@ -792,8 +967,7 @@ impl WibuUiDaemon {
             ViewAction::SetCharge(start, end) => {
                 self.laptop.battery.charge_start = start as i64;
                 self.laptop.battery.charge_end = end as i64;
-                self.hub
-                    .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetCharge { start, end });
@@ -818,8 +992,7 @@ impl WibuUiDaemon {
             ),
             ViewAction::MediaToggle => {
                 self.extras.media_playing = !self.extras.media_playing;
-                self.hub
-                    .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 Task::perform(
                     async {
                         tokio::task::spawn_blocking(|| {
@@ -838,33 +1011,45 @@ impl WibuUiDaemon {
             }
             ViewAction::Power(p) => {
                 run_power_action(p);
-                if self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some() {
+                if self.power_vis {
                     self.power.start_close_animation();
                     self.power_cache.clear();
                 }
                 Task::none()
             }
-            ViewAction::OpenLauncher => self.update(DaemonMsg::IpcRequest(Request::UiShow {
-                panel: "launcher".into(),
-                title: None,
-                value: None,
-            })),
+            ViewAction::OpenLauncher => {
+                if self.hub_vis && !self.hub.is_closing() {
+                    self.hub.start_close_animation();
+                    self.hub_cache.clear();
+                }
+                self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                    panel: "launcher".into(),
+                    title: None,
+                    value: None,
+                }))
+            }
             ViewAction::OpenHub => self.update(DaemonMsg::IpcRequest(Request::UiShow {
                 panel: "control".into(),
                 title: None,
                 value: None,
             })),
-            ViewAction::OpenPowerMenu => self.update(DaemonMsg::IpcRequest(Request::UiShow {
-                panel: "powermenu".into(),
-                title: None,
-                value: None,
-            })),
+            ViewAction::OpenPowerMenu => {
+                if self.hub_vis && !self.hub.is_closing() {
+                    self.hub.start_close_animation();
+                    self.hub_cache.clear();
+                }
+                self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                    panel: "powermenu".into(),
+                    title: None,
+                    value: None,
+                }))
+            }
             ViewAction::Close => {
-                if self.find_window(|k| matches!(k, WindowKind::PowerMenu)).is_some() {
+                if self.power_vis {
                     self.power.start_close_animation();
                     self.power_cache.clear();
                 }
-                if self.find_window(|k| matches!(k, WindowKind::Hub)).is_some() {
+                if self.hub_vis {
                     self.hub.start_close_animation();
                     self.hub_cache.clear();
                 }
@@ -874,30 +1059,31 @@ impl WibuUiDaemon {
     }
 
     fn view(&self, id: Id) -> Element<'_, DaemonMsg> {
-        match self.windows.get(&id) {
-            Some(WindowKind::Warmup) => Space::new().width(1).height(1).into(),
-            Some(WindowKind::Launcher) => self
-                .launcher
+        if id == self.launcher_id && self.launcher_vis {
+            self.launcher
                 .view(&self.palette, &self.launcher_cache)
-                .map(DaemonMsg::PhoneUi),
-            Some(WindowKind::Hub) => self
-                .hub
+                .map(DaemonMsg::PhoneUi)
+        } else if id == self.hub_id && self.hub_vis {
+            self.hub
                 .view(&self.palette, &self.hub_cache)
-                .map(DaemonMsg::HubUi),
-            Some(WindowKind::PowerMenu) => self
-                .power
+                .map(DaemonMsg::HubUi)
+        } else if id == self.power_id && self.power_vis {
+            self.power
                 .view(&self.palette, &self.power_cache)
-                .map(DaemonMsg::PowerUi),
-            Some(WindowKind::Bar) => view_bar(
+                .map(DaemonMsg::PowerUi)
+        } else if id == self.osd_id && self.osd_vis {
+            view_osd(&self.palette, &self.osd, &self.osd_cache)
+        } else if id == self.bar_id && self.bar_vis {
+            view_bar(
                 &self.palette,
                 &self.laptop,
                 &self.niri,
                 &self.extras,
                 self.eq_phase,
                 DaemonMsg::Action,
-            ),
-            Some(WindowKind::Osd) => view_osd(&self.palette, &self.osd, &self.osd_cache),
-            None => Space::new().into(),
+            )
+        } else {
+            Space::new().into()
         }
     }
 }

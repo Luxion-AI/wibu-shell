@@ -12,10 +12,10 @@ use wibu_proto::{AppEntry, AppKind, ThemePalette};
 
 pub const GRID_COLS: usize = 4;
 
-const OPEN_ANIM_SECS: f32 = 0.44;
-const CLOSE_ANIM_SECS: f32 = 0.21;
-const ENTER_LIFT_PX: f32 = 420.0;
-const EXIT_DROP_PX: f32 = 450.0;
+const OPEN_ANIM_SECS: f32 = 0.42;
+const CLOSE_ANIM_SECS: f32 = 0.34;
+const ENTER_LIFT_PX: f32 = 460.0;
+const EXIT_DROP_PX: f32 = 820.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LauncherFilter {
@@ -116,7 +116,7 @@ impl LauncherState {
         st
     }
 
-    pub fn start_open_animation(&mut self, palette: &ThemePalette) {
+    pub fn start_open_animation(&mut self, palette: &ThemePalette, surface_ready: bool) {
         self.query.clear();
         self.filter = LauncherFilter::All;
         self.selected_idx = 0;
@@ -125,10 +125,16 @@ impl LauncherState {
         self.scroll_y = 0.0;
         self.target_scroll_y = 0.0;
         self.close_started = None;
-        // Start entrance clock on the first presented VSync frame so Niri's map latency doesn't eat frames
-        self.open_started = None;
-        self.open_pending = true;
-        self.last_tick = Instant::now();
+        let now = Instant::now();
+        if surface_ready {
+            // Persistent pre-warmed surface is already mapped -> start on Frame 0!
+            self.open_pending = false;
+            self.open_started = Some(now);
+        } else {
+            self.open_started = None;
+            self.open_pending = true;
+        }
+        self.last_tick = now;
         self.y_lift = ENTER_LIFT_PX;
         self.render_pose = PhonePose {
             yaw: self.base_pose.yaw - 15.0,
@@ -214,12 +220,14 @@ impl LauncherState {
             }
         } else if let Some(t0) = self.close_started {
             let t = (now.saturating_duration_since(t0).as_secs_f32() / CLOSE_ANIM_SECS).clamp(0.0, 1.0);
-            let drop_k = t * t * t;
+            // Smooth acceleration all the way below the bottom edge (820px > 714px visible height)
+            let drop_k = t * t * (0.45 + 0.55 * t);
+            let tilt_k = ease_out_cubic(t);
             self.y_lift = drop_k * EXIT_DROP_PX;
             self.render_pose = PhonePose {
-                yaw: self.base_pose.yaw - drop_k * 10.0,
-                pitch: self.base_pose.pitch + drop_k * 6.0,
-                roll: drop_k * 8.0,
+                yaw: self.base_pose.yaw - tilt_k * 14.0,
+                pitch: self.base_pose.pitch + tilt_k * 8.0,
+                roll: tilt_k * 11.0,
             };
             if t >= 1.0 {
                 self.close_started = None;

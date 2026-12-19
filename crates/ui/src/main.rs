@@ -121,10 +121,10 @@ pub fn main() -> Result<(), iced_layershell::Error> {
             events_transparent: false,
         },
         UiMode::Bar => LayerShellSettings {
-            size: Some((1896, 52)),
-            exclusive_zone: 50,
+            size: Some((1896, 54)),
+            exclusive_zone: 52,
             anchor: Anchor::Top | Anchor::Left | Anchor::Right,
-            margin: (6, 12, 0, 12),
+            margin: (4, 12, 0, 12),
             layer: Layer::Top,
             keyboard_interactivity: KeyboardInteractivity::None,
             start_mode: StartMode::Active,
@@ -222,10 +222,10 @@ impl WibuApp {
         let mut power = PowerPhoneState::new(&palette, &laptop, flat);
         let mut osd = OsdState::new();
         match &mode {
-            UiMode::Launcher => launcher.start_open_animation(&palette),
-            UiMode::Hub => hub.start_open_animation(&palette, &laptop, &niri, &extras),
-            UiMode::PowerMenu => power.start_open_animation(&palette, &laptop),
-            UiMode::Osd { title, value } => osd.trigger(title.clone(), *value, false),
+            UiMode::Launcher => launcher.start_open_animation(&palette, false),
+            UiMode::Hub => hub.start_open_animation(&palette, &laptop, &niri, &extras, false),
+            UiMode::PowerMenu => power.start_open_animation(&palette, &laptop, false),
+            UiMode::Osd { title, value } => osd.trigger(title.clone(), *value, false, false),
             UiMode::Bar => {}
         }
         let osd_ms = ui_cfg.osd_timeout_ms;
@@ -729,6 +729,7 @@ impl WibuApp {
                                 key.as_ref(),
                                 modifiers,
                                 text.as_deref(),
+                                true,
                             ) {
                                 self.launcher.start_close_animation();
                             }
@@ -893,6 +894,7 @@ pub(crate) fn handle_launcher_key(
     key: keyboard::Key<&str>,
     modifiers: keyboard::Modifiers,
     text: Option<&str>,
+    sync_launch: bool,
 ) -> Option<bool> {
     match key {
         keyboard::Key::Named(keyboard::key::Named::Escape) => {
@@ -931,7 +933,9 @@ pub(crate) fn handle_launcher_key(
         }
         keyboard::Key::Named(keyboard::key::Named::Enter) => {
             if let Some(id) = launcher.selected_entry().map(|e| e.id.clone()) {
-                let _ = rpc(&Request::LauncherLaunch { id });
+                if sync_launch {
+                    let _ = rpc(&Request::LauncherLaunch { id });
+                }
                 return Some(true);
             }
             if let Some(res) = calc::evaluate_calc(&launcher.query) {

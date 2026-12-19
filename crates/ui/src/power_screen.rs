@@ -21,8 +21,8 @@ const LAND_W: u32 = 1214;
 const LAND_H: u32 = 654;
 const PWR_YAW: f32 = 14.0;
 const PWR_PITCH: f32 = 10.0;
-const OPEN_SECS: f32 = 0.56;
-const CLOSE_SECS: f32 = 0.28;
+const OPEN_SECS: f32 = 0.62;
+const CLOSE_SECS: f32 = 0.38;
 
 #[derive(Clone, Copy)]
 struct PowerDef {
@@ -91,19 +91,25 @@ impl PowerPhoneState {
         st
     }
 
-    pub fn start_open_animation(&mut self, palette: &ThemePalette, laptop: &LaptopStatus) {
+    pub fn start_open_animation(&mut self, palette: &ThemePalette, laptop: &LaptopStatus, surface_ready: bool) {
         self.selected_idx = 0;
         self.hover_idx = None;
         self.armed_idx = None;
         self.close_started = None;
-        self.open_started = None;
-        self.open_pending = true;
-        self.last_tick = Instant::now();
-        self.y_lift = 540.0;
+        let now = Instant::now();
+        if surface_ready {
+            self.open_pending = false;
+            self.open_started = Some(now);
+        } else {
+            self.open_started = None;
+            self.open_pending = true;
+        }
+        self.last_tick = now;
+        self.y_lift = 640.0;
         self.render_pose = PhonePose {
-            yaw: self.base_pose.yaw - 34.0,
-            pitch: self.base_pose.pitch + 24.0,
-            roll: -88.0,
+            yaw: self.base_pose.yaw - 42.0,
+            pitch: self.base_pose.pitch + 26.0,
+            roll: -96.0,
         };
         self.redraw(palette, laptop);
     }
@@ -164,13 +170,13 @@ impl PowerPhoneState {
         if let Some(t0) = self.open_started {
             let t = (now.saturating_duration_since(t0).as_secs_f32() / OPEN_SECS).clamp(0.0, 1.0);
             let inv = t - 1.0;
-            let spin_k = 1.0 + 2.1 * inv.powi(3) + 1.1 * inv.powi(2);
-            let lift_k = 1.0 - (1.0 - t).powi(3);
-            self.y_lift = (1.0 - lift_k) * 540.0;
+            let spin_k = 1.0 + 2.4 * inv.powi(3) + 1.4 * inv.powi(2);
+            let lift_k = 1.0 - (1.0 - t).powi(4);
+            self.y_lift = (1.0 - lift_k) * 640.0;
             self.render_pose = PhonePose {
-                yaw: self.base_pose.yaw - (1.0 - lift_k) * 34.0,
-                pitch: self.base_pose.pitch + (1.0 - lift_k) * 24.0,
-                roll: (1.0 - spin_k) * -88.0,
+                yaw: self.base_pose.yaw - (1.0 - lift_k) * 42.0,
+                pitch: self.base_pose.pitch + (1.0 - lift_k) * 26.0,
+                roll: (1.0 - spin_k) * -96.0,
             };
             if t >= 1.0 {
                 self.open_started = None;
@@ -179,12 +185,13 @@ impl PowerPhoneState {
             }
         } else if let Some(t0) = self.close_started {
             let t = (now.saturating_duration_since(t0).as_secs_f32() / CLOSE_SECS).clamp(0.0, 1.0);
-            let k = t * t * t;
-            self.y_lift = k * 560.0;
+            let k = t * t * (0.45 + 0.55 * t);
+            let tilt_k = 1.0 - (1.0 - t).powi(3);
+            self.y_lift = k * 840.0;
             self.render_pose = PhonePose {
-                yaw: self.base_pose.yaw + k * 24.0,
-                pitch: self.base_pose.pitch + k * 14.0,
-                roll: k * 68.0,
+                yaw: self.base_pose.yaw + tilt_k * 32.0,
+                pitch: self.base_pose.pitch + tilt_k * 18.0,
+                roll: tilt_k * 80.0,
             };
             if t >= 1.0 {
                 self.close_started = None;
@@ -317,11 +324,15 @@ impl PowerPhoneState {
             // Title & subtitle
             draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, def.title, x + 22.0, y + lift_y + 114.0, w - 44.0, 32.0, 24.0, 28.0, true, Align::Left, ink);
             let sub = if armed {
-                "Klik lagi / Enter konfirmasi!"
+                "KLIK LAGI / ENTER!"
             } else {
                 def.sub
             };
             draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, sub, x + 22.0, y + lift_y + 152.0, w - 44.0, 26.0, 15.5, 20.0, armed, Align::Left, if armed { ink } else { muted });
+            if armed {
+                fill_rounded_rect(&mut pm, x + w - 122.0, y + lift_y + 24.0, 62.0, 30.0, 15.0, border);
+                draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "Yakin?", x + w - 122.0, y + lift_y + 30.0, 62.0, 20.0, 13.0, 16.0, true, Align::Center, text_color_from_hex("#ffffff", (255, 255, 255), 255));
+            }
         }
 
         // Bottom hint pill
@@ -463,5 +474,20 @@ fn draw_power_icon(pm: &mut Pixmap, action: PowerAction, cx: f32, cy: f32, r: f3
             pb.line_to(cx + r * 0.86, cy - r * 0.15);
             if let Some(p) = pb.finish() { pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None); }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn destructive_power_actions_require_confirmation() {
+        for idx in [0usize, 1, 4, 6] {
+            assert!(POWER_DEFS[idx].confirm, "idx {idx} must confirm");
+        }
+        assert!(PowerPhoneState::tile_at(120.0, 200.0) == Some(0));
+        assert!(PowerPhoneState::tile_at(1000.0, 450.0) == Some(7));
+        assert!(PowerPhoneState::tile_at(20.0, 20.0).is_none());
     }
 }

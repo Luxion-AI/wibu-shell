@@ -22,8 +22,8 @@ const LAND_W: u32 = 1214;
 const LAND_H: u32 = 654;
 const HUB_YAW: f32 = 18.0;
 const HUB_PITCH: f32 = 12.0;
-const OPEN_SECS: f32 = 0.46;
-const CLOSE_SECS: f32 = 0.24;
+const OPEN_SECS: f32 = 0.48;
+const CLOSE_SECS: f32 = 0.34;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubHit {
@@ -100,11 +100,18 @@ impl HubPhoneState {
         laptop: &LaptopStatus,
         niri: &NiriSnapshot,
         extras: &DesktopExtras,
+        surface_ready: bool,
     ) {
         self.close_started = None;
-        self.open_started = None;
-        self.open_pending = true;
-        self.last_tick = Instant::now();
+        let now = Instant::now();
+        if surface_ready {
+            self.open_pending = false;
+            self.open_started = Some(now);
+        } else {
+            self.open_started = None;
+            self.open_pending = true;
+        }
+        self.last_tick = now;
         self.x_shift = 240.0;
         self.y_lift = 290.0;
         self.hover_hit = HubHit::None;
@@ -195,13 +202,14 @@ impl HubPhoneState {
             }
         } else if let Some(t0) = self.close_started {
             let t = (now.saturating_duration_since(t0).as_secs_f32() / CLOSE_SECS).clamp(0.0, 1.0);
-            let k = t * t * t;
-            self.x_shift = k * 280.0;
-            self.y_lift = k * 340.0;
+            let k = t * t * (0.45 + 0.55 * t);
+            let tilt_k = 1.0 - (1.0 - t).powi(3);
+            self.x_shift = k * 420.0;
+            self.y_lift = k * 560.0;
             self.render_pose = PhonePose {
-                yaw: self.base_pose.yaw - k * 18.0,
-                pitch: self.base_pose.pitch + k * 8.0,
-                roll: k * 10.0,
+                yaw: self.base_pose.yaw - tilt_k * 20.0,
+                pitch: self.base_pose.pitch + tilt_k * 10.0,
+                roll: tilt_k * 14.0,
             };
             if t >= 1.0 {
                 self.close_started = None;

@@ -3,7 +3,7 @@ use crate::desktop_info::DesktopExtras;
 use crate::theme::hex_color;
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
-use iced::widget::{button, container, row, text};
+use iced::widget::{button, column, container, row, rule, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Point, Rectangle, Shadow, Size, Vector};
 use std::time::Instant;
 use wibu_proto::{LaptopStatus, NiriSnapshot, ThemePalette};
@@ -39,13 +39,33 @@ pub enum ViewAction {
 }
 
 // ---------------------------------------------------------------------------
-// Animated OSD state (reuses existing layer-shell surface, zero flicker/delay)
+// Material Symbols Rounded codepoints (verified against system TTF cmap)
+// ---------------------------------------------------------------------------
+
+const MS_FONT: iced::Font = iced::Font {
+    family: iced::font::Family::Name("Material Symbols Rounded"),
+    weight: iced::font::Weight::Normal,
+    stretch: iced::font::Stretch::Normal,
+    style: iced::font::Style::Normal,
+};
+
+fn ms_icon<'a, M: 'a>(cp: &'static str, size: f32, color: Color) -> Element<'a, M> {
+    text(cp)
+        .font(MS_FONT)
+        .size(size)
+        .color(color)
+        .line_height(1.0)
+        .into()
+}
+
+// ---------------------------------------------------------------------------
+// Animated OSD state (persistent surface -> instant 0-frame pop-in!)
 // ---------------------------------------------------------------------------
 
 const OSD_OPEN_SECS: f32 = 0.24;
-const OSD_CLOSE_SECS: f32 = 0.20;
-const OSD_HIDDEN_Y: f32 = -116.0;
-const OSD_ENTRY_Y: f32 = -46.0;
+const OSD_CLOSE_SECS: f32 = 0.22;
+const OSD_HIDDEN_Y: f32 = -124.0;
+const OSD_ENTRY_Y: f32 = -52.0;
 
 pub struct OsdState {
     pub title: String,
@@ -82,8 +102,7 @@ impl OsdState {
         }
     }
 
-    /// Triggers or seamlessly updates the OSD without closing the layer window.
-    pub fn trigger(&mut self, title: String, value: Option<u8>, already_open: bool) {
+    pub fn trigger(&mut self, title: String, value: Option<u8>, already_open: bool, surface_ready: bool) {
         let now = Instant::now();
         let muted = value == Some(0) || title.to_ascii_lowercase().contains("mute");
         let target_num = value.unwrap_or(100) as f32;
@@ -94,7 +113,6 @@ impl OsdState {
         self.last_tick = now;
 
         if already_open {
-            // Re-open smoothly if we were mid-slide-out, otherwise keep locked at y=0 and lerp bar!
             if self.close_started.is_some() {
                 self.close_started = None;
                 self.open_pending = false;
@@ -102,8 +120,13 @@ impl OsdState {
             }
         } else {
             self.close_started = None;
-            self.open_started = None;
-            self.open_pending = true;
+            if surface_ready {
+                self.open_pending = false;
+                self.open_started = Some(now);
+            } else {
+                self.open_started = None;
+                self.open_pending = true;
+            }
             self.y_offset = OSD_ENTRY_Y;
             self.shown_value = target_num * 0.65;
         }
@@ -136,7 +159,6 @@ impl OsdState {
             || (self.shown_value - target_num).abs() > 0.25
     }
 
-    /// Advances animations; returns `(dirty_cache, finished_close)`.
     pub fn step_animations(&mut self, now: Instant) -> (bool, bool) {
         if self.open_pending && self.open_started.is_none() {
             self.open_pending = false;
@@ -154,7 +176,6 @@ impl OsdState {
         let prev_pulse = self.pulse;
         let was_moving = self.open_started.is_some() || self.close_started.is_some();
 
-        // Smooth slanted-gauge interpolation
         let target_num = self.target_value.unwrap_or(100) as f32;
         let val_alpha = 1.0 - (-dt * 20.0).exp();
         self.shown_value += (target_num - self.shown_value) * val_alpha;
@@ -162,7 +183,6 @@ impl OsdState {
             self.shown_value = target_num;
         }
 
-        // Keycap bounce decay
         self.pulse *= (-dt * 12.0).exp();
         if self.pulse <= 0.01 {
             self.pulse = 0.0;
@@ -172,7 +192,7 @@ impl OsdState {
         if let Some(t0) = self.open_started {
             let t = (now.saturating_duration_since(t0).as_secs_f32() / OSD_OPEN_SECS).clamp(0.0, 1.0);
             let inv = t - 1.0;
-            let k = 1.0 + 2.2 * inv.powi(3) + 1.2 * inv.powi(2); // ease_out_back
+            let k = 1.0 + 2.2 * inv.powi(3) + 1.2 * inv.powi(2);
             self.y_offset = (1.0 - k) * OSD_ENTRY_Y;
             if t >= 1.0 {
                 self.open_started = None;
@@ -180,7 +200,7 @@ impl OsdState {
             }
         } else if let Some(t0) = self.close_started {
             let t = (now.saturating_duration_since(t0).as_secs_f32() / OSD_CLOSE_SECS).clamp(0.0, 1.0);
-            let k = t * t * t;
+            let k = t * t * (0.45 + 0.55 * t);
             self.y_offset = k * OSD_HIDDEN_Y;
             if t >= 1.0 {
                 self.close_started = None;
@@ -201,329 +221,7 @@ impl OsdState {
 }
 
 // ---------------------------------------------------------------------------
-// Crisp vector icon primitives
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy)]
-enum VectorGlyph {
-    VolumeHigh,
-    VolumeMuted,
-    Brightness,
-    Mic,
-    Apps,
-    Sliders,
-    Shutdown,
-    Wifi { signal: u8 },
-    Bluetooth,
-    WeatherSun,
-    WeatherCloud,
-    WeatherRain,
-    Calendar,
-    Play,
-    Pause,
-    Camera,
-    Eyedropper,
-    Overview,
-    Bolt,
-}
-
-struct VectorIconCanvas {
-    glyph: VectorGlyph,
-    ink: Color,
-}
-
-impl<M> canvas::Program<M> for VectorIconCanvas {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &iced::Renderer,
-        _theme: &iced::Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        draw_vector_glyph(
-            &mut frame,
-            self.glyph,
-            bounds.width * 0.5,
-            bounds.height * 0.5,
-            bounds.width.min(bounds.height) * 0.40,
-            self.ink,
-        );
-        vec![frame.into_geometry()]
-    }
-}
-
-fn draw_vector_glyph(frame: &mut canvas::Frame, glyph: VectorGlyph, cx: f32, cy: f32, r: f32, ink: Color) {
-    let st = Stroke::default()
-        .with_color(ink)
-        .with_width((r * 0.25).clamp(1.5, 2.6))
-        .with_line_cap(canvas::LineCap::Round)
-        .with_line_join(canvas::LineJoin::Round);
-
-    match glyph {
-        VectorGlyph::VolumeHigh => {
-            let body = Path::new(|b| {
-                b.move_to(Point::new(cx - r * 0.85, cy - r * 0.34));
-                b.line_to(Point::new(cx - r * 0.34, cy - r * 0.34));
-                b.line_to(Point::new(cx + r * 0.14, cy - r * 0.72));
-                b.line_to(Point::new(cx + r * 0.14, cy + r * 0.72));
-                b.line_to(Point::new(cx - r * 0.34, cy + r * 0.34));
-                b.line_to(Point::new(cx - r * 0.85, cy + r * 0.34));
-                b.close();
-            });
-            frame.fill(&body, ink);
-            for scale in [0.46_f32, 0.82_f32] {
-                let arc = Path::new(|b| {
-                    b.move_to(Point::new(cx + r * (0.28 + scale * 0.34), cy - r * scale * 0.56));
-                    b.quadratic_curve_to(
-                        Point::new(cx + r * (0.58 + scale * 0.52), cy),
-                        Point::new(cx + r * (0.28 + scale * 0.34), cy + r * scale * 0.56),
-                    );
-                });
-                frame.stroke(&arc, st);
-            }
-        }
-        VectorGlyph::VolumeMuted => {
-            let body = Path::new(|b| {
-                b.move_to(Point::new(cx - r * 0.85, cy - r * 0.34));
-                b.line_to(Point::new(cx - r * 0.34, cy - r * 0.34));
-                b.line_to(Point::new(cx + r * 0.1, cy - r * 0.7));
-                b.line_to(Point::new(cx + r * 0.1, cy + r * 0.7));
-                b.line_to(Point::new(cx - r * 0.34, cy + r * 0.34));
-                b.line_to(Point::new(cx - r * 0.85, cy + r * 0.34));
-                b.close();
-            });
-            frame.fill(&body, ink);
-            let x_mark = Path::new(|b| {
-                b.move_to(Point::new(cx + r * 0.35, cy - r * 0.35));
-                b.line_to(Point::new(cx + r * 0.9, cy + r * 0.35));
-                b.move_to(Point::new(cx + r * 0.9, cy - r * 0.35));
-                b.line_to(Point::new(cx + r * 0.35, cy + r * 0.35));
-            });
-            frame.stroke(&x_mark, st);
-        }
-        VectorGlyph::Brightness => {
-            frame.fill(&Path::circle(Point::new(cx, cy), r * 0.42), ink);
-            for i in 0..8 {
-                let a = (i as f32) * std::f32::consts::FRAC_PI_4;
-                let ray = Path::new(|b| {
-                    b.move_to(Point::new(cx + a.cos() * r * 0.65, cy + a.sin() * r * 0.65));
-                    b.line_to(Point::new(cx + a.cos() * r * 0.95, cy + a.sin() * r * 0.95));
-                });
-                frame.stroke(&ray, st);
-            }
-        }
-        VectorGlyph::Mic => {
-            let cap = Path::rounded_rectangle(
-                Point::new(cx - r * 0.28, cy - r * 0.82),
-                Size::new(r * 0.56, r * 0.95),
-                (r * 0.28).into(),
-            );
-            frame.fill(&cap, ink);
-            let cradle = Path::new(|b| {
-                b.move_to(Point::new(cx - r * 0.58, cy - r * 0.1));
-                b.quadratic_curve_to(Point::new(cx, cy + r * 0.72), Point::new(cx + r * 0.58, cy - r * 0.1));
-                b.move_to(Point::new(cx, cy + r * 0.35));
-                b.line_to(Point::new(cx, cy + r * 0.82));
-                b.move_to(Point::new(cx - r * 0.35, cy + r * 0.82));
-                b.line_to(Point::new(cx + r * 0.35, cy + r * 0.82));
-            });
-            frame.stroke(&cradle, st);
-        }
-        VectorGlyph::Shutdown => {
-            let ring = Path::new(|b| {
-                b.move_to(Point::new(cx - r * 0.48, cy - r * 0.45));
-                b.quadratic_curve_to(Point::new(cx - r * 0.92, cy + r * 0.22), Point::new(cx, cy + r * 0.78));
-                b.quadratic_curve_to(Point::new(cx + r * 0.92, cy + r * 0.22), Point::new(cx + r * 0.48, cy - r * 0.45));
-                b.move_to(Point::new(cx, cy - r * 0.85));
-                b.line_to(Point::new(cx, cy - r * 0.05));
-            });
-            frame.stroke(&ring, st);
-        }
-        VectorGlyph::Apps => {
-            for gx in [-0.46_f32, 0.2] {
-                for gy in [-0.46_f32, 0.2] {
-                    let dot = Path::rounded_rectangle(
-                        Point::new(cx + r * gx - r * 0.16, cy + r * gy - r * 0.16),
-                        Size::new(r * 0.54, r * 0.54),
-                        (r * 0.15).into(),
-                    );
-                    frame.fill(&dot, ink);
-                }
-            }
-        }
-        VectorGlyph::Sliders => {
-            for &(yy, kx) in &[(-0.46_f32, -0.22_f32), (0.04, 0.28), (0.54, -0.05)] {
-                let line = Path::new(|b| {
-                    b.move_to(Point::new(cx - r * 0.8, cy + r * yy));
-                    b.line_to(Point::new(cx + r * 0.8, cy + r * yy));
-                });
-                frame.stroke(&line, st);
-                frame.fill(&Path::circle(Point::new(cx + r * kx, cy + r * yy), r * 0.24), ink);
-            }
-        }
-        VectorGlyph::Wifi { signal } => {
-            let dim = Color::from_rgba(ink.r, ink.g, ink.b, 0.28);
-            frame.fill(&Path::circle(Point::new(cx, cy + r * 0.56), r * 0.18), ink);
-            let arcs = [(0.42_f32, signal >= 25), (0.82_f32, signal >= 65)];
-            for (rad, lit) in arcs {
-                let arc = Path::new(|b| {
-                    b.move_to(Point::new(cx - r * rad, cy + r * (0.28 - rad * 0.35)));
-                    b.quadratic_curve_to(
-                        Point::new(cx, cy + r * (0.28 - rad * 1.15)),
-                        Point::new(cx + r * rad, cy + r * (0.28 - rad * 0.35)),
-                    );
-                });
-                frame.stroke(&arc, st.with_color(if lit { ink } else { dim }));
-            }
-        }
-        VectorGlyph::Bluetooth => {
-            let bt = Path::new(|b| {
-                b.move_to(Point::new(cx - r * 0.42, cy - r * 0.36));
-                b.line_to(Point::new(cx + r * 0.46, cy + r * 0.36));
-                b.line_to(Point::new(cx, cy + r * 0.8));
-                b.line_to(Point::new(cx, cy - r * 0.8));
-                b.line_to(Point::new(cx + r * 0.46, cy - r * 0.36));
-                b.line_to(Point::new(cx - r * 0.42, cy + r * 0.36));
-            });
-            frame.stroke(&bt, st);
-        }
-        VectorGlyph::WeatherSun => {
-            frame.fill(&Path::circle(Point::new(cx, cy), r * 0.46), ink);
-            for i in 0..8 {
-                let a = (i as f32) * std::f32::consts::FRAC_PI_4;
-                let ray = Path::new(|b| {
-                    b.move_to(Point::new(cx + a.cos() * r * 0.68, cy + a.sin() * r * 0.68));
-                    b.line_to(Point::new(cx + a.cos() * r * 0.96, cy + a.sin() * r * 0.96));
-                });
-                frame.stroke(&ray, st);
-            }
-        }
-        VectorGlyph::WeatherCloud => {
-            let base = Path::rounded_rectangle(
-                Point::new(cx - r * 0.82, cy - r * 0.14),
-                Size::new(r * 1.64, r * 0.72),
-                (r * 0.36).into(),
-            );
-            frame.fill(&base, ink);
-            frame.fill(&Path::circle(Point::new(cx - r * 0.2, cy - r * 0.2), r * 0.44), ink);
-            frame.fill(&Path::circle(Point::new(cx + r * 0.3, cy - r * 0.08), r * 0.34), ink);
-        }
-        VectorGlyph::WeatherRain => {
-            let base = Path::rounded_rectangle(
-                Point::new(cx - r * 0.82, cy - r * 0.34),
-                Size::new(r * 1.64, r * 0.66),
-                (r * 0.32).into(),
-            );
-            frame.fill(&base, ink);
-            frame.fill(&Path::circle(Point::new(cx - r * 0.2, cy - r * 0.38), r * 0.40), ink);
-            frame.fill(&Path::circle(Point::new(cx + r * 0.3, cy - r * 0.26), r * 0.32), ink);
-            for dx in [-0.46_f32, 0.0, 0.46] {
-                let drop = Path::new(|b| {
-                    b.move_to(Point::new(cx + r * dx, cy + r * 0.46));
-                    b.line_to(Point::new(cx + r * (dx - 0.14), cy + r * 0.86));
-                });
-                frame.stroke(&drop, st);
-            }
-        }
-        VectorGlyph::Calendar => {
-            let box_p = Path::rounded_rectangle(
-                Point::new(cx - r * 0.74, cy - r * 0.56),
-                Size::new(r * 1.48, r * 1.32),
-                (r * 0.24).into(),
-            );
-            frame.stroke(&box_p, st);
-            let bar = Path::new(|b| {
-                b.move_to(Point::new(cx - r * 0.74, cy - r * 0.1));
-                b.line_to(Point::new(cx + r * 0.74, cy - r * 0.1));
-                b.move_to(Point::new(cx - r * 0.36, cy - r * 0.82));
-                b.line_to(Point::new(cx - r * 0.36, cy - r * 0.4));
-                b.move_to(Point::new(cx + r * 0.36, cy - r * 0.82));
-                b.line_to(Point::new(cx + r * 0.36, cy - r * 0.4));
-            });
-            frame.stroke(&bar, st);
-        }
-        VectorGlyph::Play => {
-            let tri = Path::new(|b| {
-                b.move_to(Point::new(cx - r * 0.45, cy - r * 0.68));
-                b.line_to(Point::new(cx + r * 0.72, cy));
-                b.line_to(Point::new(cx - r * 0.45, cy + r * 0.68));
-                b.close();
-            });
-            frame.fill(&tri, ink);
-        }
-        VectorGlyph::Pause => {
-            let left = Path::rounded_rectangle(
-                Point::new(cx - r * 0.58, cy - r * 0.65),
-                Size::new(r * 0.40, r * 1.3),
-                (r * 0.12).into(),
-            );
-            let right = Path::rounded_rectangle(
-                Point::new(cx + r * 0.18, cy - r * 0.65),
-                Size::new(r * 0.40, r * 1.3),
-                (r * 0.12).into(),
-            );
-            frame.fill(&left, ink);
-            frame.fill(&right, ink);
-        }
-        VectorGlyph::Camera => {
-            let body = Path::rounded_rectangle(
-                Point::new(cx - r * 0.84, cy - r * 0.48),
-                Size::new(r * 1.68, r * 1.12),
-                (r * 0.24).into(),
-            );
-            frame.stroke(&body, st);
-            frame.stroke(&Path::circle(Point::new(cx, cy + r * 0.08), r * 0.32), st);
-            let hump = Path::rounded_rectangle(
-                Point::new(cx - r * 0.3, cy - r * 0.74),
-                Size::new(r * 0.6, r * 0.26),
-                (r * 0.1).into(),
-            );
-            frame.fill(&hump, ink);
-        }
-        VectorGlyph::Eyedropper => {
-            let p = Path::new(|b| {
-                b.move_to(Point::new(cx - r * 0.72, cy + r * 0.72));
-                b.line_to(Point::new(cx - r * 0.52, cy + r * 0.18));
-                b.line_to(Point::new(cx + r * 0.32, cy - r * 0.66));
-                b.line_to(Point::new(cx + r * 0.66, cy - r * 0.32));
-                b.line_to(Point::new(cx - r * 0.18, cy + r * 0.52));
-                b.close();
-                b.move_to(Point::new(cx + r * 0.04, cy - r * 0.52));
-                b.line_to(Point::new(cx + r * 0.52, cy - r * 0.04));
-            });
-            frame.stroke(&p, st);
-        }
-        VectorGlyph::Overview => {
-            for dx in [-0.72_f32, 0.14] {
-                let p = Path::rounded_rectangle(
-                    Point::new(cx + r * dx, cy - r * 0.62),
-                    Size::new(r * 0.58, r * 1.24),
-                    (r * 0.16).into(),
-                );
-                frame.stroke(&p, st);
-            }
-        }
-        VectorGlyph::Bolt => {
-            let bolt = Path::new(|b| {
-                b.move_to(Point::new(cx + r * 0.16, cy - r * 0.85));
-                b.line_to(Point::new(cx - r * 0.56, cy + r * 0.08));
-                b.line_to(Point::new(cx + r * 0.02, cy + r * 0.08));
-                b.line_to(Point::new(cx - r * 0.18, cy + r * 0.85));
-                b.line_to(Point::new(cx + r * 0.56, cy - r * 0.1));
-                b.line_to(Point::new(cx - r * 0.02, cy - r * 0.1));
-                b.close();
-            });
-            frame.fill(&bolt, ink);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// SekaiPop Animated OSD Canvas (entire pill + text + keycap slides seamlessly)
+// OSD Canvas (uses Material Symbols Rounded glyphs cleanly inside keycap)
 // ---------------------------------------------------------------------------
 
 struct OsdSekaiCanvas<'a> {
@@ -557,13 +255,11 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
             let ox = 7.0;
             let oy = 24.0 + self.y_offset;
 
-            // 1. Housing hard offset shadow
             frame.fill(
                 &Path::rounded_rectangle(Point::new(ox, oy + 6.0), Size::new(w, h), 28.0.into()),
                 self.shadow_col,
             );
 
-            // 2. Outer dark outline + crisp white sticker ring + surface
             let outer = Path::rounded_rectangle(Point::new(ox, oy), Size::new(w, h), 28.0.into());
             frame.fill(&outer, Color::WHITE);
             frame.stroke(&outer, Stroke::default().with_color(self.border_col).with_width(2.8));
@@ -575,7 +271,6 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
             );
             frame.fill(&surf_rect, self.surface);
 
-            // 3. Inner SekaiPlate
             let px = ox + 11.0;
             let py = oy + 11.0;
             let pw = w - 22.0;
@@ -595,7 +290,6 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
             frame.fill(&plate, plate_fill);
             frame.stroke(&plate, Stroke::default().with_color(self.border_col).with_width(2.4));
 
-            // 4. Keycap icon with spring bounce pulse
             let scale = 1.0 + self.pulse * 0.14;
             let ksz = 40.0 * scale;
             let kcx = px + 32.0;
@@ -611,18 +305,26 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
             frame.stroke(&keycap, Stroke::default().with_color(self.border_col).with_width(2.2));
 
             let low = self.title.to_ascii_lowercase();
-            let glyph = if low.contains("bright") {
-                VectorGlyph::Brightness
+            let icon_cp = if low.contains("bright") {
+                "\u{E81A}" // sunny
             } else if low.contains("mic") {
-                VectorGlyph::Mic
+                "\u{E029}" // mic
             } else if self.muted {
-                VectorGlyph::VolumeMuted
+                "\u{E04F}" // volume_off
             } else {
-                VectorGlyph::VolumeHigh
+                "\u{E050}" // volume_up
             };
-            draw_vector_glyph(frame, glyph, kcx, kcy, 12.0 * scale, self.border_col);
+            frame.fill_text(canvas::Text {
+                content: icon_cp.to_string(),
+                position: Point::new(kcx, kcy),
+                color: self.border_col,
+                size: (23.0 * scale).into(),
+                font: MS_FONT,
+                align_x: iced::alignment::Horizontal::Center.into(),
+                align_y: iced::alignment::Vertical::Center,
+                ..Default::default()
+            });
 
-            // 5. Title + bold badge readout drawn directly inside canvas (moves perfectly with y_offset)
             let osd_font = iced::Font {
                 family: iced::font::Family::Name("Google Sans Flex"),
                 weight: iced::font::Weight::Bold,
@@ -678,7 +380,6 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
                 ..Default::default()
             });
 
-            // 6. Ten slanted parallelogram segments with smooth animated fill
             let gx = px + 14.0;
             let gy = py + ph - 26.0;
             let gw = pw - 28.0;
@@ -750,7 +451,7 @@ where
 }
 
 // ---------------------------------------------------------------------------
-// SekaiPop Float Bar (dark-teal double-ring islands, white glyphs, live EQ)
+// SekaiPop Float Bar (exact Pill.qml geometry + Material Symbols Rounded!)
 // ---------------------------------------------------------------------------
 
 struct EqBarsCanvas {
@@ -771,20 +472,20 @@ impl<M> canvas::Program<M> for EqBarsCanvas {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let bar_w = 2.6;
+        let bar_w = 3.0;
         let gap = 2.0;
         let max_h = bounds.height - 2.0;
-        for i in 0..3 {
+        for i in 0..4 {
             let h = if self.playing {
-                let s = (self.phase * 5.2 + (i as f32) * 1.9).sin() * 0.5 + 0.5;
-                3.5 + s * (max_h - 3.5)
+                let s = (self.phase * 5.6 + (i as f32) * 1.55).sin() * 0.5 + 0.5;
+                4.0 + s * (max_h - 4.0)
             } else {
-                3.5 + (i as f32) * 1.2
+                3.5
             };
             let x = (i as f32) * (bar_w + gap);
-            let y = bounds.height - h - 1.0;
+            let y = (bounds.height - h) * 0.5;
             frame.fill(
-                &Path::rounded_rectangle(Point::new(x, y), Size::new(bar_w, h), 1.3.into()),
+                &Path::rounded_rectangle(Point::new(x, y), Size::new(bar_w, h), 1.5.into()),
                 self.color,
             );
         }
@@ -792,94 +493,71 @@ impl<M> canvas::Program<M> for EqBarsCanvas {
     }
 }
 
-struct BatteryGaugeCanvas {
-    percent: u8,
-    charging: bool,
-    ink: Color,
+#[derive(Clone, Copy)]
+struct PillStyle {
     fill: Color,
-}
-
-impl<M> canvas::Program<M> for BatteryGaugeCanvas {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &iced::Renderer,
-        _theme: &iced::Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let bw = bounds.width - 5.0;
-        let bh = 13.0;
-        let by = (bounds.height - bh) * 0.5;
-        let body = Path::rounded_rectangle(Point::new(1.0, by), Size::new(bw, bh), 3.5.into());
-        frame.stroke(&body, Stroke::default().with_color(self.ink).with_width(1.8));
-        // Terminal nub
-        frame.fill(
-            &Path::rounded_rectangle(Point::new(bw + 2.0, by + 3.5), Size::new(2.6, 6.0), 1.2.into()),
-            self.ink,
-        );
-        // Inner charge fill
-        let frac = (self.percent as f32 / 100.0).clamp(0.06, 1.0);
-        let fw = (bw - 5.0) * frac;
-        frame.fill(
-            &Path::rounded_rectangle(Point::new(3.5, by + 2.5), Size::new(fw, bh - 5.0), 2.0.into()),
-            self.fill,
-        );
-        if self.charging {
-            draw_vector_glyph(&mut frame, VectorGlyph::Bolt, 1.0 + bw * 0.5, bounds.height * 0.5, 5.2, self.ink);
-        }
-        vec![frame.into_geometry()]
-    }
-}
-
-fn bar_island<'a, M: Clone + 'a>(
-    inner: Element<'a, M>,
-    fill: Color,
-    border_col: Color,
-    shadow_col: Color,
+    border: Color,
+    shadow: Color,
     pad_x: u16,
+    radius: f32,
+}
+
+/// Exact SekaiPop Pill: 2.6px dark outline + 3.5px crisp white ring + solid fill + 4px downward hard shadow.
+fn sekai_pill<'a, M: Clone + 'a>(
+    inner: Element<'a, M>,
+    st: PillStyle,
     on_press: Option<M>,
 ) -> Element<'a, M> {
+    let ring_pad = 3.5_f32;
+    let height = 37.0_f32;
+    let inner_r = (st.radius - ring_pad - 2.0).max(4.0);
     let inner_box = container(inner)
-        .height(29)
+        .height(Length::Fill)
         .align_y(Alignment::Center)
-        .padding([0, pad_x])
+        .padding([0, st.pad_x])
         .style(move |_| container::Style {
-            background: Some(Background::Color(fill)),
+            background: Some(Background::Color(st.fill)),
             border: Border {
-                color: border_col,
-                width: 1.6,
-                radius: 999.0.into(),
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: inner_r.into(),
             },
             ..Default::default()
         });
 
     let shadow = Shadow {
-        color: Color::from_rgba(shadow_col.r, shadow_col.g, shadow_col.b, 0.9),
-        offset: Vector::new(0.0, 2.5),
+        color: st.shadow,
+        offset: Vector::new(0.0, 4.0),
         blur_radius: 0.0,
     };
 
     if let Some(msg) = on_press {
         button(inner_box)
-            .padding(2.5)
+            .height(height)
+            .padding(ring_pad)
             .style(move |_, status| {
-                let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                let pressed = matches!(status, button::Status::Pressed);
+                let hov = matches!(status, button::Status::Hovered);
                 button::Style {
                     background: Some(Background::Color(if hov {
-                        Color::from_rgb8(0xff, 0xf2, 0xf6)
+                        Color::from_rgb8(0xff, 0xf5, 0xf8)
                     } else {
                         Color::WHITE
                     })),
                     border: Border {
-                        color: border_col,
-                        width: 2.0,
-                        radius: 999.0.into(),
+                        color: st.border,
+                        width: 2.6,
+                        radius: st.radius.into(),
                     },
-                    shadow,
+                    shadow: if pressed {
+                        Shadow {
+                            color: st.shadow,
+                            offset: Vector::new(0.0, 1.0),
+                            blur_radius: 0.0,
+                        }
+                    } else {
+                        shadow
+                    },
                     ..Default::default()
                 }
             })
@@ -887,13 +565,14 @@ fn bar_island<'a, M: Clone + 'a>(
             .into()
     } else {
         container(inner_box)
-            .padding(2.5)
+            .height(height)
+            .padding(ring_pad)
             .style(move |_| container::Style {
                 background: Some(Background::Color(Color::WHITE)),
                 border: Border {
-                    color: border_col,
-                    width: 2.0,
-                    radius: 999.0.into(),
+                    color: st.border,
+                    width: 2.6,
+                    radius: st.radius.into(),
                 },
                 shadow,
                 ..Default::default()
@@ -902,33 +581,29 @@ fn bar_island<'a, M: Clone + 'a>(
     }
 }
 
-fn bar_tool_icon<'a, M: Clone + 'a>(
-    glyph: VectorGlyph,
+fn util_key<'a, M: Clone + 'a>(
+    cp: &'static str,
     ink: Color,
     hover_bg: Color,
     msg: M,
 ) -> Element<'a, M> {
-    button(
-        Canvas::new(VectorIconCanvas { glyph, ink })
-            .width(14)
-            .height(14),
-    )
-    .width(24)
-    .height(23)
-    .padding(0)
-    .style(move |_, status| {
-        let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: hov.then_some(Background::Color(hover_bg)),
-            border: Border {
-                radius: 999.0.into(),
+    button(ms_icon(cp, 17.5, ink))
+        .width(28)
+        .height(26)
+        .padding(0)
+        .style(move |_, status| {
+            let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: hov.then_some(Background::Color(hover_bg)),
+                border: Border {
+                    radius: 8.0.into(),
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        }
-    })
-    .on_press(msg)
-    .into()
+            }
+        })
+        .on_press(msg)
+        .into()
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -938,6 +613,22 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
         let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+fn battery_icon_cp(percent: u8, charging: bool) -> &'static str {
+    if charging {
+        return "\u{F250}"; // battery_android_frame_bolt
+    }
+    match percent {
+        96..=100 => "\u{F24F}", // battery_android_frame_full
+        80..=95 => "\u{F0A1}",  // battery_6_bar
+        64..=79 => "\u{F0A0}",  // battery_5_bar
+        48..=63 => "\u{F09F}",  // battery_4_bar
+        32..=47 => "\u{F09E}",  // battery_3_bar
+        18..=31 => "\u{F09D}",  // battery_2_bar
+        8..=17 => "\u{F09C}",   // battery_1_bar
+        _ => "\u{EBDC}",        // battery_0_bar
     }
 }
 
@@ -955,219 +646,241 @@ where
     let dark = hex_color(&palette.sticker_border); // Deep SekaiPop teal (#043639 / #00504f)
     let shadow_col = hex_color(&palette.sticker_shadow);
     let mint = hex_color(&palette.primary);
-    let rose = Color::from_rgb8(0xf6, 0xa4, 0xbd);
-    let amber = Color::from_rgb8(0xfd, 0xd8, 0x6c);
-    let danger = Color::from_rgb8(0xfb, 0x71, 0x85);
-    let surf = hex_color(&palette.light_surface);
+    let cyan = hex_color(&palette.tertiary);
     let white = Color::WHITE;
-    let muted_white = Color::from_rgba(1.0, 1.0, 1.0, 0.72);
-    let off_white = Color::from_rgba(1.0, 1.0, 1.0, 0.34);
+    let dim_white = Color::from_rgba(1.0, 1.0, 1.0, 0.36);
+    let rose = Color::from_rgb8(0xf7, 0xa6, 0xc0);
+    let coral = Color::from_rgb8(0xe0, 0x57, 0x5b);
+    let amber = Color::from_rgb8(0xfd, 0xe2, 0x8a);
+    let lavender = Color::from_rgb8(0xcb, 0xb8, 0xf0);
+    let ws_colors = [cyan, rose, amber, lavender, mint];
+    let ps = |fill: Color, pad_x: u16, radius: f32| PillStyle {
+        fill,
+        border: dark,
+        shadow: shadow_col,
+        pad_x,
+        radius,
+    };
 
     let (clock_hm, date_str) = local_hm_and_date();
 
-    // ---------------- Left Zone: Active Window + Media Pill ----------------
+    // ---------------- LEFT: ActiveWindowKey + MediaPill (2-line SekaiPop Mint!) ----------------
     let focused_win = niri.windows.iter().find(|w| w.is_focused);
-    let app_name = focused_win
-        .and_then(|w| w.app_id.as_deref())
-        .map(|s| truncate_chars(s, 14))
-        .unwrap_or_else(|| "Wibu-Shell".into());
+    let app_raw = focused_win.and_then(|w| w.app_id.as_deref()).unwrap_or("Desktop");
+    let app_name = truncate_chars(app_raw, 15);
     let win_title = focused_win
         .and_then(|w| w.title.as_deref())
         .map(|s| truncate_chars(s, 22))
-        .unwrap_or_else(|| "Desktop".into());
+        .unwrap_or_else(|| "Wibu-Shell".into());
 
-    let app_badge = container(
-        Canvas::new(VectorIconCanvas {
-            glyph: VectorGlyph::Apps,
-            ink: dark,
-        })
-        .width(11)
-        .height(11),
-    )
-    .width(19)
-    .height(19)
-    .center_x(19)
-    .center_y(19)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(mint)),
-        border: Border {
-            color: white,
-            width: 1.0,
-            radius: 999.0.into(),
-        },
-        ..Default::default()
-    });
+    let app_letter = app_raw
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "W".into());
 
-    let active_island = bar_island(
+    let active_pill = sekai_pill(
         row![
-            app_badge,
-            text(app_name).size(12).color(white),
-            text(format!("· {win_title}")).size(11).color(muted_white),
+            container(text(app_letter).size(14).color(white))
+                .width(24)
+                .height(24)
+                .center_x(24)
+                .center_y(24)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(dark)),
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            container(rule::vertical(2))
+                .height(20)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(dark.r, dark.g, dark.b, 0.35))),
+                    ..Default::default()
+                }),
+            column![
+                text(app_name).size(11.5).color(dark).line_height(1.0),
+                text(win_title)
+                    .size(9.0)
+                    .color(Color::from_rgba(dark.r, dark.g, dark.b, 0.78))
+                    .line_height(1.0),
+            ]
+            .spacing(1),
         ]
-        .spacing(6)
+        .spacing(7)
         .align_y(Alignment::Center)
         .into(),
-        dark,
-        dark,
-        shadow_col,
-        9,
+        ps(mint, 8, 14.0),
         Some(map_msg(ViewAction::OpenLauncher)),
     );
 
-    let mut left_zone = row![active_island].spacing(7).align_y(Alignment::Center);
+    let mut left_zone = row![active_pill].spacing(8).align_y(Alignment::Center);
 
     if !extras.media_title.is_empty() {
-        let track = truncate_chars(&extras.media_title, 20);
-        let media_glyph = if extras.media_playing {
-            VectorGlyph::Pause
+        let track = truncate_chars(&extras.media_title, 22);
+        let sub = if !extras.media_artist.is_empty() {
+            truncate_chars(&extras.media_artist, 22)
+        } else if extras.media_playing {
+            "Playing".into()
         } else {
-            VectorGlyph::Play
+            "Paused".into()
         };
-        let media_island = bar_island(
+        let play_cp = if extras.media_playing { "\u{E034}" } else { "\u{E037}" };
+        let media_pill = sekai_pill(
             row![
-                Canvas::new(VectorIconCanvas {
-                    glyph: media_glyph,
-                    ink: mint,
-                })
-                .width(11)
-                .height(11),
-                text(track).size(11).color(white),
+                container(ms_icon(play_cp, 17.0, white))
+                    .width(24)
+                    .height(24)
+                    .center_x(24)
+                    .center_y(24)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(dark)),
+                        border: Border {
+                            radius: 8.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                container(rule::vertical(2))
+                    .height(20)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(Color::from_rgba(dark.r, dark.g, dark.b, 0.35))),
+                        ..Default::default()
+                    }),
+                column![
+                    text(track).size(11.0).color(dark).line_height(1.0),
+                    text(sub)
+                        .size(8.8)
+                        .color(Color::from_rgba(dark.r, dark.g, dark.b, 0.78))
+                        .line_height(1.0),
+                ]
+                .spacing(1),
                 Canvas::new(EqBarsCanvas {
                     playing: extras.media_playing,
                     phase: eq_phase,
-                    color: if extras.media_playing { rose } else { muted_white },
+                    color: dark,
                 })
-                .width(13)
-                .height(13),
+                .width(19)
+                .height(16),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center)
+            .into(),
+            ps(cyan, 8, 14.0),
+            Some(map_msg(ViewAction::MediaToggle)),
+        );
+        left_zone = left_zone.push(media_pill);
+    } else {
+        let idle_media = sekai_pill(
+            row![
+                ms_icon("\u{E6EE}", 17.0, dark),
+                text("Nothing Playing").size(11.0).color(dark),
             ]
             .spacing(6)
             .align_y(Alignment::Center)
             .into(),
-            dark,
-            dark,
-            shadow_col,
-            10,
-            Some(map_msg(ViewAction::MediaToggle)),
+            ps(mint, 10, 14.0),
+            None,
         );
-        left_zone = left_zone.push(media_island);
+        left_zone = left_zone.push(idle_media);
     }
 
-    // ---------------- Center Zone: Status, Weather, Workspaces, Clock, Date ----------------
-    let wifi_ink = if extras.wifi_on { white } else { off_white };
-    let bt_ink = if extras.bt_on { white } else { off_white };
-    let spk_glyph = if extras.volume_muted || extras.volume_pct == 0 {
-        VectorGlyph::VolumeMuted
+    // ---------------- CENTER: Status, Weather, Workspaces, Clock, Date ----------------
+    let wifi_cp = if extras.wifi_on { "\u{E63E}" } else { "\u{E648}" };
+    let bt_cp = if extras.bt_on { "\u{E1A7}" } else { "\u{E1A9}" };
+    let spk_cp = if extras.volume_muted || extras.volume_pct == 0 {
+        "\u{E04F}"
     } else {
-        VectorGlyph::VolumeHigh
+        "\u{E050}"
     };
-    let spk_ink = if extras.volume_muted { rose } else { white };
 
-    let status_island = bar_island(
+    let status_pill = sekai_pill(
         row![
-            Canvas::new(VectorIconCanvas {
-                glyph: VectorGlyph::Wifi {
-                    signal: extras.wifi_signal,
-                },
-                ink: wifi_ink,
-            })
-            .width(14)
-            .height(14),
-            Canvas::new(VectorIconCanvas {
-                glyph: VectorGlyph::Bluetooth,
-                ink: bt_ink,
-            })
-            .width(14)
-            .height(14),
-            Canvas::new(VectorIconCanvas {
-                glyph: spk_glyph,
-                ink: spk_ink,
-            })
-            .width(14)
-            .height(14),
+            ms_icon(wifi_cp, 17.5, if extras.wifi_on { white } else { dim_white }),
+            ms_icon(bt_cp, 17.5, if extras.bt_on { white } else { dim_white }),
+            ms_icon(
+                spk_cp,
+                17.5,
+                if extras.volume_muted {
+                    rose
+                } else {
+                    white
+                }
+            ),
         ]
-        .spacing(8)
+        .spacing(7)
         .align_y(Alignment::Center)
         .into(),
-        dark,
-        dark,
-        shadow_col,
-        10,
+        ps(dark, 10, 15.0),
         Some(map_msg(ViewAction::OpenHub)),
     );
 
-    let weather_glyph = match extras.weather_kind.as_str() {
-        "sun" => VectorGlyph::WeatherSun,
-        "rain" => VectorGlyph::WeatherRain,
-        _ => VectorGlyph::WeatherCloud,
+    let weather_cp = match extras.weather_kind.as_str() {
+        "sun" => "\u{E81A}",
+        "rain" => "\u{F176}",
+        _ => "\u{F15C}",
     };
-    let weather_island = bar_island(
+    let weather_pill = sekai_pill(
         row![
-            Canvas::new(VectorIconCanvas {
-                glyph: weather_glyph,
-                ink: if extras.weather_kind == "sun" { amber } else { mint },
-            })
-            .width(15)
-            .height(15),
-            text(extras.weather_temp.clone()).size(12).color(white),
+            ms_icon(weather_cp, 19.0, white),
+            text(extras.weather_temp.clone()).size(12.5).color(white),
         ]
         .spacing(5)
         .align_y(Alignment::Center)
         .into(),
-        dark,
-        dark,
-        shadow_col,
-        10,
+        ps(dark, 10, 15.0),
         None,
     );
 
-    let mut ws_row = row![].spacing(4).align_y(Alignment::Center);
-    for ws in &niri.workspaces {
+    let mut ws_row = row![].spacing(6).align_y(Alignment::Center);
+    for (i, ws) in niri.workspaces.iter().enumerate() {
         let label = ws.name.clone().unwrap_or_else(|| format!("{}", ws.idx));
         let active = ws.is_focused || ws.is_active;
         let occupied = niri.windows.iter().any(|w| w.workspace_id == Some(ws.id));
-        let outer_sz = if active { 34.0 } else { 30.0 };
-        let inner_fill = if active {
-            rose
+        let sz = if active { 42.0 } else { 36.0 };
+        let fill = if active {
+            ws_colors[i % ws_colors.len()]
         } else if occupied {
             mint
         } else {
-            surf
+            Color::from_rgb8(0xde, 0xf2, 0xef)
         };
         let ws_btn = button(
-            container(text(label).size(if active { 13 } else { 12 }).color(dark))
+            container(text(label).size(if active { 14.5 } else { 12.5 }).color(dark))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .center_x(Length::Fill)
                 .center_y(Length::Fill)
                 .style(move |_| container::Style {
-                    background: Some(Background::Color(inner_fill)),
+                    background: Some(Background::Color(fill)),
                     border: Border {
-                        color: dark,
-                        width: 1.5,
                         radius: 999.0.into(),
+                        ..Default::default()
                     },
                     ..Default::default()
                 }),
         )
-        .width(outer_sz)
-        .height(outer_sz)
-        .padding(2.5)
+        .width(sz)
+        .height(sz)
+        .padding(if active { 4.0 } else { 3.5 })
         .style(move |_, status| {
             let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
                 background: Some(Background::Color(if hov {
-                    Color::from_rgb8(0xff, 0xf2, 0xf6)
+                    Color::from_rgb8(0xff, 0xf5, 0xf8)
                 } else {
                     white
                 })),
                 border: Border {
                     color: dark,
-                    width: if active { 2.4 } else { 2.0 },
+                    width: if active { 2.8 } else { 2.5 },
                     radius: 999.0.into(),
                 },
                 shadow: Shadow {
                     color: shadow_col,
-                    offset: Vector::new(0.0, 2.5),
+                    offset: Vector::new(0.0, 4.0),
                     blur_radius: 0.0,
                 },
                 ..Default::default()
@@ -1177,128 +890,68 @@ where
         ws_row = ws_row.push(ws_btn);
     }
 
-    let clock_island = bar_island(
-        text(clock_hm).size(13).color(white).into(),
-        dark,
-        dark,
-        shadow_col,
-        12,
+    let clock_pill = sekai_pill(
+        text(clock_hm).size(13.0).color(white).into(),
+        ps(dark, 12, 15.0),
         None,
     );
 
-    let date_island = bar_island(
+    let date_pill = sekai_pill(
         row![
-            Canvas::new(VectorIconCanvas {
-                glyph: VectorGlyph::Calendar,
-                ink: white,
-            })
-            .width(13)
-            .height(13),
-            text(date_str).size(12).color(white),
+            ms_icon("\u{EBCC}", 16.5, white),
+            text(date_str).size(12.0).color(white),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
         .into(),
-        dark,
-        dark,
-        shadow_col,
-        11,
+        ps(dark, 11, 15.0),
         None,
     );
 
-    // ---------------- Right Zone: Quick Tools + Battery Gauge + Mode Badge ----------------
-    let tool_hover = Color::from_rgba(1.0, 1.0, 1.0, 0.16);
-    let tools_island = bar_island(
+    // ---------------- RIGHT: Resources + UtilButtons + BatteryIndicator ----------------
+    let res_pill = sekai_pill(
         row![
-            bar_tool_icon(
-                VectorGlyph::Camera,
-                white,
-                tool_hover,
-                map_msg(ViewAction::RunCommand("screenshot")),
-            ),
-            bar_tool_icon(
-                VectorGlyph::Eyedropper,
-                white,
-                tool_hover,
-                map_msg(ViewAction::RunCommand("picker")),
-            ),
-            bar_tool_icon(
-                VectorGlyph::Overview,
-                white,
-                tool_hover,
-                map_msg(ViewAction::RunCommand("overview")),
-            ),
-            bar_tool_icon(
-                VectorGlyph::Apps,
-                mint,
-                tool_hover,
-                map_msg(ViewAction::OpenLauncher),
-            ),
-            bar_tool_icon(
-                VectorGlyph::Sliders,
-                mint,
-                tool_hover,
-                map_msg(ViewAction::OpenHub),
-            ),
-            bar_tool_icon(
-                VectorGlyph::Shutdown,
-                rose,
-                Color::from_rgba(rose.r, rose.g, rose.b, 0.22),
-                map_msg(ViewAction::OpenPowerMenu),
-            ),
+            ms_icon("\u{E9E4}", 15.5, mint),
+            text(format!("{}%", extras.cpu_pct)).size(11.5).color(white),
+            ms_icon("\u{E322}", 15.5, cyan),
+            text(format!("{}%", extras.ram_pct)).size(11.5).color(white),
         ]
-        .spacing(3)
+        .spacing(4)
         .align_y(Alignment::Center)
         .into(),
-        dark,
-        dark,
-        shadow_col,
-        6,
+        ps(dark, 9, 15.0),
+        Some(map_msg(ViewAction::RunCommand("monitor"))),
+    );
+
+    let tool_hover = Color::from_rgba(1.0, 1.0, 1.0, 0.16);
+    let utils_pill = sekai_pill(
+        row![
+            util_key("\u{E14E}", white, tool_hover, map_msg(ViewAction::RunCommand("screenshot"))),
+            util_key("\u{E3B8}", white, tool_hover, map_msg(ViewAction::RunCommand("picker"))),
+            util_key("\u{E9B0}", white, tool_hover, map_msg(ViewAction::RunCommand("overview"))),
+            util_key("\u{E5C3}", mint, tool_hover, map_msg(ViewAction::OpenLauncher)),
+            util_key("\u{E429}", mint, tool_hover, map_msg(ViewAction::OpenHub)),
+            util_key("\u{F8C7}", rose, Color::from_rgba(rose.r, rose.g, rose.b, 0.22), map_msg(ViewAction::OpenPowerMenu)),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center)
+        .into(),
+        ps(dark, 6, 15.0),
         None,
     );
 
     let cap = laptop.power_supply.battery_capacity.clamp(0, 100) as u8;
     let ac = laptop.power_supply.ac_online;
-    let bat_fill = if cap <= 15 && !ac {
-        danger
-    } else if cap <= 30 && !ac {
-        amber
-    } else {
-        mint
-    };
-    let bat_island = bar_island(
+    let bat_col = if cap <= 15 && !ac { coral } else { white };
+    let bat_pill = sekai_pill(
         row![
-            Canvas::new(BatteryGaugeCanvas {
-                percent: cap,
-                charging: ac,
-                ink: white,
-                fill: bat_fill,
-            })
-            .width(26)
-            .height(16),
-            text(format!("{cap}%")).size(12).color(white),
+            ms_icon(battery_icon_cp(cap, ac), 19.0, bat_col),
+            text(format!("{cap}%")).size(12.5).color(white),
         ]
-        .spacing(6)
+        .spacing(4)
         .align_y(Alignment::Center)
         .into(),
-        dark,
-        dark,
-        shadow_col,
-        10,
-        Some(map_msg(ViewAction::OpenHub)),
-    );
-
-    let (mode_letter, mode_bg) = match laptop.mode.as_str() {
-        "performance" => ("P", rose),
-        "battery" => ("S", Color::from_rgb8(0xb2, 0xc8, 0xe8)),
-        _ => ("B", mint),
-    };
-    let mode_badge = bar_island(
-        text(mode_letter).size(12).color(dark).into(),
-        mode_bg,
-        dark,
-        shadow_col,
-        8,
+        ps(dark, 10, 15.0),
         Some(map_msg(ViewAction::OpenHub)),
     );
 
@@ -1307,12 +960,12 @@ where
             container(left_zone)
                 .width(Length::FillPortion(3))
                 .align_x(Alignment::Start),
-            row![status_island, weather_island, ws_row, clock_island, date_island]
-                .spacing(6)
+            row![status_pill, weather_pill, ws_row, clock_pill, date_pill]
+                .spacing(7)
                 .align_y(Alignment::Center),
             container(
-                row![tools_island, bat_island, mode_badge]
-                    .spacing(6)
+                row![res_pill, utils_pill, bat_pill]
+                    .spacing(7)
                     .align_y(Alignment::Center),
             )
             .width(Length::FillPortion(3))
@@ -1321,7 +974,7 @@ where
         .spacing(8)
         .align_y(Alignment::Center),
     )
-    .padding([4, 4])
+    .padding([3, 4])
     .width(Length::Fill)
     .height(Length::Fill)
     .into()

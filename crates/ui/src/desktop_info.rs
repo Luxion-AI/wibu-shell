@@ -16,6 +16,44 @@ pub struct DesktopExtras {
     pub bt_on: bool,
     pub weather_temp: String,
     pub weather_kind: String, // "sun" | "cloud" | "rain"
+    pub cpu_pct: u8,
+    pub ram_pct: u8,
+}
+
+fn read_cpu_sample() -> Option<(u64, u64)> {
+    let raw = std::fs::read_to_string("/proc/stat").ok()?;
+    let line = raw.lines().next()?;
+    let mut parts = line.split_whitespace();
+    if parts.next()? != "cpu" {
+        return None;
+    }
+    let vals: Vec<u64> = parts.filter_map(|s| s.parse().ok()).collect();
+    if vals.len() < 4 {
+        return None;
+    }
+    let idle = vals[3] + vals.get(4).copied().unwrap_or(0);
+    let total: u64 = vals.iter().sum();
+    Some((idle, total))
+}
+
+fn read_ram_pct() -> u8 {
+    let Ok(raw) = std::fs::read_to_string("/proc/meminfo") else {
+        return 0;
+    };
+    let mut total_kb: u64 = 0;
+    let mut avail_kb: u64 = 0;
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            avail_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        }
+    }
+    if total_kb == 0 {
+        return 0;
+    }
+    let used = total_kb.saturating_sub(avail_kb);
+    ((used as f64 / total_kb as f64) * 100.0).round().clamp(0.0, 100.0) as u8
 }
 
 fn run_cmd(bin: &str, args: &[&str]) -> Option<String> {
@@ -142,6 +180,24 @@ pub fn gather_extras() -> DesktopExtras {
     let (t, k) = read_cached_weather();
     ex.weather_temp = t;
     ex.weather_kind = k;
+
+    // Instant zero-sleep CPU% delta across calls & RAM%
+    static PREV_CPU: std::sync::Mutex<Option<(u64, u64)>> = std::sync::Mutex::new(None);
+    if let Some((i2, t2)) = read_cpu_sample()
+        && let Ok(mut guard) = PREV_CPU.lock()
+    {
+        if let Some((i1, t1)) = *guard {
+            let dt = t2.saturating_sub(t1);
+            let di = i2.saturating_sub(i1);
+            if dt > 0 {
+                ex.cpu_pct = (((dt.saturating_sub(di)) as f64 / dt as f64) * 100.0)
+                    .round()
+                    .clamp(0.0, 100.0) as u8;
+            }
+        }
+        *guard = Some((i2, t2));
+    }
+    ex.ram_pct = read_ram_pct();
 
     ex
 }
