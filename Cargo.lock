@@ -4403,13 +4403,18 @@ dependencies = [
 name = "wibu-ui"
 version = "0.1.0"
 dependencies = [
+ "cosmic-text",
  "iced",
  "iced_layershell",
  "iced_runtime",
+ "image",
  "libc",
+ "resvg",
  "serde",
  "serde_json",
+ "tiny-skia",
  "tokio",
+ "wgpu",
  "wibu-proto",
 ]
 
