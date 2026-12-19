@@ -23,6 +23,7 @@ pub enum PhoneUiEvent {
 
 pub struct PhoneChassisCanvas<'a> {
     pub pose: PhonePose,
+    pub y_lift: f32,
     pub palette: &'a ThemePalette,
     pub cache: &'a canvas::Cache,
 }
@@ -45,6 +46,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                 bounds.height,
                 CHASSIS_PAD,
                 PEEK_FRACTION,
+                self.y_lift,
             );
             let rim_col = hex_color(&self.palette.sticker_border);
             let accent_col = hex_color(&self.palette.primary);
@@ -236,6 +238,7 @@ fn lerp_color(a: Color, b: Color, t: f32) -> Color {
 
 pub struct PhoneScreenShader {
     pub pose: PhonePose,
+    pub y_lift: f32,
     pub tex_gen: u64,
     pub pixels: Arc<Vec<u8>>,
 }
@@ -257,6 +260,7 @@ impl shader::Program<PhoneUiEvent> for PhoneScreenShader {
             bounds.height,
             CHASSIS_PAD,
             PEEK_FRACTION,
+            self.y_lift,
         );
         match event {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
@@ -299,6 +303,7 @@ impl shader::Program<PhoneUiEvent> for PhoneScreenShader {
             bounds.height,
             CHASSIS_PAD,
             PEEK_FRACTION,
+            self.y_lift,
         );
         PhoneScreenPrimitive {
             tex_gen: self.tex_gen,
@@ -321,6 +326,7 @@ impl shader::Program<PhoneUiEvent> for PhoneScreenShader {
                 bounds.height,
                 CHASSIS_PAD,
                 PEEK_FRACTION,
+                self.y_lift,
             );
             if proj.screen_to_face(p.x, p.y).is_some() {
                 return mouse::Interaction::Pointer;

@@ -37,6 +37,7 @@ package() {
     install -Dm755 "$srcdir/target/release/wibu-setup" "$pkgdir/usr/bin/wibu-setup"
 
     install -Dm644 packaging/systemd/wibud.service "$pkgdir/usr/lib/systemd/user/wibud.service"
+    install -Dm644 packaging/systemd/wibu-ui.service "$pkgdir/usr/lib/systemd/user/wibu-ui.service"
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 
     find dotfiles -type f -exec install -Dm644 {} "$pkgdir/usr/share/wibu-shell/{}" \;

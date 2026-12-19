@@ -196,6 +196,7 @@ pub fn build_projection(
     view_h: f32,
     pad: f32,
     peek_fraction: f32,
+    y_lift: f32,
 ) -> PhoneProjection {
     let c = core_matrix(pose);
     let outline = rounded_rect_points(0.0, 0.0, FACE_W, FACE_H, CORNER_R, 8);
@@ -231,7 +232,7 @@ pub fn build_projection(
     let scaled_w = raw_w * scale;
     let tx = (view_w - scaled_w) * 0.5 - min_x * scale;
     // Anchor top edge cleanly at `pad` above bottom fraction, so bottom (1 - peek) peeks seamlessly
-    let ty = view_h - (raw_h * peek) * scale - min_y * scale;
+    let ty = view_h - (raw_h * peek) * scale - min_y * scale + y_lift;
     let screen_xform = Mat4::mul(&Mat4::trans(tx, ty, 0.0), &Mat4::scale2d(scale, scale));
     let full = Mat4::mul(&screen_xform, &c);
 
@@ -336,7 +337,7 @@ mod tests {
     use super::*;
 
     fn assert_roundtrip(pose: PhonePose) {
-        let proj = build_projection(pose, 680.0, 960.0, 24.0, 0.88);
+        let proj = build_projection(pose, 680.0, 960.0, 24.0, 0.88, 18.0);
         for &(fx, fy) in &[(40.0, 80.0), (327.0, 607.0), (600.0, 1100.0), (120.0, 900.0)] {
             let (sx, sy) = proj.project(fx, fy, 0.0);
             let got = proj.screen_to_face(sx, sy).expect("in bounds");

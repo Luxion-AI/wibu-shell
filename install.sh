@@ -44,9 +44,11 @@ for bin in wibud wibu-ctl wibu-ui wibu-setup; do
     install -Dm755 "$ROOT/target/release/$bin" "$BIN_DIR/$bin"
 done
 
-echo "[3/4] Installing user systemd service, icons & default wibu-shell config..."
+echo "[3/4] Installing user systemd services, icons & default wibu-shell config..."
 sed "s|/usr/bin/wibud|$BIN_DIR/wibud|g" \
     "$ROOT/packaging/systemd/wibud.service" > "$UNIT_DIR/wibud.service"
+sed "s|/usr/bin/wibu-ui|$BIN_DIR/wibu-ui|g" \
+    "$ROOT/packaging/systemd/wibu-ui.service" > "$UNIT_DIR/wibu-ui.service"
 
 if [ -d "$ROOT/assets/icons/webapps" ]; then
     mkdir -p "${HOME}/.local/share/wibu-shell/icons/webapps"
@@ -60,6 +62,7 @@ fi
 if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload >/dev/null 2>&1 || true
     systemctl --user enable --now wibud.service >/dev/null 2>&1 || true
+    systemctl --user enable --now wibu-ui.service >/dev/null 2>&1 || true
 fi
 
 echo "[4/4] Running diagnostics..."

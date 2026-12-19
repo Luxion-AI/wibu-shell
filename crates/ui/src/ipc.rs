@@ -2,7 +2,24 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use wibu_proto::{
     AppEntry, LaptopStatus, NiriSnapshot, Request, Response, ThemePalette, daemon_socket_path,
+    ui_socket_path,
 };
+
+pub fn send_ui_ipc(req: &Request) -> bool {
+    let Ok(mut stream) = UnixStream::connect(ui_socket_path()) else {
+        return false;
+    };
+    let Ok(mut line) = serde_json::to_string(req) else {
+        return false;
+    };
+    line.push('\n');
+    if stream.write_all(line.as_bytes()).is_err() {
+        return false;
+    }
+    let mut reply = String::new();
+    let mut reader = BufReader::new(stream);
+    reader.read_line(&mut reply).is_ok()
+}
 
 pub fn rpc(req: &Request) -> Result<Response, String> {
     let mut stream = UnixStream::connect(daemon_socket_path()).map_err(|e| e.to_string())?;

@@ -1,0 +1,13 @@
+[Unit]
+Description=Wibu-Shell Resident UI Daemon (Instant 2.5D Launcher & Overlays)
+PartOf=graphical-session.target
+After=graphical-session.target wibud.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/wibu-ui serve
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

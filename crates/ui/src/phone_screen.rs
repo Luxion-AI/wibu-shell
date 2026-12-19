@@ -90,6 +90,12 @@ impl PhoneScreenRenderer {
         }
     }
 
+    pub fn prewarm_icons(&mut self, apps: &[AppEntry], limit: usize) {
+        for app in apps.iter().take(limit) {
+            let _ = self.get_or_load_icon(app);
+        }
+    }
+
     pub fn grid_top(has_calc: bool) -> f32 {
         if has_calc { 276.0 } else { 210.0 }
     }

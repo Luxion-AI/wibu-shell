@@ -12,6 +12,11 @@ use wibu_proto::{AppEntry, AppKind, ThemePalette};
 
 pub const GRID_COLS: usize = 4;
 
+const OPEN_ANIM_SECS: f32 = 0.34;
+const CLOSE_ANIM_SECS: f32 = 0.16;
+const ENTER_LIFT_PX: f32 = 420.0;
+const EXIT_DROP_PX: f32 = 450.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LauncherFilter {
     All,
@@ -33,6 +38,12 @@ impl LauncherFilter {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AnimTickResult {
+    pub changed_chassis: bool,
+    pub finished_close: bool,
+}
+
 pub struct LauncherState {
     pub apps: Vec<AppEntry>,
     pub query: String,
@@ -41,7 +52,14 @@ pub struct LauncherState {
     pub hover_idx: Option<usize>,
     pub key_nav: bool,
     pub scroll_y: f32,
-    pub pose: PhonePose,
+    pub target_scroll_y: f32,
+    pub base_pose: PhonePose,
+    pub target_pose: PhonePose,
+    pub render_pose: PhonePose,
+    pub y_lift: f32,
+    open_started: Option<Instant>,
+    close_started: Option<Instant>,
+    last_tick: Instant,
     pub renderer: PhoneScreenRenderer,
     pub frame_pixels: Arc<Vec<u8>>,
     pub tex_gen: u64,
@@ -53,7 +71,7 @@ pub struct LauncherState {
 
 impl LauncherState {
     pub fn new(apps: Vec<AppEntry>, palette: &ThemePalette, flat: bool) -> Self {
-        let pose = if flat {
+        let base_pose = if flat {
             PhonePose {
                 yaw: 0.0,
                 pitch: 0.0,
@@ -66,6 +84,7 @@ impl LauncherState {
                 roll: 0.0,
             }
         };
+        let now = Instant::now();
         let mut st = Self {
             apps,
             query: String::new(),
@@ -74,23 +93,155 @@ impl LauncherState {
             hover_idx: None,
             key_nav: false,
             scroll_y: 0.0,
-            pose,
+            target_scroll_y: 0.0,
+            base_pose,
+            target_pose: base_pose,
+            render_pose: base_pose,
+            y_lift: 0.0,
+            open_started: None,
+            close_started: None,
+            last_tick: now,
             renderer: PhoneScreenRenderer::new(),
             frame_pixels: Arc::new(Vec::new()),
             tex_gen: 0,
             net_last: read_proc_net_totals(),
-            net_last_at: Instant::now(),
+            net_last_at: now,
             down_bps: 0,
             up_bps: 0,
         };
+        st.renderer.prewarm_icons(&st.apps, 28);
         st.redraw_screen(palette);
         st
     }
 
+    pub fn start_open_animation(&mut self, palette: &ThemePalette) {
+        self.query.clear();
+        self.filter = LauncherFilter::All;
+        self.selected_idx = 0;
+        self.hover_idx = None;
+        self.key_nav = false;
+        self.scroll_y = 0.0;
+        self.target_scroll_y = 0.0;
+        self.close_started = None;
+        self.open_started = Some(Instant::now());
+        self.last_tick = Instant::now();
+        self.y_lift = ENTER_LIFT_PX;
+        self.render_pose = PhonePose {
+            yaw: self.base_pose.yaw - 14.0,
+            pitch: self.base_pose.pitch + 10.0,
+            roll: 11.0,
+        };
+        self.redraw_screen(palette);
+    }
+
+    pub fn start_close_animation(&mut self) -> bool {
+        if self.close_started.is_some() {
+            return false;
+        }
+        self.open_started = None;
+        self.close_started = Some(Instant::now());
+        self.last_tick = Instant::now();
+        true
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.close_started.is_some()
+    }
+
+    pub fn has_active_animation(&self) -> bool {
+        self.open_started.is_some()
+            || self.close_started.is_some()
+            || (self.scroll_y - self.target_scroll_y).abs() > 0.35
+            || (self.base_pose.yaw - self.target_pose.yaw).abs() > 0.08
+            || (self.base_pose.pitch - self.target_pose.pitch).abs() > 0.08
+    }
+
+    pub fn step_animations(&mut self, palette: &ThemePalette) -> AnimTickResult {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f32().clamp(0.001, 0.05);
+        self.last_tick = now;
+
+        let mut res = AnimTickResult::default();
+        let prev_lift = self.y_lift;
+        let prev_pose = self.render_pose;
+
+        let pose_alpha = 1.0 - (-dt * 18.0).exp();
+        self.base_pose.yaw += (self.target_pose.yaw - self.base_pose.yaw) * pose_alpha;
+        self.base_pose.pitch += (self.target_pose.pitch - self.base_pose.pitch) * pose_alpha;
+        if (self.base_pose.yaw - self.target_pose.yaw).abs() <= 0.08 {
+            self.base_pose.yaw = self.target_pose.yaw;
+        }
+        if (self.base_pose.pitch - self.target_pose.pitch).abs() <= 0.08 {
+            self.base_pose.pitch = self.target_pose.pitch;
+        }
+
+        if let Some(t0) = self.open_started {
+            let t = (now.duration_since(t0).as_secs_f32() / OPEN_ANIM_SECS).clamp(0.0, 1.0);
+            let lift_k = ease_out_back(t, 1.35);
+            let tilt_k = ease_out_cubic(t);
+            self.y_lift = (1.0 - lift_k) * ENTER_LIFT_PX;
+            self.render_pose = PhonePose {
+                yaw: self.base_pose.yaw - (1.0 - tilt_k) * 14.0,
+                pitch: self.base_pose.pitch + (1.0 - tilt_k) * 10.0,
+                roll: (1.0 - tilt_k) * 11.0,
+            };
+            if t >= 1.0 {
+                self.open_started = None;
+                self.y_lift = 0.0;
+                self.render_pose = self.base_pose;
+            }
+        } else if let Some(t0) = self.close_started {
+            let t = (now.duration_since(t0).as_secs_f32() / CLOSE_ANIM_SECS).clamp(0.0, 1.0);
+            let drop_k = t * t * t;
+            self.y_lift = drop_k * EXIT_DROP_PX;
+            self.render_pose = PhonePose {
+                yaw: self.base_pose.yaw - drop_k * 10.0,
+                pitch: self.base_pose.pitch + drop_k * 6.0,
+                roll: drop_k * 8.0,
+            };
+            if t >= 1.0 {
+                self.close_started = None;
+                res.finished_close = true;
+            }
+        } else {
+            self.y_lift = 0.0;
+            self.render_pose = self.base_pose;
+        }
+
+        if (self.y_lift - prev_lift).abs() > 0.05
+            || (self.render_pose.yaw - prev_pose.yaw).abs() > 0.02
+            || (self.render_pose.pitch - prev_pose.pitch).abs() > 0.02
+            || (self.render_pose.roll - prev_pose.roll).abs() > 0.02
+        {
+            res.changed_chassis = true;
+        }
+
+        let scroll_diff = self.target_scroll_y - self.scroll_y;
+        if scroll_diff.abs() > 0.35 {
+            let scroll_alpha = 1.0 - (-dt * 20.0).exp();
+            self.scroll_y += scroll_diff * scroll_alpha;
+            if (self.target_scroll_y - self.scroll_y).abs() <= 0.35 {
+                self.scroll_y = self.target_scroll_y;
+            }
+            self.redraw_screen(palette);
+        }
+
+        res
+    }
+
     pub fn set_apps(&mut self, apps: Vec<AppEntry>, palette: &ThemePalette) {
         self.apps = apps;
+        self.renderer.prewarm_icons(&self.apps, 28);
         self.clamp_selection();
         self.redraw_screen(palette);
+    }
+
+    pub fn reset_pose(&mut self) {
+        self.target_pose = PhonePose {
+            yaw: DEFAULT_YAW,
+            pitch: DEFAULT_PITCH,
+            roll: 0.0,
+        };
     }
 
     pub fn tick_metrics(&mut self, palette: &ThemePalette) {
@@ -120,6 +271,7 @@ impl LauncherState {
         }
         let has_calc = evaluate_calc(&self.query).is_some();
         let max_s = PhoneScreenRenderer::max_scroll(len, has_calc);
+        self.target_scroll_y = self.target_scroll_y.clamp(0.0, max_s);
         self.scroll_y = self.scroll_y.clamp(0.0, max_s);
     }
 
@@ -131,12 +283,14 @@ impl LauncherState {
         let row = (self.selected_idx / GRID_COLS) as f32;
         let row_top = row * cell_h;
         let row_bot = row_top + cell_h;
-        if row_top < self.scroll_y {
-            self.scroll_y = row_top;
-        } else if row_bot > self.scroll_y + vp_h {
-            self.scroll_y = row_bot - vp_h;
+        if row_top < self.target_scroll_y {
+            self.target_scroll_y = row_top;
+        } else if row_bot > self.target_scroll_y + vp_h {
+            self.target_scroll_y = row_bot - vp_h;
         }
-        self.clamp_selection();
+        let len = self.filtered().len();
+        let max_s = PhoneScreenRenderer::max_scroll(len, has_calc);
+        self.target_scroll_y = self.target_scroll_y.clamp(0.0, max_s);
     }
 
     pub fn move_selection(&mut self, dx: isize, dy: isize, palette: &ThemePalette) {
@@ -168,15 +322,11 @@ impl LauncherState {
         PhoneScreenRenderer::hit_test(&items, &self.query, self.scroll_y, fx, fy)
     }
 
-    pub fn handle_scroll(&mut self, dy: f32, palette: &ThemePalette) {
+    pub fn handle_scroll(&mut self, dy: f32) {
         let len = self.filtered().len();
         let has_calc = evaluate_calc(&self.query).is_some();
         let max_s = PhoneScreenRenderer::max_scroll(len, has_calc);
-        let next = (self.scroll_y + dy).clamp(0.0, max_s);
-        if (next - self.scroll_y).abs() > 0.25 {
-            self.scroll_y = next;
-            self.redraw_screen(palette);
-        }
+        self.target_scroll_y = (self.target_scroll_y + dy).clamp(0.0, max_s);
     }
 
     pub fn handle_hover(&mut self, face: Option<(f32, f32)>, palette: &ThemePalette) {
@@ -220,7 +370,8 @@ impl LauncherState {
         cache: &'a canvas::Cache,
     ) -> Element<'a, PhoneUiEvent> {
         let chassis = Canvas::new(PhoneChassisCanvas {
-            pose: self.pose,
+            pose: self.render_pose,
+            y_lift: self.y_lift,
             palette,
             cache,
         })
@@ -228,7 +379,8 @@ impl LauncherState {
         .height(Length::Fill);
 
         let screen = Shader::new(PhoneScreenShader {
-            pose: self.pose,
+            pose: self.render_pose,
+            y_lift: self.y_lift,
             tex_gen: self.tex_gen,
             pixels: Arc::clone(&self.frame_pixels),
         })
@@ -237,6 +389,16 @@ impl LauncherState {
 
         stack![chassis, screen].into()
     }
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn ease_out_back(t: f32, overshoot: f32) -> f32 {
+    let s = overshoot;
+    let inv = t - 1.0;
+    1.0 + (s + 1.0) * inv.powi(3) + s * inv.powi(2)
 }
 
 fn filter_entries<'a>(apps: &'a [AppEntry], query: &str, filter: LauncherFilter) -> Vec<&'a AppEntry> {

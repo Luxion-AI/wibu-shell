@@ -1,5 +1,6 @@
 mod calc;
 mod config;
+mod daemon_ui;
 mod ipc;
 mod launcher;
 mod phone_math;
@@ -9,15 +10,15 @@ mod theme;
 mod views;
 
 use config::{UiConfig, load_ui_config};
+use iced::keyboard;
 use iced::widget::canvas;
 use iced::{Color, Element, Subscription, Task};
 use iced_layershell::application;
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer};
 use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 use iced_layershell::to_layer_message;
-use ipc::{fetch_all_sync, fetch_apps_sync, rpc};
+use ipc::{fetch_all_sync, fetch_apps_sync, rpc, send_ui_ipc};
 use launcher::{LauncherFilter, LauncherState};
-use phone_math::{DEFAULT_PITCH, DEFAULT_YAW};
 use phone_renderer::PhoneUiEvent;
 use phone_screen::PhoneHit;
 use std::process::Command;
@@ -49,8 +50,44 @@ fn parse_args() -> UiMode {
     }
 }
 
+fn mode_to_request(mode: &UiMode) -> Request {
+    match mode {
+        UiMode::Hub => Request::UiShow {
+            panel: "control".into(),
+            title: None,
+            value: None,
+        },
+        UiMode::Launcher => Request::UiShow {
+            panel: "launcher".into(),
+            title: None,
+            value: None,
+        },
+        UiMode::PowerMenu => Request::UiShow {
+            panel: "powermenu".into(),
+            title: None,
+            value: None,
+        },
+        UiMode::Bar => Request::UiShow {
+            panel: "bar".into(),
+            title: None,
+            value: None,
+        },
+        UiMode::Osd { title, value } => Request::UiShow {
+            panel: "osd".into(),
+            title: Some(title.clone()),
+            value: *value,
+        },
+    }
+}
+
 pub fn main() -> Result<(), iced_layershell::Error> {
+    if std::env::args().nth(1).as_deref() == Some("serve") {
+        return daemon_ui::run_serve();
+    }
     let mode = parse_args();
+    if send_ui_ipc(&mode_to_request(&mode)) {
+        return Ok(());
+    }
     if toggle_existing_instance(&mode) {
         return Ok(());
     }
@@ -149,6 +186,7 @@ struct WibuApp {
 #[derive(Debug, Clone)]
 enum Message {
     Refresh,
+    AnimTick,
     TickLauncher,
     DataLoaded(ThemePalette, LaptopStatus, NiriSnapshot),
     LauncherLoaded(Vec<AppEntry>),
@@ -162,7 +200,10 @@ impl WibuApp {
     fn new(mode: UiMode) -> (Self, Task<Message>) {
         let ui_cfg = load_ui_config();
         let (palette, laptop, niri) = fetch_all_sync();
-        let launcher = LauncherState::new(Vec::new(), &palette, ui_cfg.depth_effect == "flat");
+        let mut launcher = LauncherState::new(Vec::new(), &palette, ui_cfg.depth_effect == "flat");
+        if matches!(mode, UiMode::Launcher) {
+            launcher.start_open_animation(&palette);
+        }
         let osd_ms = ui_cfg.osd_timeout_ms;
         let initial_tilt = match ui_cfg.depth_effect.as_str() {
             "flat" => 0.0,
@@ -202,7 +243,11 @@ impl WibuApp {
                 Subscription::batch([events, tick])
             }
             UiMode::Launcher => {
-                let tick = iced::time::every(Duration::from_secs(1)).map(|_| Message::TickLauncher);
+                let tick = if self.launcher.has_active_animation() {
+                    iced::time::every(Duration::from_millis(8)).map(|_| Message::AnimTick)
+                } else {
+                    iced::time::every(Duration::from_secs(1)).map(|_| Message::TickLauncher)
+                };
                 Subscription::batch([events, tick])
             }
             _ => events,
@@ -210,11 +255,20 @@ impl WibuApp {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        use iced::keyboard;
         match message {
             Message::Refresh => Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
                 Message::DataLoaded(p, l, n)
             }),
+            Message::AnimTick => {
+                let res = self.launcher.step_animations(&self.palette);
+                if res.changed_chassis {
+                    self.cache.clear();
+                }
+                if res.finished_close {
+                    std::process::exit(0);
+                }
+                Task::none()
+            }
             Message::TickLauncher => {
                 self.launcher.tick_metrics(&self.palette);
                 Task::none()
@@ -239,12 +293,13 @@ impl WibuApp {
                         self.launcher.handle_hover(face, &self.palette);
                     }
                     PhoneUiEvent::ScrollWheel(dy) => {
-                        self.launcher.handle_scroll(dy, &self.palette);
+                        self.launcher.handle_scroll(dy);
                     }
                     PhoneUiEvent::ClickFace(fx, fy) => match self.launcher.hit_test_face(fx, fy) {
                         PhoneHit::FilterWeb => {
                             self.launcher.filter = self.launcher.filter.toggle(LauncherFilter::Web);
                             self.launcher.selected_idx = 0;
+                            self.launcher.target_scroll_y = 0.0;
                             self.launcher.scroll_y = 0.0;
                             self.launcher.clamp_selection();
                             self.launcher.redraw_screen(&self.palette);
@@ -252,6 +307,7 @@ impl WibuApp {
                         PhoneHit::FilterNiri => {
                             self.launcher.filter = self.launcher.filter.toggle(LauncherFilter::Panel);
                             self.launcher.selected_idx = 0;
+                            self.launcher.target_scroll_y = 0.0;
                             self.launcher.scroll_y = 0.0;
                             self.launcher.clamp_selection();
                             self.launcher.redraw_screen(&self.palette);
@@ -259,19 +315,20 @@ impl WibuApp {
                         PhoneHit::ClearSearch => {
                             self.launcher.query.clear();
                             self.launcher.selected_idx = 0;
+                            self.launcher.target_scroll_y = 0.0;
                             self.launcher.scroll_y = 0.0;
                             self.launcher.key_nav = false;
                             self.launcher.redraw_screen(&self.palette);
                         }
                         PhoneHit::CalcCard(res) => {
                             let _ = Command::new("wl-copy").arg(&res).spawn();
-                            std::process::exit(0);
+                            self.launcher.start_close_animation();
                         }
                         PhoneHit::AppTile(idx) => {
                             self.launcher.selected_idx = idx;
                             if let Some(id) = self.launcher.selected_entry().map(|e| e.id.clone()) {
                                 let _ = rpc(&Request::LauncherLaunch { id });
-                                std::process::exit(0);
+                                self.launcher.start_close_animation();
                             }
                         }
                         PhoneHit::SearchBox | PhoneHit::None => {}
@@ -382,121 +439,27 @@ impl WibuApp {
             Message::IcedEvent(ev) => {
                 if let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. }) = ev {
                     match &self.mode {
-                        UiMode::PowerMenu => match key.as_ref() {
-                            keyboard::Key::Named(keyboard::key::Named::Escape) => std::process::exit(0),
-                            keyboard::Key::Character("1") => return self.update(Message::Action(ViewAction::Power(PowerAction::Lock))),
-                            keyboard::Key::Character("2") => return self.update(Message::Action(ViewAction::Power(PowerAction::Sleep))),
-                            keyboard::Key::Character("3") => return self.update(Message::Action(ViewAction::Power(PowerAction::Hibernate))),
-                            keyboard::Key::Character("4") => return self.update(Message::Action(ViewAction::Power(PowerAction::Logout))),
-                            keyboard::Key::Character("5") => return self.update(Message::Action(ViewAction::Power(PowerAction::Reboot))),
-                            keyboard::Key::Character("6") => return self.update(Message::Action(ViewAction::Power(PowerAction::Firmware))),
-                            keyboard::Key::Character("7") => return self.update(Message::Action(ViewAction::Power(PowerAction::Shutdown))),
-                            _ => {}
-                        },
-                        UiMode::Hub => match key {
-                            keyboard::Key::Named(keyboard::key::Named::Escape) => std::process::exit(0),
-                            keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
-                                return self.update(Message::Action(ViewAction::Tilt(self.depth_tilt - 0.35)));
+                        UiMode::PowerMenu => {
+                            if let Some(act) = handle_power_key(key.as_ref()) {
+                                return self.update(Message::Action(act));
                             }
-                            keyboard::Key::Named(keyboard::key::Named::ArrowRight) => {
-                                return self.update(Message::Action(ViewAction::Tilt(self.depth_tilt + 0.35)));
+                        }
+                        UiMode::Hub => {
+                            if let Some(act) = handle_hub_key(key.as_ref(), self.depth_tilt) {
+                                return self.update(Message::Action(act));
                             }
-                            _ => {}
-                        },
-                        UiMode::Launcher => match key.as_ref() {
-                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
-                                if !self.launcher.query.is_empty() {
-                                    self.launcher.query.clear();
-                                    self.launcher.selected_idx = 0;
-                                    self.launcher.scroll_y = 0.0;
-                                    self.launcher.key_nav = false;
-                                    self.launcher.redraw_screen(&self.palette);
-                                } else {
-                                    std::process::exit(0);
-                                }
+                        }
+                        UiMode::Launcher => {
+                            if let Some(true) = handle_launcher_key(
+                                &mut self.launcher,
+                                &self.palette,
+                                key.as_ref(),
+                                modifiers,
+                                text.as_deref(),
+                            ) {
+                                self.launcher.start_close_animation();
                             }
-                            keyboard::Key::Named(keyboard::key::Named::Backspace) => {
-                                if !self.launcher.query.is_empty() {
-                                    self.launcher.query.pop();
-                                    self.launcher.selected_idx = 0;
-                                    self.launcher.scroll_y = 0.0;
-                                    self.launcher.key_nav = !self.launcher.query.is_empty();
-                                    self.launcher.clamp_selection();
-                                    self.launcher.redraw_screen(&self.palette);
-                                }
-                            }
-                            keyboard::Key::Named(keyboard::key::Named::Tab) => {
-                                self.launcher.filter = self.launcher.filter.next();
-                                self.launcher.selected_idx = 0;
-                                self.launcher.scroll_y = 0.0;
-                                self.launcher.clamp_selection();
-                                self.launcher.redraw_screen(&self.palette);
-                            }
-                            keyboard::Key::Named(keyboard::key::Named::Enter) => {
-                                if let Some(id) = self.launcher.selected_entry().map(|e| e.id.clone()) {
-                                    let _ = rpc(&Request::LauncherLaunch { id });
-                                    std::process::exit(0);
-                                }
-                                if let Some(res) = calc::evaluate_calc(&self.launcher.query) {
-                                    let _ = Command::new("wl-copy").arg(&res).spawn();
-                                    std::process::exit(0);
-                                }
-                            }
-                            keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
-                                if modifiers.alt() {
-                                    self.launcher.pose.yaw = (self.launcher.pose.yaw - 11.0).clamp(-36.0, 36.0);
-                                    self.cache.clear();
-                                } else {
-                                    self.launcher.move_selection(-1, 0, &self.palette);
-                                }
-                            }
-                            keyboard::Key::Named(keyboard::key::Named::ArrowRight) => {
-                                if modifiers.alt() {
-                                    self.launcher.pose.yaw = (self.launcher.pose.yaw + 11.0).clamp(-36.0, 36.0);
-                                    self.cache.clear();
-                                } else {
-                                    self.launcher.move_selection(1, 0, &self.palette);
-                                }
-                            }
-                            keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
-                                if modifiers.alt() {
-                                    self.launcher.pose.pitch = (self.launcher.pose.pitch - 6.0).clamp(0.0, 30.0);
-                                    self.cache.clear();
-                                } else {
-                                    self.launcher.move_selection(0, -1, &self.palette);
-                                }
-                            }
-                            keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
-                                if modifiers.alt() {
-                                    self.launcher.pose.pitch = (self.launcher.pose.pitch + 6.0).clamp(0.0, 30.0);
-                                    self.cache.clear();
-                                } else {
-                                    self.launcher.move_selection(0, 1, &self.palette);
-                                }
-                            }
-                            keyboard::Key::Character("0") if modifiers.alt() => {
-                                self.launcher.pose.yaw = DEFAULT_YAW;
-                                self.launcher.pose.pitch = DEFAULT_PITCH;
-                                self.cache.clear();
-                            }
-                            _ => {
-                                if !modifiers.control()
-                                    && !modifiers.alt()
-                                    && !modifiers.logo()
-                                    && let Some(t) = text.as_deref()
-                                {
-                                    let added: String = t.chars().filter(|c| !c.is_control()).collect();
-                                    if !added.is_empty() {
-                                        self.launcher.query.push_str(&added);
-                                        self.launcher.selected_idx = 0;
-                                        self.launcher.scroll_y = 0.0;
-                                        self.launcher.key_nav = true;
-                                        self.launcher.clamp_selection();
-                                        self.launcher.redraw_screen(&self.palette);
-                                    }
-                                }
-                            }
-                        },
+                        }
                         _ => {}
                     }
                 }
@@ -532,6 +495,141 @@ impl WibuApp {
     }
 }
 
+pub(crate) fn handle_power_key(key: keyboard::Key<&str>) -> Option<ViewAction> {
+    match key {
+        keyboard::Key::Named(keyboard::key::Named::Escape) => Some(ViewAction::Close),
+        keyboard::Key::Character("1") => Some(ViewAction::Power(PowerAction::Lock)),
+        keyboard::Key::Character("2") => Some(ViewAction::Power(PowerAction::Sleep)),
+        keyboard::Key::Character("3") => Some(ViewAction::Power(PowerAction::Hibernate)),
+        keyboard::Key::Character("4") => Some(ViewAction::Power(PowerAction::Logout)),
+        keyboard::Key::Character("5") => Some(ViewAction::Power(PowerAction::Reboot)),
+        keyboard::Key::Character("6") => Some(ViewAction::Power(PowerAction::Firmware)),
+        keyboard::Key::Character("7") => Some(ViewAction::Power(PowerAction::Shutdown)),
+        _ => None,
+    }
+}
+
+pub(crate) fn handle_hub_key(key: keyboard::Key<&str>, depth_tilt: f32) -> Option<ViewAction> {
+    match key {
+        keyboard::Key::Named(keyboard::key::Named::Escape) => Some(ViewAction::Close),
+        keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => Some(ViewAction::Tilt(depth_tilt - 0.35)),
+        keyboard::Key::Named(keyboard::key::Named::ArrowRight) => Some(ViewAction::Tilt(depth_tilt + 0.35)),
+        _ => None,
+    }
+}
+
+/// Returns Some(true) when launcher should animate-close.
+pub(crate) fn handle_launcher_key(
+    launcher: &mut LauncherState,
+    palette: &ThemePalette,
+    key: keyboard::Key<&str>,
+    modifiers: keyboard::Modifiers,
+    text: Option<&str>,
+) -> Option<bool> {
+    match key {
+        keyboard::Key::Named(keyboard::key::Named::Escape) => {
+            if !launcher.query.is_empty() {
+                launcher.query.clear();
+                launcher.selected_idx = 0;
+                launcher.target_scroll_y = 0.0;
+                launcher.scroll_y = 0.0;
+                launcher.key_nav = false;
+                launcher.redraw_screen(palette);
+                None
+            } else {
+                Some(true)
+            }
+        }
+        keyboard::Key::Named(keyboard::key::Named::Backspace) => {
+            if !launcher.query.is_empty() {
+                launcher.query.pop();
+                launcher.selected_idx = 0;
+                launcher.target_scroll_y = 0.0;
+                launcher.scroll_y = 0.0;
+                launcher.key_nav = !launcher.query.is_empty();
+                launcher.clamp_selection();
+                launcher.redraw_screen(palette);
+            }
+            None
+        }
+        keyboard::Key::Named(keyboard::key::Named::Tab) => {
+            launcher.filter = launcher.filter.next();
+            launcher.selected_idx = 0;
+            launcher.target_scroll_y = 0.0;
+            launcher.scroll_y = 0.0;
+            launcher.clamp_selection();
+            launcher.redraw_screen(palette);
+            None
+        }
+        keyboard::Key::Named(keyboard::key::Named::Enter) => {
+            if let Some(id) = launcher.selected_entry().map(|e| e.id.clone()) {
+                let _ = rpc(&Request::LauncherLaunch { id });
+                return Some(true);
+            }
+            if let Some(res) = calc::evaluate_calc(&launcher.query) {
+                let _ = Command::new("wl-copy").arg(&res).spawn();
+                return Some(true);
+            }
+            None
+        }
+        keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
+            if modifiers.alt() {
+                launcher.target_pose.yaw = (launcher.target_pose.yaw - 11.0).clamp(-36.0, 36.0);
+            } else {
+                launcher.move_selection(-1, 0, palette);
+            }
+            None
+        }
+        keyboard::Key::Named(keyboard::key::Named::ArrowRight) => {
+            if modifiers.alt() {
+                launcher.target_pose.yaw = (launcher.target_pose.yaw + 11.0).clamp(-36.0, 36.0);
+            } else {
+                launcher.move_selection(1, 0, palette);
+            }
+            None
+        }
+        keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
+            if modifiers.alt() {
+                launcher.target_pose.pitch = (launcher.target_pose.pitch - 6.0).clamp(0.0, 30.0);
+            } else {
+                launcher.move_selection(0, -1, palette);
+            }
+            None
+        }
+        keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
+            if modifiers.alt() {
+                launcher.target_pose.pitch = (launcher.target_pose.pitch + 6.0).clamp(0.0, 30.0);
+            } else {
+                launcher.move_selection(0, 1, palette);
+            }
+            None
+        }
+        keyboard::Key::Character("0") if modifiers.alt() => {
+            launcher.reset_pose();
+            None
+        }
+        _ => {
+            if !modifiers.control()
+                && !modifiers.alt()
+                && !modifiers.logo()
+                && let Some(t) = text
+            {
+                let added: String = t.chars().filter(|c| !c.is_control()).collect();
+                if !added.is_empty() {
+                    launcher.query.push_str(&added);
+                    launcher.selected_idx = 0;
+                    launcher.target_scroll_y = 0.0;
+                    launcher.scroll_y = 0.0;
+                    launcher.key_nav = true;
+                    launcher.clamp_selection();
+                    launcher.redraw_screen(palette);
+                }
+            }
+            None
+        }
+    }
+}
+
 fn toggle_existing_instance(mode: &UiMode) -> bool {
     let tag = match mode {
         UiMode::Hub => "hub",
@@ -560,7 +658,7 @@ fn toggle_existing_instance(mode: &UiMode) -> bool {
     false
 }
 
-fn run_power_action(act: PowerAction) {
+pub(crate) fn run_power_action(act: PowerAction) {
     match act {
         PowerAction::Lock => {
             let qs = Command::new("qs")
