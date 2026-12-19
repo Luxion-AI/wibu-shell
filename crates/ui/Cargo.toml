@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 wibu-proto = { path = "../proto" }
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "canvas", "wayland", "tokio", "thread-pool"] }
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "canvas", "wayland", "tokio", "thread-pool"] }
 iced_layershell = { version = "0.19", default-features = false }
 iced_runtime = "0.14"
 libc = "0.2"

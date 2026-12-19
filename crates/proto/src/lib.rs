@@ -163,6 +163,7 @@ pub struct BacklightInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ThemePalette {
     pub bg: String,
     pub surface: String,
@@ -184,6 +185,13 @@ pub struct ThemePalette {
     pub blue: String,
     pub magenta: String,
     pub cyan: String,
+    pub sticker_border: String,
+    pub sticker_shadow: String,
+    pub deep: String,
+    pub light_surface: String,
+    pub light_surface_var: String,
+    pub light_accent: String,
+    pub is_dark: bool,
 }
 
 impl Default for ThemePalette {
@@ -209,6 +217,13 @@ impl Default for ThemePalette {
             blue: "#b2c8e8".into(),
             magenta: "#d7a8e0".into(),
             cyan: "#80d5d3".into(),
+            sticker_border: "#00504f".into(),
+            sticker_shadow: "#003a39".into(),
+            deep: "#002d2c".into(),
+            light_surface: "#ffffff".into(),
+            light_surface_var: "#dae5e3".into(),
+            light_accent: "#9cf1ef".into(),
+            is_dark: true,
         }
     }
 }

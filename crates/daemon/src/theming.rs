@@ -116,8 +116,12 @@ pub fn load_palette_from(path: &Path) -> ThemePalette {
         return ThemePalette::default();
     };
     let d = data.get("dark").unwrap_or(&Value::Null);
+    let l = data.get("light").unwrap_or(&Value::Null);
     let get = |k: &str, fb: &str| -> String {
         d.get(k).and_then(|v| v.as_str()).unwrap_or(fb).to_string()
+    };
+    let get_l = |k: &str, fb: &str| -> String {
+        l.get(k).and_then(|v| v.as_str()).unwrap_or(fb).to_string()
     };
     let primary = get("primary", "#80d5d3");
     let secondary = get("secondary", "#b0ccca");
@@ -132,12 +136,27 @@ pub fn load_palette_from(path: &Path) -> ThemePalette {
     let primary_cont = get("primary_container", "#00504f");
     let secondary_cont = get("secondary_container", "#324b4a");
 
+    let light_surface = get_l("surface_container_lowest", "#ffffff");
+    let light_surface_var = get_l("surface_variant", "#dae5e3");
+    let light_accent = get_l("primary_container", "#9cf1ef");
+    let sticker_border = primary_cont.clone();
+    let sticker_shadow = mix(&sticker_border, "#000000", 0.25);
+    let deep = mix(&on_primary, "#000000", 0.18);
+
     let fg = mix("#f1f6f6", &secondary, 0.10);
     let muted_hi = mix(&fg, &outline, 0.38);
     let red = harmonize(&primary, 355.0, 0.72, 0.74);
     let green = harmonize(&primary, 140.0, 0.56, 0.74);
     let yellow = harmonize(&primary, 42.0, 0.68, 0.76);
     let magenta = harmonize(&primary, 305.0, 0.56, 0.77);
+
+    let dark_flag = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state"))
+        .join("sekaipop/dark");
+    let is_dark = fs::read_to_string(dark_flag)
+        .map(|s| s.trim().eq_ignore_ascii_case("on"))
+        .unwrap_or(true);
 
     ThemePalette {
         bg: surface_low,
@@ -160,6 +179,13 @@ pub fn load_palette_from(path: &Path) -> ThemePalette {
         blue: tertiary,
         magenta,
         cyan: primary,
+        sticker_border,
+        sticker_shadow,
+        deep,
+        light_surface,
+        light_surface_var,
+        light_accent,
+        is_dark,
     }
 }
 

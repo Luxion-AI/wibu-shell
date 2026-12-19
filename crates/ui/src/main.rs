@@ -43,17 +43,17 @@ pub fn main() -> Result<(), iced_layershell::Error> {
     let mode = parse_args();
     let layer_settings = match &mode {
         UiMode::Osd { .. } => LayerShellSettings {
-            size: Some((340, 86)),
+            size: Some((360, 92)),
             exclusive_zone: -1,
             anchor: Anchor::Top,
-            margin: (24, 0, 0, 0),
+            margin: (20, 0, 0, 0),
             layer: Layer::Overlay,
             keyboard_interactivity: KeyboardInteractivity::None,
             start_mode: StartMode::Active,
             events_transparent: true,
         },
         UiMode::PowerMenu => LayerShellSettings {
-            size: Some((400, 330)),
+            size: Some((432, 342)),
             exclusive_zone: -1,
             anchor: Anchor::empty(),
             margin: (0, 0, 0, 0),
@@ -63,21 +63,21 @@ pub fn main() -> Result<(), iced_layershell::Error> {
             events_transparent: false,
         },
         UiMode::Bar => LayerShellSettings {
-            size: Some((0, 42)),
-            exclusive_zone: 42,
+            size: Some((0, 56)),
+            exclusive_zone: 56,
             anchor: Anchor::Top | Anchor::Left | Anchor::Right,
-            margin: (8, 12, 0, 12),
+            margin: (6, 12, 0, 12),
             layer: Layer::Top,
             keyboard_interactivity: KeyboardInteractivity::None,
             start_mode: StartMode::Active,
             events_transparent: false,
         },
         UiMode::Hub => LayerShellSettings {
-            size: Some((460, 800)),
+            size: Some((488, 800)),
             exclusive_zone: 0,
             anchor: Anchor::Right | Anchor::Bottom,
-            margin: (0, 24, 24, 0),
-            layer: Layer::Top,
+            margin: (0, 20, 20, 0),
+            layer: Layer::Overlay,
             keyboard_interactivity: KeyboardInteractivity::OnDemand,
             start_mode: StartMode::Active,
             events_transparent: false,
@@ -94,6 +94,11 @@ pub fn main() -> Result<(), iced_layershell::Error> {
         .settings(Settings {
             id: Some("wibu-ui".into()),
             layer_settings,
+            default_font: iced::Font {
+                family: iced::font::Family::Name("Google Sans Flex"),
+                weight: iced::font::Weight::Bold,
+                ..Default::default()
+            },
             antialiasing: true,
             ..Default::default()
         })
@@ -315,9 +320,9 @@ impl WibuApp {
 
     fn view(&self) -> Element<'_, Message> {
         match &self.mode {
-            UiMode::Osd { title, value } => view_osd(&self.palette, title, *value),
-            UiMode::PowerMenu => view_powermenu(&self.palette, Message::Action),
-            UiMode::Bar => view_bar(&self.palette, &self.laptop, &self.niri, Message::Action),
+            UiMode::Osd { title, value } => view_osd(&self.palette, title, *value, &self.cache),
+            UiMode::PowerMenu => view_powermenu(&self.palette, &self.cache, Message::Action),
+            UiMode::Bar => view_bar(&self.palette, &self.laptop, &self.niri, &self.cache, Message::Action),
             UiMode::Hub => view_hub(
                 HubViewState {
                     palette: &self.palette,
