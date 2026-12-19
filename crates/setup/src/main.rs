@@ -38,12 +38,12 @@ fn command_exists(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn patch_autostart_content(src: &str, drop_tcc_tray: bool) -> String {
+fn patch_autostart_content(src: &str, drop_tcc_tray: bool, add_wibud_spawn: bool) -> String {
     let mut lines: Vec<String> = src.lines().map(String::from).collect();
     if drop_tcc_tray {
         lines.retain(|l| !l.contains("tuxedo-control-center"));
     }
-    if !lines.iter().any(|l| l.contains("wibud")) {
+    if add_wibud_spawn && !lines.iter().any(|l| l.contains("wibud")) {
         lines.push("spawn-at-startup \"wibud\"".to_string());
     }
     let mut out = lines.join("\n");
@@ -81,9 +81,11 @@ fn run_install(dry_run: bool, drop_tcc_tray: bool) -> Result<()> {
     let autostart = home.join(".config/niri/cfg/autostart.kdl");
     let main_cfg = home.join(".config/niri/config.kdl");
 
+    let has_systemd_unit = home.join(".config/systemd/user/wibud.service").exists()
+        || Path::new("/usr/lib/systemd/user/wibud.service").exists();
     let orig = fs::read_to_string(&autostart)
         .with_context(|| format!("missing {}", autostart.display()))?;
-    let next = patch_autostart_content(&orig, drop_tcc_tray);
+    let next = patch_autostart_content(&orig, drop_tcc_tray, !has_systemd_unit);
 
     if dry_run {
         println!("--- dry-run autostart.kdl ---\n{next}");
@@ -128,10 +130,14 @@ mod tests {
     #[test]
     fn patches_autostart_idempotently_and_drops_tcc_when_requested() {
         let sample = "spawn-at-startup \"qs\" \"-c\" \"sekaipop\"\nspawn-at-startup \"tuxedo-control-center\" \"--tray\"\n";
-        let once = patch_autostart_content(sample, true);
+        let once = patch_autostart_content(sample, true, true);
         assert!(!once.contains("tuxedo-control-center"));
         assert!(once.contains("spawn-at-startup \"wibud\""));
-        let twice = patch_autostart_content(&once, true);
+        let twice = patch_autostart_content(&once, true, true);
         assert_eq!(once, twice);
+
+        let no_spawn = patch_autostart_content(sample, true, false);
+        assert!(!no_spawn.contains("tuxedo-control-center"));
+        assert!(!no_spawn.contains("wibud"));
     }
 }

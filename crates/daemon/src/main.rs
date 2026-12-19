@@ -14,6 +14,10 @@ use wibu_proto::{NiriSnapshot, Request, Response, daemon_socket_path, ui_socket_
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let sock_path = daemon_socket_path();
+    if std::os::unix::net::UnixStream::connect(&sock_path).is_ok() {
+        eprintln!("wibud: already running at {}", sock_path.display());
+        return Ok(());
+    }
     let _ = std::fs::remove_file(&sock_path);
     let listener = UnixListener::bind(&sock_path)?;
 
