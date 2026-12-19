@@ -24,6 +24,7 @@ pub enum PhoneUiEvent {
 pub struct PhoneChassisCanvas<'a> {
     pub pose: PhonePose,
     pub y_lift: f32,
+    pub moving: bool,
     pub palette: &'a ThemePalette,
     pub cache: &'a canvas::Cache,
 }
@@ -57,28 +58,43 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
             let wall_dark = Color::from_rgb8(4, 22, 24);
 
             // 1. Airbrushed back-plane drop shadow
-            for &(dx, dy, grow, alpha) in &[
-                (4.0, 14.0, 14.0, 0.08),
-                (3.0, 10.0, 6.0, 0.14),
-            ] {
+            let corner_segs = if self.moving { 4 } else { 8 };
+            let front_segs = if self.moving { 5 } else { 10 };
+            if self.moving {
                 let pts = proj.project_rounded_rect(
-                    -grow + dx,
-                    -grow + dy,
-                    FACE_W + grow * 2.0,
-                    FACE_H + grow * 2.0,
-                    CORNER_R + grow,
+                    -8.0 + 3.0,
+                    -8.0 + 12.0,
+                    FACE_W + 16.0,
+                    FACE_H + 16.0,
+                    CORNER_R + 8.0,
                     -THICKNESS - 2.0,
-                    7,
+                    corner_segs,
                 );
-                fill_poly(frame, &pts, Color::from_rgba(0.0, 0.0, 0.0, alpha));
+                fill_poly(frame, &pts, Color::from_rgba(0.0, 0.0, 0.0, 0.16));
+            } else {
+                for &(dx, dy, grow, alpha) in &[
+                    (4.0, 14.0, 14.0, 0.08),
+                    (3.0, 10.0, 6.0, 0.14),
+                ] {
+                    let pts = proj.project_rounded_rect(
+                        -grow + dx,
+                        -grow + dy,
+                        FACE_W + grow * 2.0,
+                        FACE_H + grow * 2.0,
+                        CORNER_R + grow,
+                        -THICKNESS - 2.0,
+                        corner_segs,
+                    );
+                    fill_poly(frame, &pts, Color::from_rgba(0.0, 0.0, 0.0, alpha));
+                }
             }
 
-            // 2. Stacked 3D side thickness wall (from back z=-THICKNESS to front z=-1.5)
-            let slices = 34usize;
+            // 2. Stacked 3D side thickness wall (fast 10 slices while moving, crisp 34 when parked)
+            let slices = if self.moving { 10usize } else { 34usize };
             for i in 0..slices {
                 let depth = (slices - i) as f32 / (slices as f32);
                 let z = -depth * THICKNESS;
-                let pts = proj.project_rounded_rect(0.0, 0.0, FACE_W, FACE_H, CORNER_R, z, 8);
+                let pts = proj.project_rounded_rect(0.0, 0.0, FACE_W, FACE_H, CORNER_R, z, corner_segs);
                 let c = if depth < 0.22 {
                     lerp_color(wall_light, wall_mid, depth / 0.22)
                 } else {
@@ -101,6 +117,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                     fill_poly(frame, &band, Color::from_rgba(0.02, 0.07, 0.08, 0.72));
                 }
 
+                let btn_slices = if self.moving { 2 } else { 6 };
                 // Dual-stage Volume Rocker above Power button
                 draw_3d_side_button(
                     frame,
@@ -108,6 +125,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                     VOLUME_Y,
                     VOLUME_H,
                     8.5,
+                    btn_slices,
                     Color::from_rgb8(28, 56, 58),
                     lerp_color(wall_light, Color::WHITE, 0.15),
                     wall_dark,
@@ -120,6 +138,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                     POWER_Y,
                     POWER_H,
                     10.5,
+                    btn_slices,
                     rog_crimson,
                     Color::from_rgb8(255, 110, 128),
                     Color::from_rgb8(110, 18, 30),
@@ -127,7 +146,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
             }
 
             // 4. Front metallic rim & subtle specular rim highlight
-            let front_rim = proj.project_rounded_rect(0.0, 0.0, FACE_W, FACE_H, CORNER_R, 0.0, 10);
+            let front_rim = proj.project_rounded_rect(0.0, 0.0, FACE_W, FACE_H, CORNER_R, 0.0, front_segs);
             fill_poly(frame, &front_rim, rim_col);
             let spec_rim = proj.project_rounded_rect(
                 2.0,
@@ -136,7 +155,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                 FACE_H - 4.0,
                 CORNER_R - 2.0,
                 0.0,
-                10,
+                front_segs,
             );
             stroke_poly(frame, &spec_rim, lerp_color(wall_light, Color::WHITE, 0.35), 1.6);
 
@@ -148,7 +167,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                 FACE_H - RIM_W * 2.0,
                 CORNER_R - RIM_W,
                 0.0,
-                10,
+                front_segs,
             );
             fill_poly(frame, &glass, glass_col);
 
@@ -160,7 +179,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                 FACE_H - (RIM_W + BEZEL_W - 1.0) * 2.0,
                 CORNER_R - SCREEN_INSET + 1.0,
                 0.0,
-                10,
+                front_segs,
             );
             stroke_poly(frame, &inner_glass, Color::from_rgba(1.0, 1.0, 1.0, 0.14), 1.2);
         });
@@ -175,15 +194,17 @@ fn draw_3d_side_button(
     y: f32,
     h: f32,
     stick: f32,
+    slices: usize,
     base: Color,
     highlight: Color,
     shadow: Color,
 ) {
-    let slices = 6usize;
+    let slices = slices.max(2);
     for i in 0..slices {
         let frac = (i as f32) / (slices as f32);
+        let span = 22.0 / (slices as f32);
         let z0 = -12.0 - frac * 22.0;
-        let z1 = z0 - 4.0;
+        let z1 = z0 - span - 0.5;
         let pts = proj.project_side_box(y, h, stick, z0, z1);
         let col = if i == 0 {
             highlight

@@ -40,8 +40,9 @@ enum WindowKind {
 #[derive(Debug, Clone)]
 enum DaemonMsg {
     WarmupDone(Id),
+    WindowOpened(Id),
     IpcRequest(Request),
-    AnimTick,
+    AnimTick(std::time::Instant),
     MetricsTick,
     RefreshHub,
     DataLoaded(ThemePalette, LaptopStatus, NiriSnapshot),
@@ -148,8 +149,9 @@ impl WibuUiDaemon {
         }
 
         if self.find_window(|k| matches!(k, WindowKind::Launcher)).is_some() {
+            subs.push(iced::window::open_events().map(DaemonMsg::WindowOpened));
             if self.launcher.has_active_animation() {
-                subs.push(iced::time::every(Duration::from_millis(8)).map(|_| DaemonMsg::AnimTick));
+                subs.push(iced::window::frames().map(DaemonMsg::AnimTick));
             } else {
                 subs.push(iced::time::every(Duration::from_secs(1)).map(|_| DaemonMsg::MetricsTick));
             }
@@ -169,6 +171,12 @@ impl WibuUiDaemon {
     fn update(&mut self, message: DaemonMsg) -> Task<DaemonMsg> {
         match message {
             DaemonMsg::WarmupDone(id) => self.close_window(id),
+            DaemonMsg::WindowOpened(id) => {
+                if matches!(self.windows.get(&id), Some(WindowKind::Launcher)) {
+                    self.launcher.notify_surface_ready(std::time::Instant::now());
+                }
+                Task::none()
+            }
             DaemonMsg::WindowClosed(id) => {
                 self.windows.remove(&id);
                 Task::none()
@@ -351,8 +359,8 @@ impl WibuUiDaemon {
                 }
                 Task::none()
             }
-            DaemonMsg::AnimTick => {
-                let res = self.launcher.step_animations(&self.palette);
+            DaemonMsg::AnimTick(now) => {
+                let res = self.launcher.step_animations(now, &self.palette);
                 if res.changed_chassis {
                     self.cache.clear();
                 }

@@ -12,8 +12,8 @@ use wibu_proto::{AppEntry, AppKind, ThemePalette};
 
 pub const GRID_COLS: usize = 4;
 
-const OPEN_ANIM_SECS: f32 = 0.34;
-const CLOSE_ANIM_SECS: f32 = 0.16;
+const OPEN_ANIM_SECS: f32 = 0.44;
+const CLOSE_ANIM_SECS: f32 = 0.21;
 const ENTER_LIFT_PX: f32 = 420.0;
 const EXIT_DROP_PX: f32 = 450.0;
 
@@ -57,6 +57,7 @@ pub struct LauncherState {
     pub target_pose: PhonePose,
     pub render_pose: PhonePose,
     pub y_lift: f32,
+    open_pending: bool,
     open_started: Option<Instant>,
     close_started: Option<Instant>,
     last_tick: Instant,
@@ -98,6 +99,7 @@ impl LauncherState {
             target_pose: base_pose,
             render_pose: base_pose,
             y_lift: 0.0,
+            open_pending: false,
             open_started: None,
             close_started: None,
             last_tick: now,
@@ -123,21 +125,32 @@ impl LauncherState {
         self.scroll_y = 0.0;
         self.target_scroll_y = 0.0;
         self.close_started = None;
-        self.open_started = Some(Instant::now());
+        // Start entrance clock on the first presented VSync frame so Niri's map latency doesn't eat frames
+        self.open_started = None;
+        self.open_pending = true;
         self.last_tick = Instant::now();
         self.y_lift = ENTER_LIFT_PX;
         self.render_pose = PhonePose {
-            yaw: self.base_pose.yaw - 14.0,
-            pitch: self.base_pose.pitch + 10.0,
-            roll: 11.0,
+            yaw: self.base_pose.yaw - 15.0,
+            pitch: self.base_pose.pitch + 9.0,
+            roll: 9.0,
         };
         self.redraw_screen(palette);
+    }
+
+    pub fn notify_surface_ready(&mut self, now: Instant) {
+        if self.open_pending && self.open_started.is_none() {
+            self.open_pending = false;
+            self.open_started = Some(now);
+            self.last_tick = now;
+        }
     }
 
     pub fn start_close_animation(&mut self) -> bool {
         if self.close_started.is_some() {
             return false;
         }
+        self.open_pending = false;
         self.open_started = None;
         self.close_started = Some(Instant::now());
         self.last_tick = Instant::now();
@@ -149,23 +162,32 @@ impl LauncherState {
     }
 
     pub fn has_active_animation(&self) -> bool {
-        self.open_started.is_some()
+        self.open_pending
+            || self.open_started.is_some()
             || self.close_started.is_some()
             || (self.scroll_y - self.target_scroll_y).abs() > 0.35
             || (self.base_pose.yaw - self.target_pose.yaw).abs() > 0.08
             || (self.base_pose.pitch - self.target_pose.pitch).abs() > 0.08
     }
 
-    pub fn step_animations(&mut self, palette: &ThemePalette) -> AnimTickResult {
-        let now = Instant::now();
-        let dt = now.duration_since(self.last_tick).as_secs_f32().clamp(0.001, 0.05);
+    pub fn step_animations(&mut self, now: Instant, palette: &ThemePalette) -> AnimTickResult {
+        if self.open_pending && self.open_started.is_none() {
+            self.open_pending = false;
+            self.open_started = Some(now);
+            self.last_tick = now;
+        }
+        let dt = now
+            .saturating_duration_since(self.last_tick)
+            .as_secs_f32()
+            .clamp(0.001, 0.04);
         self.last_tick = now;
 
         let mut res = AnimTickResult::default();
         let prev_lift = self.y_lift;
         let prev_pose = self.render_pose;
+        let was_moving = self.open_started.is_some() || self.close_started.is_some();
 
-        let pose_alpha = 1.0 - (-dt * 18.0).exp();
+        let pose_alpha = 1.0 - (-dt * 14.0).exp();
         self.base_pose.yaw += (self.target_pose.yaw - self.base_pose.yaw) * pose_alpha;
         self.base_pose.pitch += (self.target_pose.pitch - self.base_pose.pitch) * pose_alpha;
         if (self.base_pose.yaw - self.target_pose.yaw).abs() <= 0.08 {
@@ -176,14 +198,14 @@ impl LauncherState {
         }
 
         if let Some(t0) = self.open_started {
-            let t = (now.duration_since(t0).as_secs_f32() / OPEN_ANIM_SECS).clamp(0.0, 1.0);
-            let lift_k = ease_out_back(t, 1.35);
+            let t = (now.saturating_duration_since(t0).as_secs_f32() / OPEN_ANIM_SECS).clamp(0.0, 1.0);
+            let lift_k = ease_out_back(t, 0.95);
             let tilt_k = ease_out_cubic(t);
             self.y_lift = (1.0 - lift_k) * ENTER_LIFT_PX;
             self.render_pose = PhonePose {
-                yaw: self.base_pose.yaw - (1.0 - tilt_k) * 14.0,
-                pitch: self.base_pose.pitch + (1.0 - tilt_k) * 10.0,
-                roll: (1.0 - tilt_k) * 11.0,
+                yaw: self.base_pose.yaw - (1.0 - tilt_k) * 15.0,
+                pitch: self.base_pose.pitch + (1.0 - tilt_k) * 9.0,
+                roll: (1.0 - tilt_k) * 9.0,
             };
             if t >= 1.0 {
                 self.open_started = None;
@@ -191,7 +213,7 @@ impl LauncherState {
                 self.render_pose = self.base_pose;
             }
         } else if let Some(t0) = self.close_started {
-            let t = (now.duration_since(t0).as_secs_f32() / CLOSE_ANIM_SECS).clamp(0.0, 1.0);
+            let t = (now.saturating_duration_since(t0).as_secs_f32() / CLOSE_ANIM_SECS).clamp(0.0, 1.0);
             let drop_k = t * t * t;
             self.y_lift = drop_k * EXIT_DROP_PX;
             self.render_pose = PhonePose {
@@ -208,17 +230,19 @@ impl LauncherState {
             self.render_pose = self.base_pose;
         }
 
+        let still_moving = self.open_started.is_some() || self.close_started.is_some();
         if (self.y_lift - prev_lift).abs() > 0.05
             || (self.render_pose.yaw - prev_pose.yaw).abs() > 0.02
             || (self.render_pose.pitch - prev_pose.pitch).abs() > 0.02
             || (self.render_pose.roll - prev_pose.roll).abs() > 0.02
+            || (was_moving && !still_moving)
         {
             res.changed_chassis = true;
         }
 
         let scroll_diff = self.target_scroll_y - self.scroll_y;
         if scroll_diff.abs() > 0.35 {
-            let scroll_alpha = 1.0 - (-dt * 20.0).exp();
+            let scroll_alpha = 1.0 - (-dt * 18.0).exp();
             self.scroll_y += scroll_diff * scroll_alpha;
             if (self.target_scroll_y - self.scroll_y).abs() <= 0.35 {
                 self.scroll_y = self.target_scroll_y;
@@ -372,6 +396,7 @@ impl LauncherState {
         let chassis = Canvas::new(PhoneChassisCanvas {
             pose: self.render_pose,
             y_lift: self.y_lift,
+            moving: self.has_active_animation(),
             palette,
             cache,
         })

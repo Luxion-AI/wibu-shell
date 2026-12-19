@@ -186,7 +186,8 @@ struct WibuApp {
 #[derive(Debug, Clone)]
 enum Message {
     Refresh,
-    AnimTick,
+    WindowOpened,
+    AnimTick(std::time::Instant),
     TickLauncher,
     DataLoaded(ThemePalette, LaptopStatus, NiriSnapshot),
     LauncherLoaded(Vec<AppEntry>),
@@ -243,12 +244,13 @@ impl WibuApp {
                 Subscription::batch([events, tick])
             }
             UiMode::Launcher => {
+                let opened = iced::window::open_events().map(|_| Message::WindowOpened);
                 let tick = if self.launcher.has_active_animation() {
-                    iced::time::every(Duration::from_millis(8)).map(|_| Message::AnimTick)
+                    iced::window::frames().map(Message::AnimTick)
                 } else {
                     iced::time::every(Duration::from_secs(1)).map(|_| Message::TickLauncher)
                 };
-                Subscription::batch([events, tick])
+                Subscription::batch([events, opened, tick])
             }
             _ => events,
         }
@@ -259,8 +261,12 @@ impl WibuApp {
             Message::Refresh => Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
                 Message::DataLoaded(p, l, n)
             }),
-            Message::AnimTick => {
-                let res = self.launcher.step_animations(&self.palette);
+            Message::WindowOpened => {
+                self.launcher.notify_surface_ready(std::time::Instant::now());
+                Task::none()
+            }
+            Message::AnimTick(now) => {
+                let res = self.launcher.step_animations(now, &self.palette);
                 if res.changed_chassis {
                     self.cache.clear();
                 }
