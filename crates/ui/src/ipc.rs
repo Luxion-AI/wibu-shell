@@ -1,6 +1,8 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use wibu_proto::{LaptopStatus, NiriSnapshot, Request, Response, ThemePalette, daemon_socket_path};
+use wibu_proto::{
+    AppEntry, LaptopStatus, NiriSnapshot, Request, Response, ThemePalette, daemon_socket_path,
+};
 
 pub fn rpc(req: &Request) -> Result<Response, String> {
     let mut stream = UnixStream::connect(daemon_socket_path()).map_err(|e| e.to_string())?;
@@ -27,4 +29,11 @@ pub fn fetch_all_sync() -> (ThemePalette, LaptopStatus, NiriSnapshot) {
         _ => NiriSnapshot::default(),
     };
     (palette, laptop, niri)
+}
+
+pub fn fetch_apps_sync() -> Vec<AppEntry> {
+    match rpc(&Request::LauncherList) {
+        Ok(Response::LauncherApps { apps }) => apps,
+        _ => Vec::new(),
+    }
 }

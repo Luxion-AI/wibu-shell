@@ -26,6 +26,7 @@ binds {
     Mod+Shift+C                         hotkey-overlay-title="Wibu Control Center" { spawn "qs" "-c" "sekaipop" "ipc" "call" "controlcenter" "toggle"; }
     Mod+Alt+C                           hotkey-overlay-title="Wibu Control Hub (Rust/Iced)" { spawn "wibu-ui"; }
     Mod+Alt+B                           hotkey-overlay-title="Wibu Top Bar (Rust/Iced)" { spawn "wibu-ui" "bar"; }
+    Mod+Alt+Space                       hotkey-overlay-title="Wibu App Launcher (Rust/Iced)" { spawn "wibu-ui" "launcher"; }
 
     // ─── Media, Volume & Brightness ───
     XF86AudioRaiseVolume                allow-when-locked=true { spawn "wpctl" "set-volume" "-l" "1.0" "@DEFAULT_AUDIO_SINK@" "5%+"; }

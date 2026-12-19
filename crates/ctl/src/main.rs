@@ -31,6 +31,7 @@ fn usage() -> i32 {
            laptop status | set-mode <mode> | set-fan <fan> | set-kbd <b r g bl> |\n\
                   set-fn-lock <bool> | set-charge <start> <end> | set-brightness <pct>\n\
            theme palette | sync\n\
+           launcher list | launch <id>\n\
            ui panel | phone | mc | osd <title> [value] | close"
     );
     2
@@ -72,6 +73,8 @@ fn run() -> Result<i32> {
         }
         ["theme", "palette"] => (Request::ThemePalette, false),
         ["theme", "sync"] => (Request::ThemeSync, false),
+        ["launcher", "list"] => (Request::LauncherList, false),
+        ["launcher", "launch", id] => (Request::LauncherLaunch { id: (*id).into() }, false),
         ["ui", "panel"] => (
             Request::UiShow {
                 panel: "control".into(),

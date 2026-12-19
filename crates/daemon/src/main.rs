@@ -1,3 +1,4 @@
+mod apps;
 mod hardware;
 mod niri;
 mod theming;
@@ -115,6 +116,47 @@ async fn dispatch(req: Request, niri_state: &Arc<RwLock<NiriSnapshot>>, started:
             Ok(p) => Response::ThemePalette(p),
             Err(e) => Response::Error { message: e.to_string() },
         },
+        Request::LauncherList => Response::LauncherApps {
+            apps: apps::list_apps(),
+        },
+        Request::LauncherLaunch { id } => {
+            let Some(entry) = apps::find_entry(&id) else {
+                return Response::Error {
+                    message: format!("unknown launcher entry: {id}"),
+                };
+            };
+            let argv = match &entry.working_dir {
+                Some(dir) if !entry.exec.is_empty() => {
+                    let mut cmd = vec![
+                        "sh".to_string(),
+                        "-c".to_string(),
+                        "cd \"$1\" && shift && exec \"$@\"".to_string(),
+                        "_".to_string(),
+                        dir.clone(),
+                    ];
+                    cmd.extend(entry.exec.iter().cloned());
+                    cmd
+                }
+                _ => entry.exec.clone(),
+            };
+            let niri_res = niri::send_action(serde_json::json!({ "Spawn": { "command": argv } })).await;
+            if let Err(e) = niri_res {
+                let mut cmd = std::process::Command::new(&entry.exec[0]);
+                cmd.args(&entry.exec[1..]);
+                if let Some(dir) = &entry.working_dir {
+                    cmd.current_dir(dir);
+                }
+                if let Err(se) = cmd.spawn() {
+                    return Response::Error {
+                        message: format!("failed launching {id} via niri ({e}) and direct ({se})"),
+                    };
+                }
+            }
+            apps::record_launch(&id);
+            Response::Ok {
+                message: format!("launched {}", entry.name),
+            }
+        }
         req @ (Request::UiShow { .. } | Request::UiClose { .. }) => forward_to_ui(&req).await,
     }
 }

@@ -1,5 +1,7 @@
+mod calc;
 mod config;
 mod ipc;
+mod launcher;
 mod theme;
 mod views;
 
@@ -10,15 +12,17 @@ use iced_layershell::application;
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer};
 use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 use iced_layershell::to_layer_message;
-use ipc::{fetch_all_sync, rpc};
+use ipc::{fetch_all_sync, fetch_apps_sync, rpc};
+use launcher::{LauncherAction, LauncherState, view_launcher};
 use std::process::Command;
 use std::time::Duration;
 use views::{HubViewState, PowerAction, ViewAction, view_bar, view_hub, view_osd, view_powermenu};
-use wibu_proto::{LaptopStatus, NiriSnapshot, Request, ThemePalette};
+use wibu_proto::{AppEntry, LaptopStatus, NiriSnapshot, Request, ThemePalette};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum UiMode {
     Hub,
+    Launcher,
     PowerMenu,
     Bar,
     Osd { title: String, value: Option<u8> },
@@ -27,6 +31,7 @@ enum UiMode {
 fn parse_args() -> UiMode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("launcher") => UiMode::Launcher,
         Some("osd") => {
             let title = args.get(1).cloned().unwrap_or_else(|| "Wibu-Shell".into());
             let value = args.get(2).and_then(|v| v.parse::<u8>().ok());
@@ -39,8 +44,11 @@ fn parse_args() -> UiMode {
 }
 
 pub fn main() -> Result<(), iced_layershell::Error> {
-    iced_layershell::disable_clipboard();
     let mode = parse_args();
+    if toggle_existing_instance(&mode) {
+        return Ok(());
+    }
+    iced_layershell::disable_clipboard();
     let layer_settings = match &mode {
         UiMode::Osd { .. } => LayerShellSettings {
             size: Some((360, 92)),
@@ -82,6 +90,16 @@ pub fn main() -> Result<(), iced_layershell::Error> {
             start_mode: StartMode::Active,
             events_transparent: false,
         },
+        UiMode::Launcher => LayerShellSettings {
+            size: Some((496, 800)),
+            exclusive_zone: 0,
+            anchor: Anchor::Right | Anchor::Bottom,
+            margin: (0, 20, 20, 0),
+            layer: Layer::Overlay,
+            keyboard_interactivity: KeyboardInteractivity::Exclusive,
+            start_mode: StartMode::Active,
+            events_transparent: false,
+        },
     };
 
     let init_mode = mode.clone();
@@ -115,6 +133,7 @@ struct WibuApp {
     palette: ThemePalette,
     laptop: LaptopStatus,
     niri: NiriSnapshot,
+    launcher: LauncherState,
     depth_tilt: f32,
     status_msg: String,
     cache: canvas::Cache,
@@ -125,7 +144,9 @@ struct WibuApp {
 enum Message {
     Refresh,
     DataLoaded(ThemePalette, LaptopStatus, NiriSnapshot),
+    LauncherLoaded(Vec<AppEntry>),
     Action(ViewAction),
+    Launcher(LauncherAction),
     IcedEvent(iced::Event),
     Close,
 }
@@ -134,16 +155,22 @@ impl WibuApp {
     fn new(mode: UiMode) -> (Self, Task<Message>) {
         let ui_cfg = load_ui_config();
         let (palette, laptop, niri) = fetch_all_sync();
+        let launcher = LauncherState::new(Vec::new());
         let osd_ms = ui_cfg.osd_timeout_ms;
         let initial_tilt = match ui_cfg.depth_effect.as_str() {
             "flat" => 0.0,
             "minimal" => 0.15,
             _ => 0.35,
         };
-        let auto_close = if matches!(mode, UiMode::Osd { .. }) {
-            Task::perform(tokio::time::sleep(Duration::from_millis(osd_ms)), |_| Message::Close)
-        } else {
-            Task::none()
+        let init_task = match mode {
+            UiMode::Osd { .. } => {
+                Task::perform(tokio::time::sleep(Duration::from_millis(osd_ms)), |_| Message::Close)
+            }
+            UiMode::Launcher => Task::batch([
+                iced::widget::operation::focus(launcher.input_id.clone()),
+                Task::perform(async { fetch_apps_sync() }, Message::LauncherLoaded),
+            ]),
+            _ => Task::none(),
         };
         (
             Self {
@@ -152,11 +179,12 @@ impl WibuApp {
                 palette,
                 laptop,
                 niri,
+                launcher,
                 depth_tilt: initial_tilt,
                 status_msg: String::new(),
                 cache: canvas::Cache::default(),
             },
-            auto_close,
+            init_task,
         )
     }
 
@@ -183,6 +211,56 @@ impl WibuApp {
                 self.niri = n;
                 self.cache.clear();
                 Task::none()
+            }
+            Message::LauncherLoaded(apps) => {
+                self.launcher.set_apps(apps);
+                Task::none()
+            }
+            Message::Launcher(act) => match act {
+                LauncherAction::QueryChanged(q) => {
+                    self.launcher.query = q;
+                    self.launcher.selected_idx = 0;
+                    Task::none()
+                }
+                LauncherAction::FilterSelected(f) => {
+                    self.launcher.filter = f;
+                    self.launcher.selected_idx = 0;
+                    self.launcher.clamp_selection();
+                    iced::widget::operation::focus(self.launcher.input_id.clone())
+                }
+                LauncherAction::ActivateIndex(idx) => {
+                    self.launcher.selected_idx = idx;
+                    if let Some(id) = self.launcher.selected_entry().map(|e| e.id.clone()) {
+                        let _ = rpc(&Request::LauncherLaunch { id });
+                        std::process::exit(0);
+                    }
+                    Task::none()
+                }
+                LauncherAction::LaunchSelected => {
+                    if let Some(id) = self.launcher.selected_entry().map(|e| e.id.clone()) {
+                        let _ = rpc(&Request::LauncherLaunch { id });
+                        std::process::exit(0);
+                    }
+                    if let Some(res) = calc::evaluate_calc(&self.launcher.query) {
+                        let _ = Command::new("wl-copy").arg(&res).spawn();
+                        std::process::exit(0);
+                    }
+                    Task::none()
+                }
+                LauncherAction::CopyCalc(res) => {
+                    let _ = Command::new("wl-copy").arg(&res).spawn();
+                    std::process::exit(0);
+                }
+                LauncherAction::Tilt(t) => {
+                    self.depth_tilt = if self.ui_cfg.depth_effect == "flat" {
+                        0.0
+                    } else {
+                        t.clamp(-1.0, 1.0)
+                    };
+                    self.cache.clear();
+                    Task::none()
+                }
+                LauncherAction::Close => std::process::exit(0),
             }
             Message::Action(act) => match act {
                 ViewAction::SetPowerMode(m) => {
@@ -308,6 +386,48 @@ impl WibuApp {
                             }
                             _ => {}
                         },
+                        UiMode::Launcher => match key {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                if !self.launcher.query.is_empty() {
+                                    self.launcher.query.clear();
+                                    self.launcher.selected_idx = 0;
+                                } else {
+                                    std::process::exit(0);
+                                }
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Tab) => {
+                                let next = self.launcher.filter.next();
+                                return self.update(Message::Launcher(LauncherAction::FilterSelected(next)));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
+                                if self.launcher.query.is_empty() {
+                                    self.launcher.move_selection(-1, 0);
+                                }
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowRight) => {
+                                if self.launcher.query.is_empty() {
+                                    self.launcher.move_selection(1, 0);
+                                }
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
+                                if self.launcher.query.is_empty() {
+                                    self.launcher.move_selection(0, -1);
+                                } else {
+                                    self.launcher.move_selection(-1, 0);
+                                }
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
+                                if self.launcher.query.is_empty() {
+                                    self.launcher.move_selection(0, 1);
+                                } else {
+                                    self.launcher.move_selection(1, 0);
+                                }
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Enter) => {
+                                return self.update(Message::Launcher(LauncherAction::LaunchSelected));
+                            }
+                            _ => {}
+                        },
                         _ => {}
                     }
                 }
@@ -320,6 +440,14 @@ impl WibuApp {
 
     fn view(&self) -> Element<'_, Message> {
         match &self.mode {
+            UiMode::Launcher => view_launcher(
+                &self.launcher,
+                &self.palette,
+                self.depth_tilt,
+                &self.ui_cfg.depth_effect,
+                &self.cache,
+            )
+            .map(Message::Launcher),
             UiMode::Osd { title, value } => view_osd(&self.palette, title, *value, &self.cache),
             UiMode::PowerMenu => view_powermenu(&self.palette, &self.cache, Message::Action),
             UiMode::Bar => view_bar(&self.palette, &self.laptop, &self.niri, &self.cache, Message::Action),
@@ -337,6 +465,34 @@ impl WibuApp {
             ),
         }
     }
+}
+
+fn toggle_existing_instance(mode: &UiMode) -> bool {
+    let tag = match mode {
+        UiMode::Hub => "hub",
+        UiMode::Launcher => "launcher",
+        UiMode::PowerMenu => "powermenu",
+        UiMode::Bar => "bar",
+        UiMode::Osd { .. } => return false,
+    };
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+    let pid_path = runtime_dir.join(format!("wibu-ui-{tag}.pid"));
+    if let Ok(raw) = std::fs::read_to_string(&pid_path)
+        && let Ok(pid) = raw.trim().parse::<libc::pid_t>()
+        && pid > 1
+        && std::fs::read_to_string(format!("/proc/{pid}/comm"))
+            .map(|c| c.trim() == "wibu-ui")
+            .unwrap_or(false)
+    {
+        // SAFETY: pid belongs to a live wibu-ui process verified via /proc/<pid>/comm.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        let _ = std::fs::remove_file(&pid_path);
+        return true;
+    }
+    let _ = std::fs::write(&pid_path, std::process::id().to_string());
+    false
 }
 
 fn run_power_action(act: PowerAction) {
