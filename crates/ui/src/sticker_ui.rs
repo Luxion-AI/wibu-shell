@@ -4,7 +4,10 @@ use crate::theme::hex_color;
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::widget::{button, column, container, row, rule, text};
-use iced::{Alignment, Background, Border, Color, Element, Length, Point, Rectangle, Shadow, Size, Vector};
+use iced::{
+    Alignment, Background, Border, Color, Element, Gradient, Length, Point, Radians, Rectangle,
+    Shadow, Size, Vector,
+};
 use std::time::Instant;
 use wibu_proto::{LaptopStatus, NiriSnapshot, ThemePalette};
 
@@ -50,12 +53,159 @@ const MS_FONT: iced::Font = iced::Font {
 };
 
 fn ms_icon<'a, M: 'a>(cp: &'static str, size: f32, color: Color) -> Element<'a, M> {
-    text(cp)
-        .font(MS_FONT)
-        .size(size)
-        .color(color)
-        .line_height(1.0)
-        .into()
+    container(
+        text(cp)
+            .font(MS_FONT)
+            .size(size)
+            .color(color)
+            .line_height(1.0)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center),
+    )
+    .center_x(Length::Shrink)
+    .center_y(Length::Fill)
+    .into()
+}
+
+fn ms_icon_box<'a, M: 'a>(cp: &'static str, size: f32, color: Color, w: f32, h: f32) -> Element<'a, M> {
+    container(
+        text(cp)
+            .font(MS_FONT)
+            .size(size)
+            .color(color)
+            .line_height(1.0)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Center),
+    )
+    .width(w)
+    .height(h)
+    .center_x(w)
+    .center_y(h)
+    .into()
+}
+
+fn mix_col(a: Color, b: Color, t: f32) -> Color {
+    let k = t.clamp(0.0, 1.0);
+    Color::from_rgba(
+        a.r + (b.r - a.r) * k,
+        a.g + (b.g - a.g) * k,
+        a.b + (b.b - a.b) * k,
+        a.a + (b.a - a.a) * k,
+    )
+}
+
+/// Tactile glossy keycap texture layer drawn inside every pill & workspace cap:
+/// vertical enamel gradient, top glass sheen, subtle halftone micro-dots, and inner bevel rim.
+struct KeycapTextureCanvas {
+    top_col: Color,
+    bot_col: Color,
+    radius: f32,
+    light_mode: bool,
+    is_circle: bool,
+}
+
+impl<M> canvas::Program<M> for KeycapTextureCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let w = bounds.width;
+        let h = bounds.height;
+        let r = if self.is_circle { w.min(h) * 0.5 } else { self.radius.min(h * 0.5) };
+
+        // 1. Base vertical gradient body
+        let body = Path::rounded_rectangle(Point::ORIGIN, Size::new(w, h), r.into());
+        let grad = canvas::Gradient::Linear(
+            canvas::gradient::Linear::new(Point::new(0.0, 0.0), Point::new(0.0, h))
+                .add_stop(0.0, self.top_col)
+                .add_stop(0.55, mix_col(self.top_col, self.bot_col, 0.45))
+                .add_stop(1.0, self.bot_col),
+        );
+        frame.fill(&body, grad);
+
+        // 2. Subtle bottom bevel lip
+        let lip_col = if self.light_mode {
+            Color::from_rgba(0.0, 0.25, 0.26, 0.16)
+        } else {
+            Color::from_rgba(0.0, 0.0, 0.0, 0.30)
+        };
+        let lip = Path::rounded_rectangle(
+            Point::new(1.5, h - 4.0),
+            Size::new((w - 3.0).max(2.0), 3.0),
+            2.0.into(),
+        );
+        frame.fill(&lip, lip_col);
+
+        // 3. Delicate halftone micro-dot texture along lower/right band
+        let dot_col = if self.light_mode {
+            Color::from_rgba(0.0, 0.30, 0.31, 0.09)
+        } else {
+            Color::from_rgba(0.75, 1.0, 0.98, 0.075)
+        };
+        let step_x = 7.0;
+        let step_y = 6.0;
+        let start_x = 6.0;
+        let mut row_idx = 0usize;
+        let mut y = 5.5;
+        while y < h - 4.0 {
+            let offset = if row_idx % 2 == 1 { step_x * 0.5 } else { 0.0 };
+            let mut x = start_x + offset;
+            while x < w - 5.5 {
+                let edge_ok = if self.is_circle {
+                    let dx = x - w * 0.5;
+                    let dy = y - h * 0.5;
+                    dx * dx + dy * dy <= (r - 4.0).max(1.0).powi(2)
+                } else {
+                    true
+                };
+                if edge_ok {
+                    frame.fill(&Path::circle(Point::new(x, y), 1.05), dot_col);
+                }
+                x += step_x;
+            }
+            y += step_y;
+            row_idx += 1;
+        }
+
+        // 4. Glossy top acrylic sheen bar (soft so dark & light text stay razor sharp)
+        let sheen_a = if self.light_mode { 0.24 } else { 0.11 };
+        let sheen_h = (h * 0.38).max(5.0);
+        let sheen_inset = if self.is_circle { w * 0.20 } else { 5.0 };
+        let sheen_w = (w - sheen_inset * 2.0).max(4.0);
+        let sheen = Path::rounded_rectangle(
+            Point::new(sheen_inset, 2.0),
+            Size::new(sheen_w, sheen_h),
+            (sheen_h * 0.5).into(),
+        );
+        let sheen_grad = canvas::Gradient::Linear(
+            canvas::gradient::Linear::new(Point::new(0.0, 2.0), Point::new(0.0, 2.0 + sheen_h))
+                .add_stop(0.0, Color::from_rgba(1.0, 1.0, 1.0, sheen_a))
+                .add_stop(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.02)),
+        );
+        frame.fill(&sheen, sheen_grad);
+
+        // 5. Crisp inner rim highlight stroke
+        let rim_col = if self.light_mode {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.42)
+        } else {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.14)
+        };
+        let rim = Path::rounded_rectangle(
+            Point::new(0.8, 0.8),
+            Size::new((w - 1.6).max(2.0), (h - 1.6).max(2.0)),
+            (r - 0.8).max(2.0).into(),
+        );
+        frame.stroke(&rim, Stroke::default().with_color(rim_col).with_width(1.0));
+
+        vec![frame.into_geometry()]
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -500,9 +650,10 @@ struct PillStyle {
     shadow: Color,
     pad_x: u16,
     radius: f32,
+    light: bool,
 }
 
-/// Exact SekaiPop Pill: 2.6px dark outline + 3.5px crisp white ring + solid fill + 4px downward hard shadow.
+/// Exact SekaiPop Pill: 2.6px dark outline + 3.5px crisp white ring + glossy textured fill + 4px hard shadow.
 fn sekai_pill<'a, M: Clone + 'a>(
     inner: Element<'a, M>,
     st: PillStyle,
@@ -510,26 +661,52 @@ fn sekai_pill<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let ring_pad = 3.5_f32;
     let height = 37.0_f32;
-    let inner_r = (st.radius - ring_pad - 2.0).max(4.0);
-    let inner_box = container(inner)
+    let inner_r = (st.radius - ring_pad - 2.0).max(5.0);
+
+    let (top_col, bot_col) = if st.light {
+        (
+            mix_col(st.fill, Color::WHITE, 0.22),
+            mix_col(st.fill, st.border, 0.12),
+        )
+    } else {
+        (
+            mix_col(st.fill, Color::from_rgb8(0x2d, 0x99, 0x97), 0.24),
+            mix_col(st.fill, Color::BLACK, 0.26),
+        )
+    };
+
+    let bg_tex = Canvas::new(KeycapTextureCanvas {
+        top_col,
+        bot_col,
+        radius: inner_r,
+        light_mode: st.light,
+        is_circle: false,
+    })
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    let content = container(inner)
+        .width(Length::Shrink)
         .height(Length::Fill)
-        .align_y(Alignment::Center)
-        .padding([0, st.pad_x])
-        .style(move |_| container::Style {
-            background: Some(Background::Color(st.fill)),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: inner_r.into(),
-            },
-            ..Default::default()
-        });
+        .center_y(Length::Fill)
+        .padding([0, st.pad_x]);
+
+    let inner_box = iced::widget::Stack::new()
+        .push(content)
+        .push_under(bg_tex)
+        .height(Length::Fill);
 
     let shadow = Shadow {
         color: st.shadow,
         offset: Vector::new(0.0, 4.0),
         blur_radius: 0.0,
     };
+
+    let ring_grad = Background::Gradient(Gradient::Linear(
+        iced::gradient::Linear::new(Radians(std::f32::consts::PI))
+            .add_stop(0.0, Color::WHITE)
+            .add_stop(1.0, Color::from_rgb8(0xea, 0xf6, 0xf5)),
+    ));
 
     if let Some(msg) = on_press {
         button(inner_box)
@@ -539,11 +716,11 @@ fn sekai_pill<'a, M: Clone + 'a>(
                 let pressed = matches!(status, button::Status::Pressed);
                 let hov = matches!(status, button::Status::Hovered);
                 button::Style {
-                    background: Some(Background::Color(if hov {
-                        Color::from_rgb8(0xff, 0xf5, 0xf8)
+                    background: Some(if hov {
+                        Background::Color(Color::from_rgb8(0xff, 0xf2, 0xf7))
                     } else {
-                        Color::WHITE
-                    })),
+                        ring_grad
+                    }),
                     border: Border {
                         color: st.border,
                         width: 2.6,
@@ -568,7 +745,7 @@ fn sekai_pill<'a, M: Clone + 'a>(
             .height(height)
             .padding(ring_pad)
             .style(move |_| container::Style {
-                background: Some(Background::Color(Color::WHITE)),
+                background: Some(ring_grad),
                 border: Border {
                     color: st.border,
                     width: 2.6,
@@ -587,17 +764,22 @@ fn util_key<'a, M: Clone + 'a>(
     hover_bg: Color,
     msg: M,
 ) -> Element<'a, M> {
-    button(ms_icon(cp, 17.5, ink))
-        .width(28)
-        .height(26)
+    button(ms_icon_box(cp, 17.5, ink, 26.0, 24.0))
+        .width(26)
+        .height(24)
         .padding(0)
         .style(move |_, status| {
             let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
                 background: hov.then_some(Background::Color(hover_bg)),
                 border: Border {
+                    color: if hov {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.25)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: if hov { 1.0 } else { 0.0 },
                     radius: 8.0.into(),
-                    ..Default::default()
                 },
                 ..Default::default()
             }
@@ -660,6 +842,15 @@ where
         shadow: shadow_col,
         pad_x,
         radius,
+        light: false,
+    };
+    let ps_light = |fill: Color, pad_x: u16, radius: f32| PillStyle {
+        fill,
+        border: dark,
+        shadow: shadow_col,
+        pad_x,
+        radius,
+        light: true,
     };
 
     let (clock_hm, date_str) = local_hm_and_date();
@@ -681,23 +872,31 @@ where
 
     let active_pill = sekai_pill(
         row![
-            container(text(app_letter).size(14).color(white))
-                .width(24)
-                .height(24)
-                .center_x(24)
-                .center_y(24)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(dark)),
-                    border: Border {
-                        radius: 8.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+            container(
+                text(app_letter)
+                    .size(13.5)
+                    .color(white)
+                    .line_height(1.0)
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .align_y(iced::alignment::Vertical::Center),
+            )
+            .width(22)
+            .height(22)
+            .center_x(22)
+            .center_y(22)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(dark)),
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.25),
+                    width: 1.0,
+                    radius: 7.0.into(),
+                },
+                ..Default::default()
+            }),
             container(rule::vertical(2))
-                .height(20)
+                .height(18)
                 .style(move |_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(dark.r, dark.g, dark.b, 0.35))),
+                    background: Some(Background::Color(Color::from_rgba(dark.r, dark.g, dark.b, 0.32))),
                     ..Default::default()
                 }),
             column![
@@ -712,7 +911,7 @@ where
         .spacing(7)
         .align_y(Alignment::Center)
         .into(),
-        ps(mint, 8, 14.0),
+        ps_light(mint, 8, 14.0),
         Some(map_msg(ViewAction::OpenLauncher)),
     );
 
@@ -730,23 +929,24 @@ where
         let play_cp = if extras.media_playing { "\u{E034}" } else { "\u{E037}" };
         let media_pill = sekai_pill(
             row![
-                container(ms_icon(play_cp, 17.0, white))
-                    .width(24)
-                    .height(24)
-                    .center_x(24)
-                    .center_y(24)
+                container(ms_icon_box(play_cp, 16.5, white, 22.0, 22.0))
+                    .width(22)
+                    .height(22)
+                    .center_x(22)
+                    .center_y(22)
                     .style(move |_| container::Style {
                         background: Some(Background::Color(dark)),
                         border: Border {
-                            radius: 8.0.into(),
-                            ..Default::default()
+                            color: Color::from_rgba(1.0, 1.0, 1.0, 0.25),
+                            width: 1.0,
+                            radius: 7.0.into(),
                         },
                         ..Default::default()
                     }),
                 container(rule::vertical(2))
-                    .height(20)
+                    .height(18)
                     .style(move |_| container::Style {
-                        background: Some(Background::Color(Color::from_rgba(dark.r, dark.g, dark.b, 0.35))),
+                        background: Some(Background::Color(Color::from_rgba(dark.r, dark.g, dark.b, 0.32))),
                         ..Default::default()
                     }),
                 column![
@@ -768,7 +968,7 @@ where
             .spacing(7)
             .align_y(Alignment::Center)
             .into(),
-            ps(cyan, 8, 14.0),
+            ps_light(cyan, 8, 14.0),
             Some(map_msg(ViewAction::MediaToggle)),
         );
         left_zone = left_zone.push(media_pill);
@@ -781,7 +981,7 @@ where
             .spacing(6)
             .align_y(Alignment::Center)
             .into(),
-            ps(mint, 10, 14.0),
+            ps_light(mint, 10, 14.0),
             None,
         );
         left_zone = left_zone.push(idle_media);
@@ -848,19 +1048,32 @@ where
             Color::from_rgb8(0xde, 0xf2, 0xef)
         };
         let ws_btn = button(
-            container(text(label).size(if active { 14.5 } else { 12.5 }).color(dark))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(fill)),
-                    border: Border {
-                        radius: 999.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+            iced::widget::Stack::new()
+                .push(
+                    container(
+                        text(label)
+                            .size(if active { 14.5 } else { 12.5 })
+                            .color(dark)
+                            .line_height(1.0)
+                            .align_x(iced::alignment::Horizontal::Center)
+                            .align_y(iced::alignment::Vertical::Center),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+                )
+                .push_under(
+                    Canvas::new(KeycapTextureCanvas {
+                        top_col: mix_col(fill, Color::WHITE, 0.30),
+                        bot_col: mix_col(fill, dark, 0.14),
+                        radius: sz * 0.5,
+                        light_mode: true,
+                        is_circle: true,
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+                ),
         )
         .width(sz)
         .height(sz)
