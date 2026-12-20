@@ -10,15 +10,18 @@ use iced::{
     Rectangle, Shadow, Size, Vector, mouse,
 };
 use std::collections::{HashMap, HashSet};
+use std::process::Command;
 use std::time::{Duration, Instant};
 use wibu_proto::{AppEntry, NiriSnapshot, ThemePalette};
 
 /// Generous width & headroom so the inline album-art media strip + tooltip strip + wave hover never clip.
 pub const DOCK_SZ: (u32, u32) = (1520, 146);
+pub const DOCK_POPUP_SZ: (u32, u32) = (1520, 480);
 pub const DOCK_HOT_STRIP_H: i32 = 12;
 const DOCK_HIDDEN_Y: f32 = 96.0;
 const DOCK_OPEN_SECS: f32 = 0.30;
 const DOCK_CLOSE_SECS: f32 = 0.22;
+const POPUP_OPEN_SECS: f32 = 0.22;
 const AUTO_HIDE_GRACE: Duration = Duration::from_millis(900);
 
 const BASE_KEY: f32 = 42.0;
@@ -47,6 +50,150 @@ const MED_FONT: iced::Font = iced::Font {
     style: iced::font::Style::Normal,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockPopup {
+    None,
+    Clipboard,
+    Timer,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClipEntry {
+    pub id: String,
+    pub preview: String,
+    pub is_image: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerTab {
+    Timer,
+    Stopwatch,
+    Pomodoro,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PomoPhase {
+    Focus,
+    ShortBreak,
+    LongBreak,
+}
+
+impl PomoPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Focus => "Focus",
+            Self::ShortBreak => "Short Break",
+            Self::LongBreak => "Long Break",
+        }
+    }
+
+    pub fn secs(self) -> u64 {
+        match self {
+            Self::Focus => 25 * 60,
+            Self::ShortBreak => 5 * 60,
+            Self::LongBreak => 15 * 60,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DockTimerState {
+    pub tab: TimerTab,
+    // Countdown Timer
+    pub timer_total_secs: u64,
+    pub timer_left_ms: u64,
+    pub timer_running: bool,
+    // Stopwatch
+    pub sw_elapsed_ms: u64,
+    pub sw_running: bool,
+    pub sw_laps: Vec<u64>,
+    // Pomodoro
+    pub pomo_phase: PomoPhase,
+    pub pomo_left_ms: u64,
+    pub pomo_running: bool,
+    pub pomo_completed: u32,
+}
+
+impl Default for DockTimerState {
+    fn default() -> Self {
+        Self {
+            tab: TimerTab::Timer,
+            timer_total_secs: 5 * 60,
+            timer_left_ms: 5 * 60 * 1000,
+            timer_running: false,
+            sw_elapsed_ms: 0,
+            sw_running: false,
+            sw_laps: Vec::new(),
+            pomo_phase: PomoPhase::Focus,
+            pomo_left_ms: PomoPhase::Focus.secs() * 1000,
+            pomo_running: false,
+            pomo_completed: 0,
+        }
+    }
+}
+
+impl DockTimerState {
+    pub fn any_running(&self) -> bool {
+        self.timer_running || self.sw_running || self.pomo_running
+    }
+
+    /// Advances active clocks by `dt_ms`. Returns optional `(summary, body)` notification when a countdown finishes.
+    pub fn advance(&mut self, dt_ms: u64) -> Option<(String, String)> {
+        let mut finished: Option<(String, String)> = None;
+        if self.timer_running {
+            if self.timer_left_ms <= dt_ms {
+                self.timer_left_ms = 0;
+                self.timer_running = false;
+                finished = Some((
+                    "Timer selesai!".into(),
+                    format!("Hitung mundur {} menit telah berakhir.", self.timer_total_secs / 60),
+                ));
+            } else {
+                self.timer_left_ms -= dt_ms;
+            }
+        }
+        if self.sw_running {
+            self.sw_elapsed_ms = self.sw_elapsed_ms.saturating_add(dt_ms);
+        }
+        if self.pomo_running {
+            if self.pomo_left_ms <= dt_ms {
+                self.pomo_running = false;
+                let prev = self.pomo_phase;
+                if prev == PomoPhase::Focus {
+                    self.pomo_completed += 1;
+                    self.pomo_phase = if self.pomo_completed.is_multiple_of(4) {
+                        PomoPhase::LongBreak
+                    } else {
+                        PomoPhase::ShortBreak
+                    };
+                } else {
+                    self.pomo_phase = PomoPhase::Focus;
+                }
+                self.pomo_left_ms = self.pomo_phase.secs() * 1000;
+                finished = Some((
+                    format!("Pomodoro {} selesai!", prev.label()),
+                    format!("Lanjut sesi berikutnya: {}.", self.pomo_phase.label()),
+                ));
+            } else {
+                self.pomo_left_ms -= dt_ms;
+            }
+        }
+        finished
+    }
+
+    pub fn active_short_status(&self) -> Option<String> {
+        if self.timer_running {
+            Some(format_mmss(self.timer_left_ms.div_ceil(1000)))
+        } else if self.pomo_running {
+            Some(format_mmss(self.pomo_left_ms.div_ceil(1000)))
+        } else if self.sw_running {
+            Some(format_mmss(self.sw_elapsed_ms / 1000))
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum DockMsg {
     PointerEnter,
@@ -55,6 +202,22 @@ pub enum DockMsg {
     ToolSearch,
     ToolFiles,
     ToolMcTablet,
+    ToolClipboard,
+    ToolTimer,
+    ClosePopup,
+    ClipRefresh,
+    ClipCopy { id: String, is_image: bool },
+    ClipDelete(String),
+    TimerSelectTab(TimerTab),
+    TimerSetPreset(u64),
+    TimerToggle,
+    TimerReset,
+    SwToggle,
+    SwLap,
+    SwReset,
+    PomoToggle,
+    PomoSkip,
+    PomoReset,
     ClickApp { window_ids: Vec<u64>, launch_id: Option<String> },
     TogglePin,
     MediaToggle,
@@ -79,6 +242,12 @@ pub struct DockState {
     pub hidden: bool,
     pub y_offset: f32,
     pub eq_phase: f32,
+    pub popup: DockPopup,
+    pub popup_y: f32,
+    popup_started: Option<Instant>,
+    pub clip_entries: Vec<ClipEntry>,
+    pub clip_missing: bool,
+    pub timer: DockTimerState,
     lifts: HashMap<String, f32>,
     open_started: Option<Instant>,
     close_started: Option<Instant>,
@@ -100,17 +269,59 @@ impl DockState {
             pinned: false,
             hovering: false,
             hovered_key: None,
-            hidden: false,
+            hidden: true,
             y_offset: DOCK_HIDDEN_Y,
             eq_phase: 0.0,
+            popup: DockPopup::None,
+            popup_y: 0.0,
+            popup_started: None,
+            clip_entries: Vec::new(),
+            clip_missing: false,
+            timer: DockTimerState::default(),
             lifts: HashMap::new(),
-            open_started: Some(Instant::now()),
+            open_started: None,
             close_started: None,
             leave_at: None,
             last_tick: Instant::now(),
             icon_cache: HashMap::new(),
             items: Vec::new(),
         }
+    }
+
+    pub fn surface_size(&self) -> (u32, u32) {
+        if self.popup != DockPopup::None {
+            DOCK_POPUP_SZ
+        } else {
+            DOCK_SZ
+        }
+    }
+
+    pub fn set_popup(&mut self, next: DockPopup) {
+        if self.popup == next {
+            self.popup = DockPopup::None;
+            self.popup_started = None;
+            self.popup_y = 0.0;
+        } else {
+            self.popup = next;
+            self.popup_y = 22.0;
+            self.popup_started = Some(Instant::now());
+            self.start_reveal();
+            if next == DockPopup::Timer {
+                if self.timer.timer_running {
+                    self.timer.tab = TimerTab::Timer;
+                } else if self.timer.pomo_running {
+                    self.timer.tab = TimerTab::Pomodoro;
+                } else if self.timer.sw_running {
+                    self.timer.tab = TimerTab::Stopwatch;
+                }
+            }
+        }
+    }
+
+    pub fn close_popup(&mut self) {
+        self.popup = DockPopup::None;
+        self.popup_started = None;
+        self.popup_y = 0.0;
     }
 
     pub fn clear_icon_cache(&mut self) {
@@ -120,7 +331,12 @@ impl DockState {
     pub fn has_active_animation(&self) -> bool {
         if self.open_started.is_some()
             || self.close_started.is_some()
-            || (!self.pinned && !self.hovering && self.leave_at.is_some() && !self.hidden)
+            || self.popup_started.is_some()
+            || (!self.pinned
+                && self.popup == DockPopup::None
+                && !self.hovering
+                && self.leave_at.is_some()
+                && !self.hidden)
         {
             return true;
         }
@@ -140,7 +356,7 @@ impl DockState {
     }
 
     pub fn start_reveal(&mut self) {
-        if !self.hidden && self.close_started.is_none() {
+        if !self.hidden && self.y_offset <= 0.5 && self.close_started.is_none() {
             return;
         }
         self.hidden = false;
@@ -151,7 +367,7 @@ impl DockState {
     }
 
     pub fn start_hide(&mut self) {
-        if self.pinned || self.hidden || self.close_started.is_some() {
+        if self.pinned || self.popup != DockPopup::None || self.hidden || self.close_started.is_some() {
             return;
         }
         self.open_started = None;
@@ -168,7 +384,7 @@ impl DockState {
     pub fn on_pointer_exit(&mut self) {
         self.hovering = false;
         self.hovered_key = None;
-        if !self.pinned {
+        if !self.pinned && self.popup == DockPopup::None {
             self.leave_at = Some(Instant::now());
         }
     }
@@ -177,7 +393,7 @@ impl DockState {
         self.pinned = !self.pinned;
         if self.pinned {
             self.start_reveal();
-        } else if !self.hovering {
+        } else if !self.hovering && self.popup == DockPopup::None {
             self.leave_at = Some(Instant::now());
         }
     }
@@ -187,6 +403,8 @@ impl DockState {
             "tool:search".to_string(),
             "tool:files".to_string(),
             "tool:mc".to_string(),
+            "tool:clipboard".to_string(),
+            "tool:timer".to_string(),
         ];
         for it in &self.items {
             keys.push(it.key.clone());
@@ -225,6 +443,7 @@ impl DockState {
         }
 
         if !self.pinned
+            && self.popup == DockPopup::None
             && !self.hovering
             && !self.hidden
             && let Some(t_leave) = self.leave_at
@@ -232,6 +451,17 @@ impl DockState {
         {
             self.leave_at = None;
             self.start_hide();
+        }
+
+        if let Some(t0) = self.popup_started {
+            let t = (now.saturating_duration_since(t0).as_secs_f32() / POPUP_OPEN_SECS).clamp(0.0, 1.0);
+            let inv = t - 1.0;
+            let k = 1.0 + 1.45 * inv.powi(3) + 0.45 * inv.powi(2);
+            self.popup_y = (1.0 - k) * 22.0;
+            if t >= 1.0 {
+                self.popup_started = None;
+                self.popup_y = 0.0;
+            }
         }
 
         if let Some(t0) = self.open_started {
@@ -395,6 +625,7 @@ impl DockState {
         let fg = hex_color(&palette.fg);
         let green = hex_color(&palette.green);
         let yellow = hex_color(&palette.yellow);
+        let secondary = hex_color(&palette.secondary);
         let tertiary = hex_color(&palette.tertiary);
 
         let mut bar_row = row![].spacing(4).align_y(Alignment::Center);
@@ -426,6 +657,34 @@ impl DockState {
             rim,
             shadow_col,
             DockMsg::ToolMcTablet,
+        ));
+        let clip_active = self.popup == DockPopup::Clipboard;
+        bar_row = bar_row.push(self.tool_key(
+            "tool:clipboard",
+            "\u{e14d}",
+            if clip_active {
+                v_grad(white, accent_hi)
+            } else {
+                v_grad(mix(secondary, white, 0.32), secondary)
+            },
+            deep,
+            if clip_active { white } else { rim },
+            shadow_col,
+            DockMsg::ToolClipboard,
+        ));
+        let timer_active = self.popup == DockPopup::Timer || self.timer.any_running();
+        bar_row = bar_row.push(self.tool_key(
+            "tool:timer",
+            "\u{e425}",
+            if timer_active {
+                v_grad(mix(green, white, 0.45), green)
+            } else {
+                v_grad(mix(green, white, 0.25), mix(green, deep, 0.15))
+            },
+            deep,
+            if timer_active { white } else { rim },
+            shadow_col,
+            DockMsg::ToolTimer,
         ));
 
         if !self.items.is_empty() {
@@ -645,6 +904,13 @@ impl DockState {
             "tool:search" => Some("Launcher".into()),
             "tool:files" => Some("Files".into()),
             "tool:mc" => Some("MC Tablet".into()),
+            "tool:clipboard" => Some("Clipboard".into()),
+            "tool:timer" => Some(
+                self.timer
+                    .active_short_status()
+                    .map(|t| format!("Timer · {t}"))
+                    .unwrap_or_else(|| "Timer & Pomodoro".into()),
+            ),
             "tool:pin" => Some(if self.pinned { "Pinned" } else { "Auto-Hide" }.into()),
             other => self.items.iter().find(|it| it.key == other).map(|it| {
                 if it.window_ids.len() > 1 {
@@ -655,7 +921,38 @@ impl DockState {
             }),
         });
 
-        let tip_strip: Element<'a, DockMsg> = if let Some(lbl) = hovered_label {
+        let popup_el: Option<Element<'a, DockMsg>> = match self.popup {
+            DockPopup::None => None,
+            DockPopup::Clipboard => Some(self.view_clipboard_popup(
+                primary,
+                accent_hi,
+                on_primary,
+                primary_cont,
+                deep,
+                white,
+                rim,
+                shadow_col,
+                fg,
+            )),
+            DockPopup::Timer => Some(self.view_timer_popup(
+                primary,
+                accent_hi,
+                on_primary,
+                primary_cont,
+                deep,
+                white,
+                rim,
+                shadow_col,
+                fg,
+                green,
+                tertiary,
+            )),
+        };
+
+        let tip_strip: Element<'a, DockMsg> = if let Some(card) = popup_el {
+            let py = self.popup_y;
+            float(card).translate(move |_, _| Vector::new(0.0, py)).into()
+        } else if let Some(lbl) = hovered_label {
             tooltip_pill(lbl, white, rim, shadow_col, deep)
         } else {
             Space::new().height(26.0).into()
@@ -907,6 +1204,519 @@ impl DockState {
             .align_y(iced::alignment::Vertical::Bottom)
             .into()
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn view_clipboard_popup<'a>(
+        &'a self,
+        primary: Color,
+        accent_hi: Color,
+        on_primary: Color,
+        primary_cont: Color,
+        deep: Color,
+        white: Color,
+        rim: Color,
+        shadow_col: Color,
+        fg: Color,
+    ) -> Element<'a, DockMsg> {
+        let icon_btn = |cp: &'static str, msg: DockMsg| -> Element<'a, DockMsg> {
+            button(
+                container(text(cp).font(MS_FONT).size(16.0).color(fg))
+                    .width(28.0)
+                    .height(28.0)
+                    .center_x(28.0)
+                    .center_y(28.0),
+            )
+            .padding(0)
+            .on_press(msg)
+            .style(move |_, st| {
+                let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(if hov {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.16)
+                    } else {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+                    })),
+                    border: Border {
+                        color: Color { a: 0.30, ..primary },
+                        width: 1.0,
+                        radius: 9.0.into(),
+                    },
+                    text_color: fg,
+                    ..Default::default()
+                }
+            })
+            .into()
+        };
+
+        let header = row![
+            Canvas::new(RunDiamondCanvas {
+                mode: RunDotMode::Focused,
+                focused_col: accent_hi,
+                running_col: primary,
+                rim: white,
+            })
+            .width(Length::Fixed(14.0))
+            .height(Length::Fixed(14.0)),
+            text("Clipboard").size(15.0).font(BOLD_FONT).color(white),
+            container(
+                text(format!("{}", self.clip_entries.len()))
+                    .size(10.5)
+                    .font(BOLD_FONT)
+                    .color(on_primary),
+            )
+            .padding([2, 7])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(primary)),
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            Space::new().width(Length::Fill),
+            icon_btn("\u{e5d5}", DockMsg::ClipRefresh),
+            icon_btn("\u{e5cd}", DockMsg::ClosePopup),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center);
+
+        let mut list_col = column![].spacing(5);
+        if self.clip_entries.is_empty() {
+            let msg = if self.clip_missing {
+                "Install cliphist & wl-clipboard untuk riwayat clipboard."
+            } else {
+                "Belum ada teks atau gambar yang disalin."
+            };
+            list_col = list_col.push(
+                container(
+                    text(msg)
+                        .size(12.5)
+                        .font(MED_FONT)
+                        .color(Color { a: 0.72, ..fg }),
+                )
+                .width(Length::Fill)
+                .padding([24, 12])
+                .align_x(Alignment::Center),
+            );
+        } else {
+            for ent in self.clip_entries.iter().take(7) {
+                let copy_msg = DockMsg::ClipCopy {
+                    id: ent.id.clone(),
+                    is_image: ent.is_image,
+                };
+                let del_msg = DockMsg::ClipDelete(ent.id.clone());
+                let badge_glyph = if ent.is_image { "\u{e3f4}" } else { "\u{e14d}" };
+                let preview = compact_name(&ent.preview, 40);
+
+                let copy_btn = button(
+                    row![
+                        text(badge_glyph)
+                            .font(MS_FONT)
+                            .size(15.0)
+                            .color(accent_hi),
+                        text(preview)
+                            .size(12.0)
+                            .font(MED_FONT)
+                            .color(white)
+                            .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([7, 10])
+                .on_press(copy_msg)
+                .style(move |_, st| {
+                    let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        background: Some(Background::Color(if hov {
+                            mix(primary_cont, primary, 0.35)
+                        } else {
+                            Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+                        })),
+                        border: Border {
+                            color: if hov {
+                                accent_hi
+                            } else {
+                                Color { a: 0.25, ..primary }
+                            },
+                            width: 1.0,
+                            radius: 10.0.into(),
+                        },
+                        text_color: white,
+                        ..Default::default()
+                    }
+                });
+
+                let del_btn = button(
+                    container(text("\u{e5cd}").font(MS_FONT).size(14.0).color(fg))
+                        .width(26.0)
+                        .height(30.0)
+                        .center_x(26.0)
+                        .center_y(30.0),
+                )
+                .padding(0)
+                .on_press(del_msg)
+                .style(move |_, st| {
+                    let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        background: Some(Background::Color(if hov {
+                            Color::from_rgba(0.95, 0.35, 0.45, 0.35)
+                        } else {
+                            Color::TRANSPARENT
+                        })),
+                        border: Border {
+                            radius: 8.0.into(),
+                            ..Default::default()
+                        },
+                        text_color: fg,
+                        ..Default::default()
+                    }
+                });
+
+                list_col = list_col.push(
+                    row![copy_btn, del_btn]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                );
+            }
+        }
+
+        enamel_popup_shell(
+            412.0,
+            column![header, list_col].spacing(10).into(),
+            accent_hi,
+            primary_cont,
+            deep,
+            white,
+            rim,
+            shadow_col,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn view_timer_popup<'a>(
+        &'a self,
+        primary: Color,
+        accent_hi: Color,
+        on_primary: Color,
+        primary_cont: Color,
+        deep: Color,
+        white: Color,
+        rim: Color,
+        shadow_col: Color,
+        fg: Color,
+        green: Color,
+        tertiary: Color,
+    ) -> Element<'a, DockMsg> {
+        let tab_btn = |tab: TimerTab, glyph: &'static str, label: &'static str| -> Element<'a, DockMsg> {
+            let active = self.timer.tab == tab;
+            button(
+                row![
+                    text(glyph)
+                        .font(MS_FONT)
+                        .size(15.0)
+                        .color(if active { on_primary } else { accent_hi }),
+                    text(label)
+                        .size(12.0)
+                        .font(BOLD_FONT)
+                        .color(if active { on_primary } else { fg }),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 11])
+            .on_press(DockMsg::TimerSelectTab(tab))
+            .style(move |_, st| {
+                let hov = matches!(st, button::Status::Hovered);
+                button::Style {
+                    background: Some(if active {
+                        v_grad(accent_hi, primary)
+                    } else if hov {
+                        Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))
+                    } else {
+                        Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.05))
+                    }),
+                    border: Border {
+                        color: if active {
+                            white
+                        } else {
+                            Color { a: 0.28, ..primary }
+                        },
+                        width: 1.2,
+                        radius: 11.0.into(),
+                    },
+                    text_color: fg,
+                    ..Default::default()
+                }
+            })
+            .into()
+        };
+
+        let close_btn = button(
+            container(text("\u{e5cd}").font(MS_FONT).size(16.0).color(fg))
+                .width(28.0)
+                .height(28.0)
+                .center_x(28.0)
+                .center_y(28.0),
+        )
+        .padding(0)
+        .on_press(DockMsg::ClosePopup)
+        .style(move |_, st| {
+            let hov = matches!(st, button::Status::Hovered);
+            button::Style {
+                background: Some(Background::Color(if hov {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.16)
+                } else {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+                })),
+                border: Border {
+                    color: Color { a: 0.30, ..primary },
+                    width: 1.0,
+                    radius: 9.0.into(),
+                },
+                text_color: fg,
+                ..Default::default()
+            }
+        });
+
+        let header = row![
+            tab_btn(TimerTab::Timer, "\u{e425}", "Timer"),
+            tab_btn(TimerTab::Stopwatch, "\u{e190}", "Stopwatch"),
+            tab_btn(TimerTab::Pomodoro, "\u{eb3e}", "Pomodoro"),
+            Space::new().width(Length::Fill),
+            close_btn,
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let action_btn = |glyph: &'static str,
+                          label: &'static str,
+                          accent: bool,
+                          msg: DockMsg|
+         -> Element<'a, DockMsg> {
+            button(
+                row![
+                    text(glyph)
+                        .font(MS_FONT)
+                        .size(17.0)
+                        .color(if accent { on_primary } else { fg }),
+                    text(label)
+                        .size(13.0)
+                        .font(BOLD_FONT)
+                        .color(if accent { on_primary } else { white }),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 16])
+            .on_press(msg)
+            .style(move |_, st| {
+                let hov = matches!(st, button::Status::Hovered);
+                button::Style {
+                    background: Some(if accent {
+                        v_grad(if hov { white } else { accent_hi }, primary)
+                    } else if hov {
+                        Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16))
+                    } else {
+                        Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))
+                    }),
+                    border: Border {
+                        color: if accent {
+                            white
+                        } else {
+                            Color { a: 0.35, ..primary }
+                        },
+                        width: 1.3,
+                        radius: 12.0.into(),
+                    },
+                    text_color: fg,
+                    ..Default::default()
+                }
+            })
+            .into()
+        };
+
+        let body: Element<'a, DockMsg> = match self.timer.tab {
+            TimerTab::Timer => {
+                let readout = format_mmss(self.timer.timer_left_ms.div_ceil(1000));
+                let mut presets = row![].spacing(6).align_y(Alignment::Center);
+                for mins in [1_u64, 5, 10, 15, 25, 45] {
+                    let sel = self.timer.timer_total_secs == mins * 60;
+                    presets = presets.push(
+                        button(
+                            text(format!("{mins}m"))
+                                .size(11.5)
+                                .font(BOLD_FONT)
+                                .color(if sel { deep } else { fg }),
+                        )
+                        .padding([5, 9])
+                        .on_press(DockMsg::TimerSetPreset(mins))
+                        .style(move |_, st| {
+                            let hov = matches!(st, button::Status::Hovered);
+                            button::Style {
+                                background: Some(if sel {
+                                    v_grad(mix(green, white, 0.35), green)
+                                } else if hov {
+                                    Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.15))
+                                } else {
+                                    Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))
+                                }),
+                                border: Border {
+                                    color: if sel {
+                                        white
+                                    } else {
+                                        Color { a: 0.25, ..primary }
+                                    },
+                                    width: 1.0,
+                                    radius: 9.0.into(),
+                                },
+                                text_color: fg,
+                                ..Default::default()
+                            }
+                        }),
+                    );
+                }
+
+                column![
+                    text(readout)
+                        .size(48.0)
+                        .font(BOLD_FONT)
+                        .color(if self.timer.timer_running { white } else { accent_hi }),
+                    presets,
+                    row![
+                        action_btn(
+                            if self.timer.timer_running { "\u{e034}" } else { "\u{e037}" },
+                            if self.timer.timer_running { "Pause" } else { "Start" },
+                            true,
+                            DockMsg::TimerToggle,
+                        ),
+                        action_btn("\u{e5d5}", "Reset", false, DockMsg::TimerReset),
+                    ]
+                    .spacing(10),
+                ]
+                .spacing(12)
+                .align_x(Alignment::Center)
+                .into()
+            }
+            TimerTab::Stopwatch => {
+                let readout = format_sw(self.timer.sw_elapsed_ms);
+                let mut col = column![
+                    text(readout)
+                        .size(46.0)
+                        .font(BOLD_FONT)
+                        .color(if self.timer.sw_running { white } else { accent_hi }),
+                    row![
+                        action_btn(
+                            if self.timer.sw_running { "\u{e034}" } else { "\u{e037}" },
+                            if self.timer.sw_running { "Pause" } else { "Start" },
+                            true,
+                            DockMsg::SwToggle,
+                        ),
+                        action_btn("\u{e153}", "Lap", false, DockMsg::SwLap),
+                        action_btn("\u{e5d5}", "Reset", false, DockMsg::SwReset),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(12)
+                .align_x(Alignment::Center);
+
+                if !self.timer.sw_laps.is_empty() {
+                    let mut laps_row = row![].spacing(6).align_y(Alignment::Center);
+                    let total = self.timer.sw_laps.len();
+                    for (idx, ms) in self.timer.sw_laps.iter().rev().take(3).enumerate() {
+                        let lap_num = total - idx;
+                        laps_row = laps_row.push(
+                            container(
+                                text(format!("#{lap_num} {}", format_sw(*ms)))
+                                    .size(11.0)
+                                    .font(MED_FONT)
+                                    .color(white),
+                            )
+                            .padding([4, 9])
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(Color::from_rgba(
+                                    1.0, 1.0, 1.0, 0.08,
+                                ))),
+                                border: Border {
+                                    color: Color { a: 0.30, ..primary },
+                                    width: 1.0,
+                                    radius: 9.0.into(),
+                                },
+                                ..Default::default()
+                            }),
+                        );
+                    }
+                    col = col.push(laps_row);
+                }
+                col.into()
+            }
+            TimerTab::Pomodoro => {
+                let readout = format_mmss(self.timer.pomo_left_ms.div_ceil(1000));
+                let phase_col = match self.timer.pomo_phase {
+                    PomoPhase::Focus => primary,
+                    PomoPhase::ShortBreak => green,
+                    PomoPhase::LongBreak => tertiary,
+                };
+                let badge = container(
+                    text(format!(
+                        "{}  ·  {} sesi selesai",
+                        self.timer.pomo_phase.label(),
+                        self.timer.pomo_completed
+                    ))
+                    .size(11.5)
+                    .font(BOLD_FONT)
+                    .color(deep),
+                )
+                .padding([4, 12])
+                .style(move |_| container::Style {
+                    background: Some(v_grad(mix(phase_col, white, 0.35), phase_col)),
+                    border: Border {
+                        color: white,
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    ..Default::default()
+                });
+
+                column![
+                    badge,
+                    text(readout)
+                        .size(48.0)
+                        .font(BOLD_FONT)
+                        .color(if self.timer.pomo_running { white } else { accent_hi }),
+                    row![
+                        action_btn(
+                            if self.timer.pomo_running { "\u{e034}" } else { "\u{e037}" },
+                            if self.timer.pomo_running { "Pause" } else { "Focus" },
+                            true,
+                            DockMsg::PomoToggle,
+                        ),
+                        action_btn("\u{e044}", "Skip", false, DockMsg::PomoSkip),
+                        action_btn("\u{e5d5}", "Reset", false, DockMsg::PomoReset),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(10)
+                .align_x(Alignment::Center)
+                .into()
+            }
+        };
+
+        enamel_popup_shell(
+            394.0,
+            column![header, body]
+                .spacing(14)
+                .align_x(Alignment::Center)
+                .into(),
+            accent_hi,
+            primary_cont,
+            deep,
+            white,
+            rim,
+            shadow_col,
+        )
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1093,4 +1903,172 @@ fn v_grad(top: Color, bot: Color) -> Background {
             .add_stop(0.0, top)
             .add_stop(1.0, bot),
     ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enamel_popup_shell<'a>(
+    width: f32,
+    content: Element<'a, DockMsg>,
+    accent_hi: Color,
+    primary_cont: Color,
+    deep: Color,
+    white: Color,
+    rim: Color,
+    shadow_col: Color,
+) -> Element<'a, DockMsg> {
+    let inner = container(content)
+        .width(width)
+        .padding([14, 16])
+        .style(move |_| container::Style {
+            background: Some(v_grad(mix(primary_cont, deep, 0.36), deep)),
+            border: Border {
+                color: Color { a: 0.45, ..accent_hi },
+                width: 1.3,
+                radius: 20.0.into(),
+            },
+            ..Default::default()
+        });
+
+    container(inner)
+        .padding(3.5)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(white)),
+            border: Border {
+                color: rim,
+                width: 2.6,
+                radius: 24.0.into(),
+            },
+            shadow: Shadow {
+                color: shadow_col,
+                offset: Vector::new(0.0, 5.0),
+                blur_radius: 0.0,
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+pub fn format_mmss(total_secs: u64) -> String {
+    let h = total_secs / 3600;
+    let m = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    if h > 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+pub fn format_sw(ms: u64) -> String {
+    let tenths = (ms / 100) % 10;
+    let secs = (ms / 1000) % 60;
+    let mins = (ms / 60_000) % 60;
+    let hrs = ms / 3_600_000;
+    if hrs > 0 {
+        format!("{hrs:02}:{mins:02}:{secs:02}.{tenths}")
+    } else {
+        format!("{mins:02}:{secs:02}.{tenths}")
+    }
+}
+
+pub fn parse_cliphist_output(raw: &str) -> Vec<ClipEntry> {
+    raw.lines()
+        .filter_map(|line| {
+            let (id, rest) = line.split_once('\t')?;
+            let id = id.trim().to_string();
+            let preview_raw = rest.trim();
+            if id.is_empty() || preview_raw.is_empty() {
+                return None;
+            }
+            let is_image = preview_raw.starts_with("[[ binary data");
+            let preview = if is_image {
+                preview_raw
+                    .trim_start_matches("[[")
+                    .trim_end_matches("]]")
+                    .trim()
+                    .to_string()
+            } else {
+                preview_raw.replace(['\r', '\n'], " ")
+            };
+            Some(ClipEntry {
+                id,
+                preview,
+                is_image,
+            })
+        })
+        .take(24)
+        .collect()
+}
+
+pub fn load_cliphist_sync() -> Result<Vec<ClipEntry>, ()> {
+    let out = Command::new("cliphist").arg("list").output().map_err(|_| ())?;
+    if !out.status.success() {
+        return Err(());
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    Ok(parse_cliphist_output(&raw))
+}
+
+pub fn copy_cliphist_entry(id: &str, is_image: bool) {
+    if is_image {
+        let _ = Command::new("sh")
+            .args([
+                "-c",
+                "f=$(mktemp) && cliphist decode \"$1\" > \"$f\" && t=$(file -b --mime-type \"$f\" 2>/dev/null); \
+                 case \"$t\" in image/*) ;; *) t=image/png;; esac; wl-copy --type \"$t\" < \"$f\"; rm -f \"$f\"",
+                "sh",
+                id,
+            ])
+            .spawn();
+    } else {
+        let _ = Command::new("sh")
+            .args(["-c", "cliphist decode \"$1\" | wl-copy", "sh", id])
+            .spawn();
+    }
+}
+
+pub fn delete_cliphist_entry(id: &str) {
+    let _ = Command::new("sh")
+        .args(["-c", "printf '%s\\t\\n' \"$1\" | cliphist delete", "sh", id])
+        .spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_cliphist_text_and_binary_entries() {
+        let sample = "42\thello world\n41\t[[ binary data 120 KiB png 800x600 ]]\n";
+        let list = parse_cliphist_output(sample);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "42");
+        assert!(!list[0].is_image);
+        assert_eq!(list[0].preview, "hello world");
+        assert_eq!(list[1].id, "41");
+        assert!(list[1].is_image);
+        assert!(list[1].preview.contains("binary data"));
+    }
+
+    #[test]
+    fn timer_countdown_and_pomodoro_advance() {
+        let mut t = DockTimerState {
+            timer_total_secs: 60,
+            timer_left_ms: 2000,
+            timer_running: true,
+            ..Default::default()
+        };
+        assert!(t.advance(1000).is_none());
+        assert_eq!(t.timer_left_ms, 1000);
+        let done = t.advance(1000);
+        assert!(done.is_some());
+        assert!(!t.timer_running);
+
+        t.pomo_left_ms = 500;
+        t.pomo_running = true;
+        let pomo_done = t.advance(500);
+        assert!(pomo_done.is_some());
+        assert_eq!(t.pomo_completed, 1);
+        assert_eq!(t.pomo_phase, PomoPhase::ShortBreak);
+    }
 }

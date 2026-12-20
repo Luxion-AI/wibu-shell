@@ -40,7 +40,7 @@ cargo build --release --manifest-path "$ROOT/Cargo.toml" --workspace
 
 echo "[2/4] Installing binaries to $BIN_DIR..."
 mkdir -p "$BIN_DIR" "$UNIT_DIR" "${CFG_DIR}/wibu-shell"
-for bin in wibud wibu-ctl wibu-ui wibu-setup; do
+for bin in wibud wibu-ctl wibu-ui wibu-lock wibu-setup; do
     install -Dm755 "$ROOT/target/release/$bin" "$BIN_DIR/$bin"
 done
 
@@ -74,3 +74,4 @@ echo "  wibu-setup sync --dry-run    # preview dotfiles from repo"
 echo "  wibu-setup sync              # apply dotfiles to ~/.config/*"
 echo "  wibu-setup update --sync     # pull from Luxion-AI/wibu-shell & sync"
 echo "  wibu-ui                      # launch Iced 2.5D Control Hub"
+echo "  wibu-lock                    # lock screen (native Wayland + PAM)"

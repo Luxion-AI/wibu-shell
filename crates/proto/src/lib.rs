@@ -33,6 +33,21 @@ pub enum Request {
     ThemeSync,
     LauncherList,
     LauncherLaunch { id: String },
+    NotifySend {
+        app_name: String,
+        summary: String,
+        body: String,
+        urgency: u8,
+        expire_ms: i32,
+    },
+    NotifyList,
+    NotifyDismiss { id: u32 },
+    NotifyClear,
+    NotifySetDnd { enabled: bool },
+    PolkitStatus,
+    PolkitRespond { cookie: String, response: String },
+    PolkitCancel { cookie: String },
+    PolkitDemo,
     UiShow { panel: String, title: Option<String>, value: Option<u8> },
     UiClose { panel: Option<String> },
 }
@@ -45,8 +60,46 @@ pub enum Response {
     LaptopStatus(LaptopStatus),
     ThemePalette(ThemePalette),
     LauncherApps { apps: Vec<AppEntry> },
+    Notifications(NotificationSnapshot),
+    PolkitStatus { prompt: Option<PolkitPromptInfo> },
     Ok { message: String },
     Error { message: String },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NotificationItem {
+    pub id: u32,
+    pub app_name: String,
+    pub app_icon: String,
+    pub summary: String,
+    pub body: String,
+    /// 0 = low, 1 = normal, 2 = critical
+    pub urgency: u8,
+    /// Unix epoch seconds
+    pub timestamp: u64,
+    /// Timeout in milliseconds (`<= 0` means default 5000ms)
+    pub expire_ms: i32,
+    pub read: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NotificationSnapshot {
+    pub dnd: bool,
+    pub items: Vec<NotificationItem>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PolkitPromptInfo {
+    pub cookie: String,
+    pub action_id: String,
+    pub message: String,
+    pub icon_name: String,
+    pub user: String,
+    pub prompt: String,
+    pub echo_on: bool,
+    pub failed: bool,
+    pub error: String,
+    pub busy: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,5 +301,34 @@ impl Default for ThemePalette {
             light_accent: "#9cf1ef".into(),
             is_dark: true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polkit_status_response_serializes_some_and_none() {
+        let none_resp = Response::PolkitStatus { prompt: None };
+        let j1 = serde_json::to_string(&none_resp).expect("serialize none");
+        let r1: Response = serde_json::from_str(&j1).expect("deserialize none");
+        assert!(matches!(r1, Response::PolkitStatus { prompt: None }));
+
+        let some_resp = Response::PolkitStatus {
+            prompt: Some(PolkitPromptInfo {
+                cookie: "c1".into(),
+                user: "luxion".into(),
+                ..Default::default()
+            }),
+        };
+        let j2 = serde_json::to_string(&some_resp).expect("serialize some");
+        let r2: Response = serde_json::from_str(&j2).expect("deserialize some");
+        assert!(matches!(
+            r2,
+            Response::PolkitStatus {
+                prompt: Some(PolkitPromptInfo { cookie, .. })
+            } if cookie == "c1"
+        ));
     }
 }

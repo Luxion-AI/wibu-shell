@@ -1,9 +1,13 @@
 mod apps;
 mod hardware;
 mod niri;
+mod notifications;
+mod polkit;
 mod theming;
 
 use anyhow::Result;
+use notifications::NotifyStore;
+use polkit::PolkitStore;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Instant;
@@ -11,6 +15,14 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::RwLock;
 use wibu_proto::{NiriSnapshot, Request, Response, daemon_socket_path, ui_socket_path};
+
+#[derive(Clone)]
+struct DaemonCtx {
+    niri: Arc<RwLock<NiriSnapshot>>,
+    notifs: Arc<RwLock<NotifyStore>>,
+    polkit: Arc<RwLock<PolkitStore>>,
+    started: Instant,
+}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -22,15 +34,21 @@ async fn main() -> Result<()> {
     let _ = std::fs::remove_file(&sock_path);
     let listener = UnixListener::bind(&sock_path)?;
 
-    let started = Instant::now();
-    let niri_state = Arc::new(RwLock::new(NiriSnapshot::default()));
-    tokio::spawn(niri::run_event_loop(niri_state.clone()));
+    let ctx = DaemonCtx {
+        niri: Arc::new(RwLock::new(NiriSnapshot::default())),
+        notifs: Arc::new(RwLock::new(NotifyStore::load())),
+        polkit: Arc::new(RwLock::new(PolkitStore::default())),
+        started: Instant::now(),
+    };
+    tokio::spawn(niri::run_event_loop(ctx.niri.clone()));
+    tokio::spawn(notifications::run_dbus_service(ctx.notifs.clone()));
+    tokio::spawn(polkit::run_polkit_agent(ctx.polkit.clone()));
 
     loop {
         let (stream, _) = listener.accept().await?;
-        let st = niri_state.clone();
+        let c = ctx.clone();
         tokio::spawn(async move {
-            let _ = handle_client(stream, st, started).await;
+            let _ = handle_client(stream, c).await;
         });
     }
 }
@@ -65,13 +83,13 @@ async fn forward_to_ui(req: &Request) -> Response {
     }
 }
 
-async fn dispatch(req: Request, niri_state: &Arc<RwLock<NiriSnapshot>>, started: Instant) -> Response {
+async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
     match req {
         Request::Ping => Response::Pong {
             version: env!("CARGO_PKG_VERSION").into(),
-            uptime_secs: started.elapsed().as_secs(),
+            uptime_secs: ctx.started.elapsed().as_secs(),
         },
-        Request::NiriSnapshot => Response::NiriSnapshot(niri_state.read().await.clone()),
+        Request::NiriSnapshot => Response::NiriSnapshot(ctx.niri.read().await.clone()),
         Request::NiriFocusWorkspace { id } => {
             match niri::send_action(json!({ "FocusWorkspace": { "reference": { "Id": id } } })).await {
                 Ok(()) => Response::Ok { message: "focused workspace".into() },
@@ -157,15 +175,64 @@ async fn dispatch(req: Request, niri_state: &Arc<RwLock<NiriSnapshot>>, started:
                 message: format!("launched {}", entry.name),
             }
         }
+        Request::NotifySend {
+            app_name,
+            summary,
+            body,
+            urgency,
+            expire_ms,
+        } => {
+            let (id, show_toast) = {
+                let mut st = ctx.notifs.write().await;
+                let id = st.push(0, app_name, String::new(), summary, body, urgency, expire_ms);
+                (id, !st.dnd || urgency >= 2)
+            };
+            if show_toast {
+                tokio::spawn(notifications::trigger_ui_notify());
+            }
+            Response::Ok {
+                message: format!("notification #{id}"),
+            }
+        }
+        Request::NotifyList => Response::Notifications(ctx.notifs.read().await.snapshot()),
+        Request::NotifyDismiss { id } => {
+            ctx.notifs.write().await.dismiss(id);
+            Response::Notifications(ctx.notifs.read().await.snapshot())
+        }
+        Request::NotifyClear => {
+            ctx.notifs.write().await.clear();
+            Response::Notifications(ctx.notifs.read().await.snapshot())
+        }
+        Request::NotifySetDnd { enabled } => {
+            ctx.notifs.write().await.set_dnd(enabled);
+            Response::Notifications(ctx.notifs.read().await.snapshot())
+        }
+        Request::PolkitStatus => Response::PolkitStatus {
+            prompt: ctx.polkit.read().await.current(),
+        },
+        Request::PolkitRespond { cookie, response } => {
+            match polkit::respond(&ctx.polkit, &cookie, response).await {
+                Ok(message) => Response::Ok { message },
+                Err(message) => Response::Error { message },
+            }
+        }
+        Request::PolkitCancel { cookie } => {
+            ctx.polkit.write().await.cancel_cookie(&cookie);
+            tokio::spawn(polkit::trigger_ui_polkit(false));
+            Response::Ok {
+                message: "cancelled".into(),
+            }
+        }
+        Request::PolkitDemo => {
+            let info = ctx.polkit.write().await.start_demo();
+            tokio::spawn(polkit::trigger_ui_polkit(true));
+            Response::PolkitStatus { prompt: Some(info) }
+        }
         req @ (Request::UiShow { .. } | Request::UiClose { .. }) => forward_to_ui(&req).await,
     }
 }
 
-async fn handle_client(
-    stream: UnixStream,
-    niri_state: Arc<RwLock<NiriSnapshot>>,
-    started: Instant,
-) -> Result<()> {
+async fn handle_client(stream: UnixStream, ctx: DaemonCtx) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut lines = BufReader::new(reader).lines();
     while let Some(line) = lines.next_line().await? {
@@ -174,7 +241,7 @@ async fn handle_client(
             continue;
         }
         let resp = match serde_json::from_str::<Request>(trimmed) {
-            Ok(req) => dispatch(req, &niri_state, started).await,
+            Ok(req) => dispatch(req, &ctx).await,
             Err(e) => Response::Error {
                 message: format!("invalid request: {e}"),
             },

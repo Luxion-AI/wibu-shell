@@ -5,6 +5,7 @@ members = [
     "crates/daemon",
     "crates/ctl",
     "crates/ui",
+    "crates/lock",
     "crates/setup",
 ]
 

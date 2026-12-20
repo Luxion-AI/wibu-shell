@@ -7,9 +7,11 @@ mod hub_screen;
 mod ipc;
 mod launcher;
 mod mc_tablet;
+mod notify;
 mod phone_math;
 mod phone_renderer;
 mod phone_screen;
+mod polkit;
 mod power_screen;
 mod ptero;
 mod sticker_ui;
@@ -36,7 +38,7 @@ use ptero::{Job, JobResult, StreamEvent, run_stream};
 use std::process::Command;
 use std::time::Duration;
 use sticker_ui::{BarPopup, BarViewArgs, OsdState, PowerAction, ViewAction, view_bar, view_osd};
-use wibu_proto::{AppEntry, LaptopStatus, NiriSnapshot, Request, ThemePalette};
+use wibu_proto::{AppEntry, LaptopStatus, NiriSnapshot, NotificationSnapshot, Request, ThemePalette};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum UiMode {
@@ -216,6 +218,7 @@ struct WibuApp {
     laptop: LaptopStatus,
     niri: NiriSnapshot,
     extras: DesktopExtras,
+    notifications: NotificationSnapshot,
     active_icon: ActiveAppIcon,
     bar_popup: BarPopup,
     launcher: LauncherState,
@@ -304,6 +307,7 @@ impl WibuApp {
                 laptop,
                 niri,
                 extras,
+                notifications: NotificationSnapshot::default(),
                 active_icon: ActiveAppIcon::None,
                 bar_popup: BarPopup::None,
                 launcher,
@@ -840,6 +844,9 @@ impl WibuApp {
                     let _ = Command::new("wibu-ui").arg("powermenu").spawn();
                     Task::none()
                 }
+                ViewAction::NotifyToggleDnd
+                | ViewAction::NotifyClear
+                | ViewAction::NotifyDismiss(_) => Task::none(),
                 ViewAction::Close => {
                     if matches!(self.mode, UiMode::PowerMenu) {
                         self.power.start_close_animation();
@@ -972,6 +979,7 @@ impl WibuApp {
                     laptop: &self.laptop,
                     niri: &self.niri,
                     extras: &self.extras,
+                    notifications: &self.notifications,
                     active_icon: &self.active_icon,
                     album_art: None,
                     eq_phase: self.eq_phase,
@@ -1264,40 +1272,23 @@ fn mc_ws_standalone() -> impl iced::futures::Stream<Item = Message> {
 pub(crate) fn run_desktop_cmd(cmd: &str) {
     match cmd {
         "screenshot" => {
-            // Use SekaiPop's exact region screenshot command first, fallback to grim+slurp+wl-copy.
-            let _ = Command::new("sh")
-                .args([
-                    "-c",
-                    "qs -c sekaipop ipc call region screenshot || (dir=\"$HOME/Pictures/Screenshots\"; mkdir -p \"$dir\"; f=\"$dir/$(date +%Y-%m-%d_%H-%M-%S).png\"; grim -g \"$(slurp)\" \"$f\" && wl-copy < \"$f\")",
-                ])
-                .spawn();
+            let _ = Command::new("wibu-ctl").arg("screenshot").spawn().or_else(|_| {
+                Command::new("qs")
+                    .args(["-c", "sekaipop", "ipc", "call", "region", "screenshot"])
+                    .spawn()
+            });
         }
         "picker" => {
-            let _ = Command::new("sh")
-                .args([
-                    "-c",
-                    "sh \"$HOME/sekaipop-niri/sekaipop/scripts/niri/pick-color.sh\" copy || hyprpicker -a",
-                ])
-                .spawn();
+            let _ = Command::new("wibu-ctl").arg("pick-color").spawn();
         }
         "record" => {
-            let _ = Command::new("sh")
-                .args([
-                    "-c",
-                    "qs -c sekaipop ipc call region toggleRecord || (pkill -INT wf-recorder || (dir=\"$HOME/Videos/Recordings\"; mkdir -p \"$dir\"; g=$(slurp) && wf-recorder -g \"$g\" -f \"$dir/$(date +%Y-%m-%d_%H-%M-%S).mp4\"))",
-                ])
-                .spawn();
+            let _ = Command::new("wibu-ctl").arg("record").spawn();
         }
         "overview" => {
             let _ = Command::new("niri").args(["msg", "action", "toggle-overview"]).spawn();
         }
         "wallpapers" => {
-            let _ = Command::new("sh")
-                .args([
-                    "-c",
-                    "qs -c sekaipop ipc call wallpaperpicker toggle || skwd-wall",
-                ])
-                .spawn();
+            let _ = Command::new("wibu-ctl").arg("wallpaper").spawn();
         }
         "lock" => run_power_action(PowerAction::Lock),
         "monitor" => run_power_action(PowerAction::Monitor),
@@ -1308,11 +1299,13 @@ pub(crate) fn run_desktop_cmd(cmd: &str) {
 pub(crate) fn run_power_action(act: PowerAction) {
     match act {
         PowerAction::Lock => {
-            let qs = Command::new("qs")
-                .args(["-c", "sekaipop", "ipc", "call", "lock", "lock"])
-                .status();
-            if qs.map(|s| !s.success()).unwrap_or(true) {
-                let _ = Command::new("loginctl").arg("lock-session").spawn();
+            if Command::new("wibu-lock").spawn().is_err() {
+                let qs = Command::new("qs")
+                    .args(["-c", "sekaipop", "ipc", "call", "lock", "lock"])
+                    .status();
+                if qs.map(|s| !s.success()).unwrap_or(true) {
+                    let _ = Command::new("loginctl").arg("lock-session").spawn();
+                }
             }
         }
         PowerAction::Sleep => {

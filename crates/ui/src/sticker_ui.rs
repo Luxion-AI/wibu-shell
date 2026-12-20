@@ -9,7 +9,7 @@ use iced::{
     Rectangle, Shadow, Size, Vector,
 };
 use std::time::Instant;
-use wibu_proto::{LaptopStatus, NiriSnapshot, ThemePalette};
+use wibu_proto::{LaptopStatus, NiriSnapshot, NotificationSnapshot, ThemePalette};
 
 #[derive(Debug, Clone, Copy)]
 pub enum PowerAction {
@@ -31,6 +31,7 @@ pub enum BarPopup {
     Weather,
     Resources,
     Battery,
+    Notifications,
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +54,9 @@ pub enum ViewAction {
     OpenLauncher,
     OpenHub,
     OpenPowerMenu,
+    NotifyToggleDnd,
+    NotifyClear,
+    NotifyDismiss(u32),
     Close,
 }
 
@@ -723,6 +727,7 @@ pub struct BarViewArgs<'a> {
     pub laptop: &'a LaptopStatus,
     pub niri: &'a NiriSnapshot,
     pub extras: &'a DesktopExtras,
+    pub notifications: &'a NotificationSnapshot,
     pub active_icon: &'a ActiveAppIcon,
     pub album_art: Option<&'a iced::widget::image::Handle>,
     pub eq_phase: f32,
@@ -1455,6 +1460,27 @@ fn build_bar_popup<'a, M: Clone + 'a>(
             );
             Some(container(card).width(Length::Fill).align_x(Alignment::End).padding(iced::Padding { top: 0.0, right: 10.0, bottom: 0.0, left: 0.0 }).into())
         }
+        BarPopup::Notifications => {
+            let card = crate::notify::view_notify_history(
+                args.palette,
+                args.notifications,
+                map_msg(ViewAction::NotifyToggleDnd),
+                map_msg(ViewAction::NotifyClear),
+                move |id| map_msg(ViewAction::NotifyDismiss(id)),
+            );
+            Some(
+                container(card)
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 80.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    })
+                    .into(),
+            )
+        }
     }
 }
 
@@ -1493,6 +1519,7 @@ where
         laptop,
         niri,
         extras,
+        notifications,
         active_icon,
         album_art,
         eq_phase,
@@ -1860,6 +1887,20 @@ where
             util_key(rec_cp, if extras.recording { coral } else { white }, rec_lit, tool_hover, map_msg(ViewAction::RunCommand("record"))),
             util_key("\u{E1BC}", white, None, tool_hover, map_msg(ViewAction::RunCommand("wallpapers"))),
             util_key("\u{E9B0}", white, None, tool_hover, map_msg(ViewAction::RunCommand("overview"))),
+            util_key(
+                if notifications.dnd { "\u{e7f6}" } else { "\u{e7f4}" },
+                if notifications.dnd {
+                    rose
+                } else if !notifications.items.is_empty() {
+                    amber
+                } else {
+                    white
+                },
+                (*popup == BarPopup::Notifications)
+                    .then_some(Color::from_rgba(mint.r, mint.g, mint.b, 0.30)),
+                tool_hover,
+                map_msg(ViewAction::ToggleBarPopup(BarPopup::Notifications)),
+            ),
             util_key("\u{E5C3}", mint, None, tool_hover, map_msg(ViewAction::OpenLauncher)),
             util_key("\u{E429}", mint, None, tool_hover, map_msg(ViewAction::OpenHub)),
             util_key("\u{F8C7}", rose, None, Color::from_rgba(rose.r, rose.g, rose.b, 0.22), map_msg(ViewAction::OpenPowerMenu)),
