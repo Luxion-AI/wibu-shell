@@ -499,27 +499,30 @@ impl McTabletState {
         if !self.tilt_3d || self.flat_mode || self.open_started.is_some() || self.close_started.is_some() {
             return;
         }
-        // Subtle magnetic parallax & extruded 3D side-wall peek based on cursor position
-        // while keeping the actual live native UI 100% sharp and unchanged!
+        // Subtle 3D metallic side-wall & shadow peek while keeping the interactive tablet face
+        // 100% stationary — zero hitbox drift, zero hover oscillation/jitter on tabs or edge buttons!
         let cx = TAB_LEFT + TAB_W * 0.5;
         let cy = TAB_REST_TOP + TAB_H * 0.5;
         let nx = ((pt.x - cx) / (TAB_W * 0.5)).clamp(-1.0, 1.0);
         let ny = ((pt.y - cy) / (TAB_H * 0.5)).clamp(-1.0, 1.0);
         let dz = |v: f32| -> f32 {
             let a = v.abs();
-            if a <= 0.35 {
+            if a <= 0.42 {
                 0.0
             } else {
-                ((a - 0.35) / 0.65).clamp(0.0, 1.0) * v.signum()
+                ((a - 0.42) / 0.58).clamp(0.0, 1.0) * v.signum()
             }
         };
-        let tx = dz(nx);
-        let ty = dz(ny);
-        // Side wall peeks on the opposite side of where the cursor leans, giving authentic 3D depth.
-        self.target_side_x = -tx * 15.0;
-        self.target_side_y = -ty * 10.0;
-        self.target_x_shift = tx * 8.0;
-        self.target_tilt_y = ty * 5.0;
+        let next_sx = -dz(nx) * 14.0;
+        let next_sy = -dz(ny) * 9.0;
+        if (next_sx - self.target_side_x).abs() > 0.35 {
+            self.target_side_x = next_sx;
+        }
+        if (next_sy - self.target_side_y).abs() > 0.35 {
+            self.target_side_y = next_sy;
+        }
+        self.target_x_shift = 0.0;
+        self.target_tilt_y = 0.0;
     }
 
     pub fn handle_cursor_exit(&mut self) {
@@ -532,8 +535,8 @@ impl McTabletState {
     pub fn nudge_pose(&mut self, dyaw: f32, dpitch: f32, _palette: &ThemePalette) {
         self.target_side_x = (self.target_side_x - dyaw * 1.4).clamp(-18.0, 18.0);
         self.target_side_y = (self.target_side_y - dpitch * 1.4).clamp(-12.0, 12.0);
-        self.target_x_shift = (self.target_x_shift + dyaw * 0.7).clamp(-12.0, 12.0);
-        self.target_tilt_y = (self.target_tilt_y + dpitch * 0.7).clamp(-8.0, 8.0);
+        self.target_x_shift = 0.0;
+        self.target_tilt_y = 0.0;
     }
 
     pub fn reset_pose(&mut self) {
@@ -961,8 +964,9 @@ impl McTabletState {
         chassis_cache: &'a canvas::Cache,
     ) -> Element<'a, McMsg> {
         let t = McTheme::from_palette(palette);
-        let dx = self.x_shift;
-        let dy = self.y_lift + self.tilt_y;
+        // Keep the front face completely steady on hover (dx=0, only y_lift slides on open/close).
+        let dx = 0.0_f32;
+        let dy = self.y_lift;
 
         // Click outside the tablet frame closes cleanly.
         let backdrop = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
