@@ -28,8 +28,9 @@ const TAB_LEFT: f32 = (MC_LAYER_SZ.0 as f32 - TAB_W) * 0.5;
 const TAB_REST_TOP: f32 = (MC_LAYER_SZ.1 as f32 - TAB_H) * 0.5 + BASE_Y_OFF;
 
 const SLIDE_OFF_Y: f32 = 880.0;
-const OPEN_SECS: f32 = 0.40;
-const CLOSE_SECS: f32 = 0.28;
+const OPEN_SECS: f32 = 0.44;
+const CLOSE_SECS: f32 = 0.30;
+const TAB_ANIM_SECS: f32 = 0.18;
 const MAX_CONSOLE_LINES: usize = 350;
 const MAX_HIST: usize = 60;
 const CONSOLE_SCROLL_ID: &str = "mc_console_scroll";
@@ -235,6 +236,8 @@ pub struct McTabletState {
     open_pending: bool,
     open_started: Option<Instant>,
     close_started: Option<Instant>,
+    tab_started: Option<Instant>,
+    tab_offset_y: f32,
     last_tick: Instant,
     flat_mode: bool,
 }
@@ -300,6 +303,8 @@ impl McTabletState {
             open_pending: false,
             open_started: None,
             close_started: None,
+            tab_started: None,
+            tab_offset_y: 0.0,
             last_tick: Instant::now(),
             flat_mode,
         };
@@ -332,6 +337,8 @@ impl McTabletState {
         self.target_x_shift = 0.0;
         self.tilt_y = 0.0;
         self.target_tilt_y = 0.0;
+        self.tab_started = None;
+        self.tab_offset_y = 0.0;
         self.last_tick = Instant::now();
         if self.flat_mode {
             self.y_lift = 0.0;
@@ -366,6 +373,8 @@ impl McTabletState {
         self.target_x_shift = 0.0;
         self.target_tilt_y = 0.0;
         self.close_started = Some(Instant::now());
+        self.tab_started = None;
+        self.tab_offset_y = 0.0;
         self.last_tick = Instant::now();
     }
 
@@ -384,7 +393,11 @@ impl McTabletState {
     }
 
     pub fn has_active_animation(&self) -> bool {
-        if self.open_pending || self.open_started.is_some() || self.close_started.is_some() {
+        if self.open_pending
+            || self.open_started.is_some()
+            || self.close_started.is_some()
+            || self.tab_started.is_some()
+        {
             return true;
         }
         (self.target_side_x - self.side_x).abs() > 0.08
@@ -439,31 +452,58 @@ impl McTabletState {
         self.last_tick = now;
         self.expire_timers();
 
-        // Smooth bottom-edge spring entrance: rises straight up from below monitor edge.
+        // Smooth bottom-edge spring entrance + sleek 3D metallic edge sweep!
         if let Some(t0) = self.open_started {
             let t = (now.saturating_duration_since(t0).as_secs_f32() / OPEN_SECS).clamp(0.0, 1.0);
             let inv = t - 1.0;
             // Damped ease-out back (plush subtle settle, never jerky)
-            let k = 1.0 + 1.35 * inv.powi(3) + 0.35 * inv.powi(2);
+            let k = 1.0 + 1.55 * inv.powi(3) + 0.55 * inv.powi(2);
             self.y_lift = (1.0 - k) * SLIDE_OFF_Y;
+            let spin = ((1.0 - t) * std::f32::consts::PI).sin();
+            self.side_x = -spin * 18.0;
+            self.side_y = (1.0 - t).powi(2) * 16.0;
             if t >= 1.0 {
                 self.open_started = None;
                 self.y_lift = 0.0;
+                self.side_x = 0.0;
+                self.side_y = 0.0;
             }
             return (true, false);
         }
 
-        // Smooth bottom-edge exit: sinks straight back beneath the bottom edge of the monitor.
+        // Smooth bottom-edge exit + reverse 3D metallic edge sweep!
         if let Some(t0) = self.close_started {
             let t = (now.saturating_duration_since(t0).as_secs_f32() / CLOSE_SECS).clamp(0.0, 1.0);
             let k = t * t * (0.35 + 0.65 * t);
             self.y_lift = k * (SLIDE_OFF_Y + 40.0);
+            let spin = (t * std::f32::consts::PI).sin();
+            self.side_x = spin * 18.0;
+            self.side_y = -k * 12.0;
             if t >= 1.0 {
                 self.close_started = None;
                 self.y_lift = SLIDE_OFF_Y;
+                self.side_x = 0.0;
+                self.side_y = 0.0;
                 return (true, true);
             }
             return (true, false);
+        }
+
+        // Snappy tab body lift transition
+        let mut tab_changed = false;
+        if let Some(t0) = self.tab_started {
+            let t = (now.saturating_duration_since(t0).as_secs_f32() / TAB_ANIM_SECS).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - t).powi(3);
+            let next_y = (1.0 - ease) * 14.0;
+            if (next_y - self.tab_offset_y).abs() > 0.05 {
+                tab_changed = true;
+            }
+            self.tab_offset_y = next_y;
+            if t >= 1.0 {
+                self.tab_started = None;
+                self.tab_offset_y = 0.0;
+                tab_changed = true;
+            }
         }
 
         // Smooth 3D side-wall parallax easing (UI itself never warps or swaps!)
@@ -488,7 +528,8 @@ impl McTabletState {
         }
 
         let after = (self.side_x, self.side_y, self.x_shift, self.tilt_y);
-        let changed = (after.0 - before.0).abs() > 0.01
+        let changed = tab_changed
+            || (after.0 - before.0).abs() > 0.01
             || (after.1 - before.1).abs() > 0.01
             || (after.2 - before.2).abs() > 0.01
             || (after.3 - before.3).abs() > 0.01;
@@ -513,8 +554,8 @@ impl McTabletState {
                 ((a - 0.42) / 0.58).clamp(0.0, 1.0) * v.signum()
             }
         };
-        let next_sx = -dz(nx) * 14.0;
-        let next_sy = -dz(ny) * 9.0;
+        let next_sx = -dz(nx) * 6.5;
+        let next_sy = -dz(ny) * 4.5;
         if (next_sx - self.target_side_x).abs() > 0.35 {
             self.target_side_x = next_sx;
         }
@@ -674,6 +715,10 @@ impl McTabletState {
     pub fn handle_msg(&mut self, msg: McMsg, palette: &ThemePalette) -> McOutcome {
         match msg {
             McMsg::SetTab(tab) => {
+                if self.tab != tab && !self.flat_mode {
+                    self.tab_started = Some(Instant::now());
+                    self.tab_offset_y = 14.0;
+                }
                 self.tab = tab;
                 match tab {
                     McTab::Backups => {
@@ -1090,7 +1135,19 @@ impl McTabletState {
             McTab::Control => self.view_control(t),
             McTab::Setup => self.view_setup(t),
         };
-        col = col.push(container(body).width(Length::Fill).height(Length::Fill));
+        let tab_dy = self.tab_offset_y;
+        let body_wrap = if tab_dy.abs() > 0.1 {
+            container(
+                float(container(body).width(Length::Fill).height(Length::Fill))
+                    .translate(move |_, _| Vector::new(0.0, tab_dy)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true)
+        } else {
+            container(body).width(Length::Fill).height(Length::Fill)
+        };
+        col = col.push(body_wrap);
 
         if let Some((msg, is_err, _)) = &self.toast {
             let bg = if *is_err { t.danger } else { t.ok };

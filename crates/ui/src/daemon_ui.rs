@@ -2,6 +2,7 @@ use crate::config::{
     ActiveAppIcon, UiConfig, load_app_icon_handle, load_ui_config, match_app_icon_path,
 };
 use crate::desktop_info::{DesktopExtras, gather_extras, refresh_weather_cache_if_stale};
+use crate::dock::{DOCK_HOT_STRIP_H, DOCK_SZ, DockMsg, DockState};
 use crate::hub_screen::{HubHit, HubPhoneState};
 use crate::ipc::{fetch_all_sync, fetch_apps_sync, rpc};
 use crate::launcher::{LauncherFilter, LauncherState};
@@ -52,6 +53,7 @@ enum DaemonMsg {
     IpcRequest(Request),
     AnimTick(Instant),
     BarTick,
+    DockTick,
     EqTick,
     MetricsTick,
     RefreshHub,
@@ -70,6 +72,7 @@ enum DaemonMsg {
     McStream(StreamEvent),
     McJobDone(JobResult),
     McTimerTick,
+    Dock(DockMsg),
     IcedEvent(iced::Event),
     OsdTimeout(u64),
 }
@@ -84,12 +87,14 @@ struct WibuUiDaemon {
     hub: HubPhoneState,
     power: PowerPhoneState,
     mc: McTabletState,
+    dock: DockState,
     osd: OsdState,
     // Persistent pre-warmed layer surface IDs (allocated once at boot -> zero swapchain stall!)
     launcher_id: Id,
     hub_id: Id,
     power_id: Id,
     mc_id: Id,
+    dock_id: Id,
     osd_id: Id,
     bar_id: Id,
     ready: HashSet<Id>,
@@ -97,6 +102,7 @@ struct WibuUiDaemon {
     hub_vis: bool,
     power_vis: bool,
     mc_vis: bool,
+    dock_vis: bool,
     power_opened_at: Option<Instant>,
     osd_vis: bool,
     bar_vis: bool,
@@ -124,6 +130,13 @@ fn empty_region() -> ActionCallback {
 fn full_region(w: i32, h: i32) -> ActionCallback {
     ActionCallback::new(move |region| {
         region.add(0, 0, w, h);
+    })
+}
+
+fn bottom_strip_region(w: i32, h: i32, strip_h: i32) -> ActionCallback {
+    let y = (h - strip_h).max(0);
+    ActionCallback::new(move |region| {
+        region.add(0, y, w, strip_h);
     })
 }
 
@@ -195,21 +208,24 @@ impl WibuUiDaemon {
         let hub = HubPhoneState::new(&palette, &laptop, &niri, &extras, flat);
         let power = PowerPhoneState::new(&palette, &laptop, flat);
         let mc = McTabletState::new(flat);
+        let mut dock = DockState::new();
+        dock.rebuild_items(&launcher.apps, &niri);
         let osd = OsdState::new();
 
         let launcher_id = Id::unique();
         let hub_id = Id::unique();
         let power_id = Id::unique();
         let mc_id = Id::unique();
+        let dock_id = Id::unique();
         let osd_id = Id::unique();
         let bar_id = Id::unique();
 
-        // Allocate all 6 layer surfaces ONCE on boot (parked on Layer::Background, empty view)
+        // Allocate all 7 layer surfaces ONCE on boot (parked on Layer::Background, empty view)
         let mk_spawn = |id: Id, size: (u32, u32), anchor: Anchor, margin: (i32, i32, i32, i32), events_transparent: bool| {
             Task::done(DaemonMsg::NewLayerShell {
                 settings: NewLayerShellSettings {
                     size: Some(size),
-                    exclusive_zone: Some(if id == bar_id { 0 } else { -1 }),
+                    exclusive_zone: Some(if id == bar_id || id == dock_id { 0 } else { -1 }),
                     anchor,
                     layer: Layer::Background,
                     margin: Some(margin),
@@ -227,6 +243,7 @@ impl WibuUiDaemon {
             mk_spawn(hub_id, HUB_SZ, Anchor::Bottom | Anchor::Right, (0, 12, 0, 0), false),
             mk_spawn(power_id, POWER_SZ, Anchor::empty(), (0, 0, 0, 0), false),
             mk_spawn(mc_id, MC_LAYER_SZ, Anchor::Bottom, (0, 0, 0, 0), false),
+            mk_spawn(dock_id, DOCK_SZ, Anchor::Bottom, (0, 0, 0, 0), false),
             mk_spawn(osd_id, OSD_SZ, Anchor::Top, (0, 0, 0, 0), true),
             mk_spawn(bar_id, BAR_SZ, Anchor::Top | Anchor::Left | Anchor::Right, (BAR_HIDDEN_TOP, 12, 0, 12), false),
             Task::perform(
@@ -254,11 +271,13 @@ impl WibuUiDaemon {
                 hub,
                 power,
                 mc,
+                dock,
                 osd,
                 launcher_id,
                 hub_id,
                 power_id,
                 mc_id,
+                dock_id,
                 osd_id,
                 bar_id,
                 ready: HashSet::new(),
@@ -266,6 +285,7 @@ impl WibuUiDaemon {
                 hub_vis: false,
                 power_vis: false,
                 mc_vis: false,
+                dock_vis: false,
                 power_opened_at: None,
                 osd_vis: false,
                 bar_vis: false,
@@ -298,6 +318,7 @@ impl WibuUiDaemon {
             || (id == self.hub_id && self.hub_vis)
             || (id == self.power_id && self.power_vis)
             || (id == self.mc_id && self.mc_vis)
+            || (id == self.dock_id && self.dock_vis)
             || (id == self.osd_id && self.osd_vis)
             || (id == self.bar_id && self.bar_vis)
     }
@@ -309,7 +330,7 @@ impl WibuUiDaemon {
             iced::time::every(Duration::from_secs(900)).map(|_| DaemonMsg::RefreshWeather),
         ];
 
-        if self.ready.len() < 6 {
+        if self.ready.len() < 7 {
             subs.push(iced::window::open_events().map(DaemonMsg::WindowOpened));
         }
 
@@ -346,6 +367,10 @@ impl WibuUiDaemon {
         // Also drive MC Tablet slide ticks independently so mapping latency never skips the entrance animation.
         if self.mc_vis && self.mc.has_active_animation() {
             subs.push(iced::time::every(Duration::from_millis(8)).map(|_| DaemonMsg::AnimTick(Instant::now())));
+        }
+
+        if self.dock_vis && self.dock.has_active_animation() {
+            subs.push(iced::time::every(Duration::from_millis(12)).map(|_| DaemonMsg::DockTick));
         }
 
         if self.hub_vis || self.bar_vis {
@@ -394,6 +419,11 @@ impl WibuUiDaemon {
         self.mc.ws_connected = false;
         self.mc_cache.clear();
         park_surface(self.mc_id, -1, Some((0, 0, 0, 0)), true)
+    }
+
+    fn hide_dock(&mut self) -> Task<DaemonMsg> {
+        self.dock_vis = false;
+        park_surface(self.dock_id, 0, Some((0, 0, 0, 0)), true)
     }
 
     fn spawn_mc_job(job: Job) -> Task<DaemonMsg> {
@@ -635,6 +665,27 @@ impl WibuUiDaemon {
                         all.extend(jobs);
                         Task::batch(all)
                     }
+                    "dock" => {
+                        if self.dock_vis {
+                            return self.hide_dock();
+                        }
+                        self.dock_vis = true;
+                        self.dock.rebuild_items(&self.launcher.apps, &self.niri);
+                        self.dock.start_reveal();
+                        let show = show_surface(
+                            self.dock_id,
+                            Layer::Top,
+                            KeyboardInteractivity::None,
+                            DOCK_SZ,
+                            0,
+                            (0, 0, 0, 0),
+                            true,
+                        );
+                        let refresh = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
+                            DaemonMsg::DataLoaded(p, l, n)
+                        });
+                        Task::batch([show, refresh])
+                    }
                     "bar" => {
                         if self.bar_vis && self.bar_close_started.is_none() {
                             self.bar_open_started = None;
@@ -709,6 +760,7 @@ impl WibuUiDaemon {
                         Some("control" | "hub" | "phone") if self.hub_vis => tasks.push(self.hide_hub()),
                         Some("powermenu") if self.power_vis => tasks.push(self.hide_power()),
                         Some("mc" | "mctablet" | "tablet") if self.mc_vis => tasks.push(self.hide_mc()),
+                        Some("dock") if self.dock_vis => tasks.push(self.hide_dock()),
                         Some("bar") if self.bar_vis => tasks.push(self.hide_bar()),
                         Some("osd") if self.osd_vis => tasks.push(self.hide_osd()),
                         _ => {}
@@ -820,6 +872,90 @@ impl WibuUiDaemon {
                 }
                 Task::batch(tasks)
             }
+            DaemonMsg::DockTick => {
+                if self.dock_vis && self.dock.step_animation(Instant::now()) {
+                    return Task::done(DaemonMsg::SetInputRegion {
+                        id: self.dock_id,
+                        callback: bottom_strip_region(
+                            DOCK_SZ.0 as i32,
+                            DOCK_SZ.1 as i32,
+                            DOCK_HOT_STRIP_H,
+                        ),
+                    });
+                }
+                Task::none()
+            }
+            DaemonMsg::Dock(msg) => {
+                match msg {
+                    DockMsg::PointerEnter => {
+                        self.dock.on_pointer_enter();
+                        return Task::done(DaemonMsg::SetInputRegion {
+                            id: self.dock_id,
+                            callback: full_region(DOCK_SZ.0 as i32, DOCK_SZ.1 as i32),
+                        });
+                    }
+                    DockMsg::PointerExit => {
+                        self.dock.on_pointer_exit();
+                    }
+                    DockMsg::HoverKey(k) => {
+                        self.dock.hovered_key = k;
+                    }
+                    DockMsg::ToolSearch => {
+                        return self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                            panel: "launcher".into(),
+                            title: None,
+                            value: None,
+                        }));
+                    }
+                    DockMsg::ToolFiles => {
+                        let _ = Command::new("thunar").spawn();
+                    }
+                    DockMsg::ToolMcTablet => {
+                        return self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                            panel: "mc".into(),
+                            title: None,
+                            value: None,
+                        }));
+                    }
+                    DockMsg::ClickApp {
+                        window_ids,
+                        launch_id,
+                        ..
+                    } => {
+                        if let Some(&wid) = window_ids.first() {
+                            let focused = self
+                                .niri
+                                .windows
+                                .iter()
+                                .find(|w| w.is_focused)
+                                .map(|w| w.id);
+                            let target = if window_ids.len() > 1
+                                && let Some(cur) = focused
+                                && let Some(pos) = window_ids.iter().position(|&id| id == cur)
+                            {
+                                window_ids[(pos + 1) % window_ids.len()]
+                            } else {
+                                wid
+                            };
+                            return self.handle_view_action(ViewAction::FocusWindow(target));
+                        }
+                        if let Some(id) = launch_id {
+                            return Self::launch_app_async(id);
+                        }
+                    }
+                    DockMsg::TogglePin => {
+                        self.dock.toggle_pin();
+                        return Task::done(DaemonMsg::SetInputRegion {
+                            id: self.dock_id,
+                            callback: full_region(DOCK_SZ.0 as i32, DOCK_SZ.1 as i32),
+                        });
+                    }
+                    DockMsg::MediaToggle => {
+                        return self.handle_view_action(ViewAction::MediaToggle);
+                    }
+                }
+                Task::none()
+            }
             DaemonMsg::EqTick => {
                 self.eq_phase += 0.125;
                 Task::none()
@@ -846,7 +982,7 @@ impl WibuUiDaemon {
                 DaemonMsg::ExtrasLoaded,
             ),
             DaemonMsg::NiriEvent => {
-                if !self.bar_vis && !self.hub_vis {
+                if !self.bar_vis && !self.hub_vis && !self.dock_vis {
                     return Task::none();
                 }
                 Task::perform(
@@ -870,6 +1006,7 @@ impl WibuUiDaemon {
             DaemonMsg::NiriLoaded(n) => {
                 self.niri = n;
                 self.refresh_active_icon();
+                self.dock.rebuild_items(&self.launcher.apps, &self.niri);
                 if self.hub_vis {
                     self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
                 }
@@ -880,6 +1017,7 @@ impl WibuUiDaemon {
                 self.laptop = l;
                 self.niri = n;
                 self.refresh_active_icon();
+                self.dock.rebuild_items(&self.launcher.apps, &self.niri);
                 if self.launcher_vis {
                     self.launcher.redraw_screen(&self.palette);
                 }
@@ -913,7 +1051,9 @@ impl WibuUiDaemon {
             DaemonMsg::AppsRefreshed(apps) => {
                 self.launcher.set_apps(apps, &self.palette);
                 self.active_icon_cache.clear();
+                self.dock.clear_icon_cache();
                 self.refresh_active_icon();
+                self.dock.rebuild_items(&self.launcher.apps, &self.niri);
                 Task::none()
             }
             DaemonMsg::Action(act) => self.handle_view_action(act),
@@ -1451,6 +1591,10 @@ impl WibuUiDaemon {
             self.mc
                 .view(&self.palette, &self.mc_cache)
                 .map(DaemonMsg::Mc)
+        } else if id == self.dock_id && self.dock_vis {
+            self.dock
+                .view(&self.palette, &self.extras)
+                .map(DaemonMsg::Dock)
         } else if id == self.osd_id && self.osd_vis {
             view_osd(&self.palette, &self.osd, &self.osd_cache)
         } else if id == self.bar_id && self.bar_vis {

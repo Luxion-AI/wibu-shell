@@ -2,6 +2,7 @@ mod calc;
 mod config;
 mod daemon_ui;
 mod desktop_info;
+mod dock;
 mod hub_screen;
 mod ipc;
 mod launcher;
@@ -43,6 +44,7 @@ enum UiMode {
     Launcher,
     PowerMenu,
     McTablet,
+    Dock,
     Bar,
     Osd { title: String, value: Option<u8> },
 }
@@ -58,6 +60,7 @@ fn parse_args() -> UiMode {
         }
         Some("powermenu") => UiMode::PowerMenu,
         Some("mc" | "mctablet" | "tablet") => UiMode::McTablet,
+        Some("dock") => UiMode::Dock,
         Some("bar") => UiMode::Bar,
         _ => UiMode::Hub,
     }
@@ -82,6 +85,11 @@ fn mode_to_request(mode: &UiMode) -> Request {
         },
         UiMode::McTablet => Request::UiShow {
             panel: "mc".into(),
+            title: None,
+            value: None,
+        },
+        UiMode::Dock => Request::UiShow {
+            panel: "dock".into(),
             title: None,
             value: None,
         },
@@ -141,6 +149,10 @@ pub fn main() -> Result<(), iced_layershell::Error> {
             start_mode: StartMode::Active,
             events_transparent: false,
         },
+        UiMode::Dock => {
+            eprintln!("wibu-ui dock requires `wibu-ui serve` (wibu-ui.service) to be running.");
+            return Ok(());
+        }
         UiMode::Bar => LayerShellSettings {
             size: Some((1896, 54)),
             exclusive_zone: 52,
@@ -256,7 +268,7 @@ impl WibuApp {
             UiMode::PowerMenu => power.start_open_animation(&palette, &laptop, false),
             UiMode::McTablet => mc.start_open_animation(&palette, false),
             UiMode::Osd { title, value } => osd.trigger(title.clone(), *value, false, false),
-            UiMode::Bar => {}
+            UiMode::Dock | UiMode::Bar => {}
         }
         let osd_ms = ui_cfg.osd_timeout_ms;
         let init_task = match mode {
@@ -283,7 +295,7 @@ impl WibuApp {
                 },
                 Message::ExtrasLoaded,
             ),
-            UiMode::PowerMenu => Task::none(),
+            UiMode::PowerMenu | UiMode::Dock => Task::none(),
         };
         (
             Self {
@@ -320,7 +332,7 @@ impl WibuApp {
     fn subscription(&self) -> Subscription<Message> {
         let events = iced::event::listen().map(Message::IcedEvent);
         match self.mode {
-            UiMode::Bar => {
+            UiMode::Dock | UiMode::Bar => {
                 let mut subs = vec![
                     events,
                     iced::time::every(Duration::from_secs(2)).map(|_| Message::Refresh),
@@ -408,7 +420,7 @@ impl WibuApp {
                     UiMode::PowerMenu => self.power.notify_surface_ready(now),
                     UiMode::McTablet => self.mc.notify_surface_ready(now),
                     UiMode::Osd { .. } => self.osd.notify_surface_ready(now),
-                    UiMode::Bar => {}
+                    UiMode::Dock | UiMode::Bar => {}
                 }
                 Task::none()
             }
@@ -467,7 +479,7 @@ impl WibuApp {
                             std::process::exit(0);
                         }
                     }
-                    UiMode::Bar => {}
+                    UiMode::Dock | UiMode::Bar => {}
                 }
                 Task::none()
             }
@@ -486,7 +498,7 @@ impl WibuApp {
                         .redraw(&self.palette, &self.laptop, &self.niri, &self.extras),
                     UiMode::PowerMenu => self.power.redraw(&self.palette, &self.laptop),
                     UiMode::Osd { .. } => self.cache.clear(),
-                    UiMode::McTablet | UiMode::Bar => {}
+                    UiMode::McTablet | UiMode::Dock | UiMode::Bar => {}
                 }
                 Task::none()
             }
@@ -954,7 +966,7 @@ impl WibuApp {
                 .mc
                 .view(&self.palette, &self.cache)
                 .map(Message::Mc),
-            UiMode::Bar => view_bar(
+            UiMode::Dock | UiMode::Bar => view_bar(
                 BarViewArgs {
                     palette: &self.palette,
                     laptop: &self.laptop,
@@ -1205,6 +1217,7 @@ fn toggle_existing_instance(mode: &UiMode) -> bool {
         UiMode::Launcher => "launcher",
         UiMode::PowerMenu => "powermenu",
         UiMode::McTablet => "mc",
+        UiMode::Dock => "dock",
         UiMode::Bar => "bar",
         UiMode::Osd { .. } => return false,
     };
