@@ -3,7 +3,7 @@ use crate::desktop_info::DesktopExtras;
 use crate::theme::hex_color;
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
-use iced::widget::{Space, button, column, container, row, rule, text};
+use iced::widget::{Space, button, column, container, float, row, rule, text};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Point, Radians,
     Rectangle, Shadow, Size, Vector,
@@ -600,6 +600,8 @@ struct PillStyle {
     bg: Background,
     border: Color,
     shadow: Color,
+    inner_rim: Color,
+    ring_hover: Color,
     ring: f32,
     pad_x: u16,
     radius: f32,
@@ -622,8 +624,9 @@ fn sekai_pill<'a, M: Clone + 'a>(
         .style(move |_| container::Style {
             background: Some(st.bg),
             border: Border {
+                color: st.inner_rim,
+                width: if st.inner_rim.a > 0.01 { 1.1 } else { 0.0 },
                 radius: inner_r.into(),
-                ..Default::default()
             },
             ..Default::default()
         });
@@ -643,7 +646,7 @@ fn sekai_pill<'a, M: Clone + 'a>(
                 let hov = matches!(status, button::Status::Hovered);
                 button::Style {
                     background: Some(Background::Color(if hov {
-                        Color::from_rgb8(0xff, 0xf6, 0xf9)
+                        st.ring_hover
                     } else {
                         Color::WHITE
                     })),
@@ -724,6 +727,7 @@ pub struct BarViewArgs<'a> {
     pub album_art: Option<&'a iced::widget::image::Handle>,
     pub eq_phase: f32,
     pub popup: BarPopup,
+    pub popup_y: f32,
 }
 
 // ---------------------------------------------------------------------------
@@ -1493,24 +1497,36 @@ where
         album_art,
         eq_phase,
         popup,
+        popup_y,
     } = &args;
     let dark = hex_color(&palette.sticker_border);
+    let deep = hex_color(&palette.deep);
+    let primary_cont = hex_color(&palette.primary_cont);
     let shadow_col = hex_color(&palette.sticker_shadow);
     let surface = hex_color(&palette.light_surface);
+    let surface_var = hex_color(&palette.light_surface_var);
     let mint = hex_color(&palette.primary);
+    let accent_hi = hex_color(&palette.light_accent);
     let cyan = hex_color(&palette.tertiary);
     let white = Color::WHITE;
     let dim_white = Color::from_rgba(1.0, 1.0, 1.0, 0.36);
-    let rose = Color::from_rgb8(0xf7, 0xa6, 0xc0);
-    let coral = Color::from_rgb8(0xe0, 0x57, 0x5b);
-    let amber = Color::from_rgb8(0xfd, 0xe2, 0x8a);
-    let lavender = Color::from_rgb8(0xcb, 0xb8, 0xf0);
-    let ws_colors = [cyan, rose, amber, lavender, mint];
+    // 100% adaptive semantic hues derived straight from live wallpaper ThemePalette!
+    let rose = hex_color(&palette.red);
+    let coral = mix_col(hex_color(&palette.red), Color::from_rgb8(0xdc, 0x3b, 0x45), 0.45);
+    let amber = hex_color(&palette.yellow);
+    let lavender = hex_color(&palette.magenta);
+    let green = hex_color(&palette.green);
+    let ring_hover = mix_col(accent_hi, white, 0.72);
+    let inner_bevel = Color::from_rgba(accent_hi.r, accent_hi.g, accent_hi.b, 0.30);
+    let ws_colors = [cyan, rose, amber, lavender, green, mint];
 
+    // Tonal enamel dark pill (subtle top-to-bottom depth + inner luminous hairline — never flat!)
     let chip_ps = |fill: Color, pad_x: u16| PillStyle {
-        bg: Background::Color(fill),
+        bg: v_grad(mix_col(fill, primary_cont, 0.35), mix_col(fill, deep, 0.55)),
         border: dark,
         shadow: shadow_col,
+        inner_rim: inner_bevel,
+        ring_hover,
         ring: 2.6,
         pad_x,
         radius: 15.0,
@@ -1519,6 +1535,8 @@ where
         bg: v_grad(top, bot),
         border: dark,
         shadow: shadow_col,
+        inner_rim: Color::from_rgba(1.0, 1.0, 1.0, 0.55),
+        ring_hover,
         ring,
         pad_x,
         radius: 15.0,
@@ -1529,11 +1547,22 @@ where
     // ---------------- LEFT: ActiveWindowKey + MediaPill (SekaiPop clean mint->cyan!) ----------------
     let focused_win = niri.windows.iter().find(|w| w.is_focused);
     let app_raw = focused_win.and_then(|w| w.app_id.as_deref()).unwrap_or("Desktop");
-    let app_name = truncate_chars(app_raw, 15);
-    let win_title = focused_win
-        .and_then(|w| w.title.as_deref())
-        .map(|s| truncate_chars(s, 22))
-        .unwrap_or_else(|| "Wibu-Shell".into());
+    let raw_title = focused_win.and_then(|w| w.title.as_deref()).unwrap_or("");
+    let pretty_app = if app_raw.starts_with("chrome-") || app_raw.starts_with("chromium-") {
+        if !raw_title.is_empty() {
+            raw_title.split(" - ").last().unwrap_or(raw_title).trim()
+        } else {
+            "Web App"
+        }
+    } else {
+        app_raw.rsplit('.').next().unwrap_or(app_raw)
+    };
+    let app_name = truncate_chars(pretty_app, 16);
+    let win_title = if raw_title.is_empty() {
+        "Wibu-Shell".into()
+    } else {
+        truncate_chars(raw_title, 22)
+    };
 
     let app_letter = app_raw
         .chars()
@@ -1722,7 +1751,7 @@ where
         } else if occupied {
             mint
         } else {
-            Color::from_rgb8(0xd8, 0xf2, 0xee)
+            surface_var
         };
         let ws_btn = button(
             container(
@@ -1739,10 +1768,11 @@ where
             .center_x(Length::Fill)
             .center_y(Length::Fill)
             .style(move |_| container::Style {
-                background: Some(Background::Color(fill)),
+                background: Some(v_grad(mix_col(fill, white, 0.32), fill)),
                 border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, if active { 0.65 } else { 0.3 }),
+                    width: 1.0,
                     radius: 999.0.into(),
-                    ..Default::default()
                 },
                 ..Default::default()
             }),
@@ -1754,7 +1784,7 @@ where
             let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
                 background: Some(Background::Color(if hov {
-                    Color::from_rgb8(0xff, 0xf5, 0xf8)
+                    ring_hover
                 } else {
                     white
                 })),
@@ -1888,18 +1918,32 @@ where
         surface,
     };
     if let Some(pop) = build_bar_popup(&args, bt, map_msg) {
-        column![
-            bar_row,
-            container(pop).padding(iced::Padding {
-                top: 6.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 0.0,
-            }),
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        let dy = *popup_y;
+        let anim_pop: Element<'a, M> = if dy.abs() > 0.1 {
+            float(
+                container(pop).padding(iced::Padding {
+                    top: 6.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }),
+            )
+            .translate(move |_, _| Vector::new(0.0, dy))
+            .into()
+        } else {
+            container(pop)
+                .padding(iced::Padding {
+                    top: 6.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .into()
+        };
+        column![bar_row, anim_pop]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     } else {
         bar_row.into()
     }

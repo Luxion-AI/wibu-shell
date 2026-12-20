@@ -238,6 +238,7 @@ pub struct McTabletState {
     close_started: Option<Instant>,
     tab_started: Option<Instant>,
     tab_offset_y: f32,
+    sheen_pos: f32,
     last_tick: Instant,
     flat_mode: bool,
 }
@@ -305,6 +306,7 @@ impl McTabletState {
             close_started: None,
             tab_started: None,
             tab_offset_y: 0.0,
+            sheen_pos: -1.0,
             last_tick: Instant::now(),
             flat_mode,
         };
@@ -339,6 +341,7 @@ impl McTabletState {
         self.target_tilt_y = 0.0;
         self.tab_started = None;
         self.tab_offset_y = 0.0;
+        self.sheen_pos = -0.25;
         self.last_tick = Instant::now();
         if self.flat_mode {
             self.y_lift = 0.0;
@@ -375,6 +378,7 @@ impl McTabletState {
         self.close_started = Some(Instant::now());
         self.tab_started = None;
         self.tab_offset_y = 0.0;
+        self.sheen_pos = -0.25;
         self.last_tick = Instant::now();
     }
 
@@ -462,11 +466,13 @@ impl McTabletState {
             let spin = ((1.0 - t) * std::f32::consts::PI).sin();
             self.side_x = -spin * 18.0;
             self.side_y = (1.0 - t).powi(2) * 16.0;
+            self.sheen_pos = -0.2 + t * 1.4;
             if t >= 1.0 {
                 self.open_started = None;
                 self.y_lift = 0.0;
                 self.side_x = 0.0;
                 self.side_y = 0.0;
+                self.sheen_pos = -1.0;
             }
             return (true, false);
         }
@@ -489,7 +495,7 @@ impl McTabletState {
             return (true, false);
         }
 
-        // Snappy tab body lift transition
+        // Snappy tab body lift transition + subtle bezel sheen sweep
         let mut tab_changed = false;
         if let Some(t0) = self.tab_started {
             let t = (now.saturating_duration_since(t0).as_secs_f32() / TAB_ANIM_SECS).clamp(0.0, 1.0);
@@ -499,9 +505,11 @@ impl McTabletState {
                 tab_changed = true;
             }
             self.tab_offset_y = next_y;
+            self.sheen_pos = -0.2 + t * 1.4;
             if t >= 1.0 {
                 self.tab_started = None;
                 self.tab_offset_y = 0.0;
+                self.sheen_pos = -1.0;
                 tab_changed = true;
             }
         }
@@ -1017,12 +1025,13 @@ impl McTabletState {
         let backdrop = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
             .on_press(McMsg::Close);
 
-        // Live 3D-extruded metallic chassis with dynamic side-wall peek that NEVER warps or swaps the UI!
+        // Live 3D-extruded metallic chassis with dynamic side-wall peek & brushed sheen sweep!
         let chassis = Canvas::new(TabletChassisCanvas {
             left: TAB_LEFT + dx,
             top: TAB_REST_TOP + dy,
             side_x: self.side_x,
             side_y: self.side_y,
+            sheen: self.sheen_pos,
             rim: t.rim,
             accent: t.primary,
             deep: t.deep,
@@ -1035,9 +1044,9 @@ impl McTabletState {
         let inner = container(self.view_screen_content(t))
             .width(TAB_W - 60.0) // 44 left camera bezel + 16 right bezel
             .height(TAB_H - 32.0) // 16 top + 16 bottom bezel
-            .padding([11, 13])
+            .padding([12, 14])
             .style(move |_| container::Style {
-                background: Some(Background::Color(t.screen_bg)),
+                background: Some(v_grad(mix(t.primary, t.light, 0.78), t.screen_bg)),
                 border: Border {
                     color: t.rim,
                     width: 2.2,
@@ -2575,6 +2584,7 @@ struct TabletChassisCanvas<'a> {
     top: f32,
     side_x: f32,
     side_y: f32,
+    sheen: f32,
     rim: Color,
     accent: Color,
     deep: Color,
@@ -2671,6 +2681,23 @@ impl<'a, M> canvas::Program<M> for TabletChassisCanvas<'a> {
                     .with_color(mix(wall_light, Color::WHITE, 0.38))
                     .with_width(1.6),
             );
+
+            // Subtle animated metallic sheen gliding across the top bezel during entrance/tab switch
+            if (0.0..=1.15).contains(&self.sheen) {
+                let sx = x + 36.0 + self.sheen * (w - 160.0);
+                let sheen_col = Color {
+                    a: 0.42 * (1.0 - (self.sheen - 0.55).abs().min(0.55) / 0.55),
+                    ..mix(self.accent, Color::WHITE, 0.65)
+                };
+                frame.fill(
+                    &Path::rounded_rectangle(
+                        Point::new(sx, y + 1.0),
+                        Size::new(110.0, 4.5),
+                        2.2.into(),
+                    ),
+                    sheen_col,
+                );
+            }
 
             // Obsidian glass bezel
             frame.fill(

@@ -976,6 +976,7 @@ impl WibuApp {
                     album_art: None,
                     eq_phase: self.eq_phase,
                     popup: self.bar_popup,
+                    popup_y: 0.0,
                 },
                 Message::Action,
             ),

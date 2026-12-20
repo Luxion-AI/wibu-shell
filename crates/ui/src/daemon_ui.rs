@@ -59,6 +59,8 @@ enum DaemonMsg {
     RefreshHub,
     RefreshExtras,
     RefreshWeather,
+    ThemeChanged,
+    ThemeLoaded(ThemePalette),
     NiriEvent,
     NiriLoaded(NiriSnapshot),
     DataLoaded(ThemePalette, LaptopStatus, NiriSnapshot),
@@ -107,6 +109,8 @@ struct WibuUiDaemon {
     osd_vis: bool,
     bar_vis: bool,
     bar_popup: BarPopup,
+    bar_popup_started: Option<Instant>,
+    bar_popup_y: f32,
     bar_margin_top: i32,
     bar_open_started: Option<Instant>,
     bar_close_started: Option<Instant>,
@@ -290,6 +294,8 @@ impl WibuUiDaemon {
                 osd_vis: false,
                 bar_vis: false,
                 bar_popup: BarPopup::None,
+                bar_popup_started: None,
+                bar_popup_y: 0.0,
                 bar_margin_top: BAR_HIDDEN_TOP,
                 bar_open_started: None,
                 bar_close_started: None,
@@ -327,6 +333,7 @@ impl WibuUiDaemon {
         let mut subs = vec![
             Subscription::run(ui_ipc_stream),
             Subscription::run(niri_event_stream),
+            Subscription::run(theme_watch_stream),
             iced::time::every(Duration::from_secs(900)).map(|_| DaemonMsg::RefreshWeather),
         ];
 
@@ -359,8 +366,11 @@ impl WibuUiDaemon {
             }
         }
 
-        // Use a compositor-independent 16ms timer for Bar open/close so fullscreen windows never stall hiding.
-        if self.bar_open_started.is_some() || self.bar_close_started.is_some() {
+        // Use a compositor-independent 16ms timer for Bar open/close + popup drop-in so fullscreen never stalls.
+        if self.bar_open_started.is_some()
+            || self.bar_close_started.is_some()
+            || self.bar_popup_started.is_some()
+        {
             subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::BarTick));
         }
 
@@ -480,6 +490,8 @@ impl WibuUiDaemon {
     fn hide_bar(&mut self) -> Task<DaemonMsg> {
         self.bar_vis = false;
         self.bar_popup = BarPopup::None;
+        self.bar_popup_started = None;
+        self.bar_popup_y = 0.0;
         self.bar_open_started = None;
         self.bar_close_started = None;
         self.bar_margin_top = BAR_HIDDEN_TOP;
@@ -870,6 +882,16 @@ impl WibuUiDaemon {
                         tasks.push(self.hide_bar());
                     }
                 }
+                if let Some(t0) = self.bar_popup_started {
+                    let t = (now.saturating_duration_since(t0).as_secs_f32() / 0.22).clamp(0.0, 1.0);
+                    let inv = t - 1.0;
+                    let k = 1.0 + 1.35 * inv.powi(3) + 0.35 * inv.powi(2);
+                    self.bar_popup_y = (1.0 - k) * -20.0;
+                    if t >= 1.0 {
+                        self.bar_popup_started = None;
+                        self.bar_popup_y = 0.0;
+                    }
+                }
                 Task::batch(tasks)
             }
             DaemonMsg::DockTick => {
@@ -953,6 +975,12 @@ impl WibuUiDaemon {
                     DockMsg::MediaToggle => {
                         return self.handle_view_action(ViewAction::MediaToggle);
                     }
+                    DockMsg::MediaPrev => {
+                        return self.handle_view_action(ViewAction::MediaPrev);
+                    }
+                    DockMsg::MediaNext => {
+                        return self.handle_view_action(ViewAction::MediaNext);
+                    }
                 }
                 Task::none()
             }
@@ -982,6 +1010,43 @@ impl WibuUiDaemon {
                 },
                 DaemonMsg::ExtrasLoaded,
             ),
+            DaemonMsg::ThemeChanged => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(|| match rpc(&Request::ThemePalette) {
+                        Ok(Response::ThemePalette(p)) => Some(p),
+                        _ => None,
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                |opt| match opt {
+                    Some(p) => DaemonMsg::ThemeLoaded(p),
+                    None => DaemonMsg::Noop,
+                },
+            ),
+            DaemonMsg::ThemeLoaded(p) => {
+                self.palette = p;
+                if self.launcher_vis {
+                    self.launcher.redraw_screen(&self.palette);
+                    self.launcher_cache.clear();
+                }
+                if self.hub_vis {
+                    self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                    self.hub_cache.clear();
+                }
+                if self.power_vis {
+                    self.power.redraw(&self.palette, &self.laptop);
+                    self.power_cache.clear();
+                }
+                if self.mc_vis {
+                    self.mc_cache.clear();
+                }
+                if self.osd_vis {
+                    self.osd_cache.clear();
+                }
+                Task::none()
+            }
             DaemonMsg::NiriEvent => {
                 if !self.bar_vis && !self.hub_vis && !self.dock_vis {
                     return Task::none();
@@ -1501,6 +1566,13 @@ impl WibuUiDaemon {
                     next
                 };
                 self.bar_popup = target;
+                if target != BarPopup::None {
+                    self.bar_popup_started = Some(Instant::now());
+                    self.bar_popup_y = -20.0;
+                } else {
+                    self.bar_popup_started = None;
+                    self.bar_popup_y = 0.0;
+                }
                 let h = if target == BarPopup::None {
                     BAR_SZ.1
                 } else {
@@ -1594,7 +1666,7 @@ impl WibuUiDaemon {
                 .map(DaemonMsg::Mc)
         } else if id == self.dock_id && self.dock_vis {
             self.dock
-                .view(&self.palette, &self.extras)
+                .view(&self.palette, &self.extras, self.album_art.as_ref())
                 .map(DaemonMsg::Dock)
         } else if id == self.osd_id && self.osd_vis {
             view_osd(&self.palette, &self.osd, &self.osd_cache)
@@ -1609,6 +1681,7 @@ impl WibuUiDaemon {
                     album_art: self.album_art.as_ref(),
                     eq_phase: self.eq_phase,
                     popup: self.bar_popup,
+                    popup_y: self.bar_popup_y,
                 },
                 DaemonMsg::Action,
             )
@@ -1616,6 +1689,42 @@ impl WibuUiDaemon {
             Space::new().into()
         }
     }
+}
+
+/// Watches matugen wallpaper palette files so changing wallpaper hot-reloads EVERY open surface instantly.
+fn theme_watch_stream() -> impl iced::futures::Stream<Item = DaemonMsg> {
+    iced::stream::channel(
+        8,
+        |mut tx: iced::futures::channel::mpsc::Sender<DaemonMsg>| async move {
+            let cache = std::env::var_os("XDG_CACHE_HOME")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                        .join(".cache")
+                });
+            let paths = [
+                cache.join("wibu-shell/matugen/colors.json"),
+                cache.join("sekaipop/matugen/colors.json"),
+            ];
+            let sample = || -> [Option<std::time::SystemTime>; 2] {
+                [
+                    std::fs::metadata(&paths[0]).ok().and_then(|m| m.modified().ok()),
+                    std::fs::metadata(&paths[1]).ok().and_then(|m| m.modified().ok()),
+                ]
+            };
+            let mut last = sample();
+            loop {
+                tokio::time::sleep(Duration::from_millis(650)).await;
+                let now = sample();
+                if now != last {
+                    last = now;
+                    if tx.send(DaemonMsg::ThemeChanged).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        },
+    )
 }
 
 fn mc_ws_stream() -> impl iced::futures::Stream<Item = DaemonMsg> {

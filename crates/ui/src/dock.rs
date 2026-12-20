@@ -3,7 +3,7 @@ use crate::desktop_info::DesktopExtras;
 use crate::theme::hex_color;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::widget::{
-    Space, button, container, float, image, mouse_area, row, svg, text,
+    Space, button, column, container, float, image, mouse_area, row, svg, text,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Point, Radians,
@@ -13,8 +13,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use wibu_proto::{AppEntry, NiriSnapshot, ThemePalette};
 
-/// Extra headroom above the pill so wave magnification + floating tooltip pills never clip.
-pub const DOCK_SZ: (u32, u32) = (1380, 146);
+/// Generous width & headroom so the inline album-art media strip + tooltip strip + wave hover never clip.
+pub const DOCK_SZ: (u32, u32) = (1520, 146);
 pub const DOCK_HOT_STRIP_H: i32 = 12;
 const DOCK_HIDDEN_Y: f32 = 96.0;
 const DOCK_OPEN_SECS: f32 = 0.30;
@@ -40,6 +40,13 @@ const BOLD_FONT: iced::Font = iced::Font {
     style: iced::font::Style::Normal,
 };
 
+const MED_FONT: iced::Font = iced::Font {
+    family: iced::font::Family::Name("Google Sans Flex"),
+    weight: iced::font::Weight::Bold,
+    stretch: iced::font::Stretch::Normal,
+    style: iced::font::Style::Normal,
+};
+
 #[derive(Debug, Clone)]
 pub enum DockMsg {
     PointerEnter,
@@ -51,6 +58,8 @@ pub enum DockMsg {
     ClickApp { window_ids: Vec<u64>, launch_id: Option<String> },
     TogglePin,
     MediaToggle,
+    MediaPrev,
+    MediaNext,
 }
 
 #[derive(Debug, Clone)]
@@ -70,7 +79,6 @@ pub struct DockState {
     pub hidden: bool,
     pub y_offset: f32,
     pub eq_phase: f32,
-    /// Per-slot smoothed lift value (0.0 .. 1.0) so wave hover glides silky-smooth without jitter.
     lifts: HashMap<String, f32>,
     open_started: Option<Instant>,
     close_started: Option<Instant>,
@@ -116,7 +124,6 @@ impl DockState {
         {
             return true;
         }
-        // Keep ticking smoothly while any wave-lift spring is still settling.
         let keys = self.ordered_keys();
         let target_idx = self
             .hovered_key
@@ -185,7 +192,6 @@ impl DockState {
             keys.push(it.key.clone());
         }
         keys.push("tool:pin".to_string());
-        keys.push("tool:media".to_string());
         keys
     }
 
@@ -196,9 +202,7 @@ impl DockState {
             .as_secs_f32()
             .clamp(0.001, 0.05);
         self.last_tick = now;
-        self.eq_phase += dt;
 
-        // Smooth wave magnification springs (zero hitbox feedback — hitboxes stay stationary!)
         let keys = self.ordered_keys();
         let target_idx = self
             .hovered_key
@@ -233,7 +237,7 @@ impl DockState {
         if let Some(t0) = self.open_started {
             let t = (now.saturating_duration_since(t0).as_secs_f32() / DOCK_OPEN_SECS).clamp(0.0, 1.0);
             let inv = t - 1.0;
-            let k = 1.0 + 1.65 * inv.powi(3) + 0.65 * inv.powi(2);
+            let k = 1.0 + 1.55 * inv.powi(3) + 0.55 * inv.powi(2);
             self.y_offset = (1.0 - k) * DOCK_HIDDEN_Y;
             if t >= 1.0 {
                 self.open_started = None;
@@ -378,64 +382,54 @@ impl DockState {
         &'a self,
         palette: &'a ThemePalette,
         extras: &'a DesktopExtras,
+        album_art: Option<&'a iced::widget::image::Handle>,
     ) -> Element<'a, DockMsg> {
         let rim = hex_color(&palette.sticker_border);
         let shadow_col = hex_color(&palette.sticker_shadow);
         let deep = hex_color(&palette.deep);
+        let primary_cont = hex_color(&palette.primary_cont);
         let white = hex_color(&palette.light_surface);
-        let light_var = hex_color(&palette.light_surface_var);
         let primary = hex_color(&palette.primary);
         let accent_hi = hex_color(&palette.light_accent);
         let on_primary = hex_color(&palette.on_primary);
+        let fg = hex_color(&palette.fg);
         let green = hex_color(&palette.green);
         let yellow = hex_color(&palette.yellow);
         let tertiary = hex_color(&palette.tertiary);
 
         let mut bar_row = row![].spacing(4).align_y(Alignment::Center);
 
-        // Tools with distinct vibrant sticker keycaps
+        // Tactile gradient tool keycaps (pop cleanly against dark wallpaper-tinted enamel capsule!)
         bar_row = bar_row.push(self.tool_key(
             "tool:search",
-            "Launcher",
             "\u{e8b6}",
             v_grad(accent_hi, primary),
             on_primary,
             rim,
             shadow_col,
-            white,
-            deep,
-            primary,
             DockMsg::ToolSearch,
         ));
         bar_row = bar_row.push(self.tool_key(
             "tool:files",
-            "Files",
             "\u{e2c7}",
-            v_grad(mix(yellow, white, 0.45), yellow),
+            v_grad(mix(yellow, white, 0.35), yellow),
             deep,
             rim,
             shadow_col,
-            white,
-            deep,
-            primary,
             DockMsg::ToolFiles,
         ));
         bar_row = bar_row.push(self.tool_key(
             "tool:mc",
-            "MC Tablet",
             "\u{e875}",
-            v_grad(mix(tertiary, white, 0.45), tertiary),
+            v_grad(mix(tertiary, white, 0.35), tertiary),
             deep,
             rim,
             shadow_col,
-            white,
-            deep,
-            primary,
             DockMsg::ToolMcTablet,
         ));
 
         if !self.items.is_empty() {
-            bar_row = bar_row.push(divider(rim, white));
+            bar_row = bar_row.push(divider(primary));
         }
 
         for item in &self.items {
@@ -471,22 +465,21 @@ impl DockState {
                 )
                 .font(BOLD_FONT)
                 .size(18.0 + lift * 2.0)
-                .color(on_primary)
+                .color(if item.is_focused { on_primary } else { fg })
                 .into(),
             };
 
-            let key_sz = BASE_KEY + lift * 5.0;
+            let key_sz = BASE_KEY + lift * 4.5;
             let bg = if item.is_focused {
                 v_grad(mix(accent_hi, white, 0.35), primary)
             } else if hovered {
-                v_grad(white, mix(primary, white, 0.55))
+                v_grad(mix(primary_cont, primary, 0.45), primary_cont)
             } else if running {
-                v_grad(white, mix(light_var, white, 0.5))
+                v_grad(mix(primary_cont, deep, 0.25), mix(deep, primary_cont, 0.15))
             } else {
-                Background::Color(mix(light_var, white, 0.25))
+                Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))
             };
 
-            // Raised sticker keycap with inner white cushion ring
             let cap_inner = button(
                 container(icon_el)
                     .width(key_sz)
@@ -499,27 +492,33 @@ impl DockState {
             .style(move |_, _| button::Style {
                 background: Some(bg),
                 border: Border {
-                    color: if item.is_focused || hovered { rim } else { Color { a: 0.72, ..rim } },
-                    width: if item.is_focused { 2.3 } else { 1.8 },
+                    color: if item.is_focused {
+                        white
+                    } else if hovered {
+                        accent_hi
+                    } else {
+                        Color { a: 0.42, ..primary }
+                    },
+                    width: if item.is_focused { 2.2 } else { 1.4 },
                     radius: 14.0.into(),
                 },
                 shadow: Shadow {
-                    color: shadow_col,
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.32),
                     offset: Vector::new(0.0, if item.is_focused { 1.5 } else { 3.0 }),
                     blur_radius: 0.0,
                 },
-                text_color: on_primary,
+                text_color: fg,
                 ..Default::default()
             });
 
-            // Stacked peeking paper sheet behind multi-window apps (cooler than plain digit!)
+            // Stacked peeking paper sheet behind multi-window apps
             let cap_visual: Element<'a, DockMsg> = if count > 1 {
                 let sheet = container(Space::new().width(key_sz - 6.0).height(key_sz - 6.0))
                     .style(move |_| container::Style {
-                        background: Some(Background::Color(mix(primary, white, 0.55))),
+                        background: Some(Background::Color(mix(primary, white, 0.35))),
                         border: Border {
-                            color: rim,
-                            width: 1.5,
+                            color: white,
+                            width: 1.2,
                             radius: 11.0.into(),
                         },
                         ..Default::default()
@@ -530,7 +529,7 @@ impl DockState {
                 cap_inner.into()
             };
 
-            // Authentic SekaiPop 45° rotated diamond running indicator!
+            // Signature 45° rotated rhythm diamond indicator!
             let dot_el: Element<'a, DockMsg> = Canvas::new(RunDiamondCanvas {
                 mode: if item.is_focused {
                     RunDotMode::Focused
@@ -541,17 +540,17 @@ impl DockState {
                 },
                 focused_col: accent_hi,
                 running_col: green,
-                rim,
+                rim: white,
             })
             .width(Length::Fixed(14.0))
             .height(Length::Fixed(12.0))
             .into();
 
-            let tile_col = iced::widget::column![cap_visual, dot_el]
+            let tile_col = column![cap_visual, dot_el]
                 .spacing(2)
                 .align_x(Alignment::Center);
 
-            // Stable widget tree (no Float <-> Column swap on hover!) so mouse_area never oscillates.
+            // Stable widget tree (no Float <-> Column swap on hover!) -> zero hover jitter!
             let lift_pad = (lift * MAX_LIFT).max(0.0);
             let lifted = container(tile_col).padding(iced::Padding {
                 top: 0.0,
@@ -573,66 +572,65 @@ impl DockState {
             );
         }
 
-        bar_row = bar_row.push(divider(rim, white));
+        bar_row = bar_row.push(divider(primary));
 
         bar_row = bar_row.push(self.tool_key(
             "tool:pin",
-            if self.pinned { "Pinned" } else { "Auto-Hide" },
             if self.pinned { "\u{f10d}" } else { "\u{f026}" },
             if self.pinned {
                 v_grad(accent_hi, primary)
             } else {
-                v_grad(white, mix(light_var, white, 0.45))
+                v_grad(mix(primary_cont, deep, 0.2), deep)
             },
-            if self.pinned { on_primary } else { rim },
-            rim,
+            if self.pinned { on_primary } else { accent_hi },
+            if self.pinned { white } else { Color { a: 0.45, ..primary } },
             shadow_col,
-            white,
-            deep,
-            primary,
             DockMsg::TogglePin,
         ));
 
+        // Inline Mini Media Player Capsule (real album art + title + Prev/Play-Pause/Next + live EQ!)
         if !extras.media_title.trim().is_empty() {
-            bar_row = bar_row.push(self.media_key(
-                extras.media_playing,
-                &extras.media_title,
+            bar_row = bar_row.push(divider(primary));
+            bar_row = bar_row.push(self.media_strip(
+                extras,
+                album_art,
                 primary,
                 accent_hi,
                 on_primary,
-                rim,
-                shadow_col,
-                white,
+                primary_cont,
                 deep,
+                white,
+                fg,
             ));
         }
 
-        // Authentic SekaiPop++ floating pill: thick pure white cushion + 3px border + 5px hard shadow + subtle top gloss!
+        // Signature Wibu-Shell Enamel Dock Capsule:
+        // Deep wallpaper-tinted tonal enamel body + luminous primary hairline + crisp white ring + hard shadow!
         let pill_body = container(bar_row)
             .padding(iced::Padding {
                 top: 0.0,
-                right: 16.0,
+                right: 14.0,
                 bottom: 5.0,
-                left: 16.0,
+                left: 14.0,
             })
             .style(move |_| container::Style {
-                background: Some(v_grad(white, mix(light_var, white, 0.42))),
+                background: Some(v_grad(mix(primary_cont, deep, 0.42), deep)),
                 border: Border {
-                    color: Color { a: 0.5, ..primary },
-                    width: 1.2,
-                    radius: 22.0.into(),
+                    color: Color { a: 0.42, ..accent_hi },
+                    width: 1.3,
+                    radius: 21.0.into(),
                 },
                 ..Default::default()
             });
 
         let pill = container(pill_body)
-            .padding(4.0)
+            .padding(3.6)
             .style(move |_| container::Style {
                 background: Some(Background::Color(white)),
                 border: Border {
                     color: rim,
-                    width: 3.0,
-                    radius: 26.0.into(),
+                    width: 2.8,
+                    radius: 25.0.into(),
                 },
                 shadow: Shadow {
                     color: shadow_col,
@@ -642,25 +640,19 @@ impl DockState {
                 ..Default::default()
             });
 
-        let hovered_label: Option<String> = self.hovered_key.as_deref().and_then(|hk| {
-            match hk {
-                "tool:search" => Some("Launcher".into()),
-                "tool:files" => Some("Files".into()),
-                "tool:mc" => Some("MC Tablet".into()),
-                "tool:pin" => Some(if self.pinned { "Pinned" } else { "Auto-Hide" }.into()),
-                "tool:media" => Some(format!(
-                    "{} {}",
-                    if extras.media_playing { "Pause:" } else { "Play:" },
-                    compact_name(&extras.media_title)
-                )),
-                other => self.items.iter().find(|it| it.key == other).map(|it| {
-                    if it.window_ids.len() > 1 {
-                        format!("{} ({})", compact_name(&it.label), it.window_ids.len())
-                    } else {
-                        compact_name(&it.label)
-                    }
-                }),
-            }
+        // Floating tooltip strip cleanly above the pill
+        let hovered_label: Option<String> = self.hovered_key.as_deref().and_then(|hk| match hk {
+            "tool:search" => Some("Launcher".into()),
+            "tool:files" => Some("Files".into()),
+            "tool:mc" => Some("MC Tablet".into()),
+            "tool:pin" => Some(if self.pinned { "Pinned" } else { "Auto-Hide" }.into()),
+            other => self.items.iter().find(|it| it.key == other).map(|it| {
+                if it.window_ids.len() > 1 {
+                    format!("{} ({})", compact_name(&it.label, 18), it.window_ids.len())
+                } else {
+                    compact_name(&it.label, 18)
+                }
+            }),
         });
 
         let tip_strip: Element<'a, DockMsg> = if let Some(lbl) = hovered_label {
@@ -670,7 +662,7 @@ impl DockState {
         };
 
         let dy = self.y_offset;
-        let dock_stack = iced::widget::column![tip_strip, pill]
+        let dock_stack = column![tip_strip, pill]
             .spacing(6)
             .align_x(Alignment::Center);
 
@@ -703,15 +695,11 @@ impl DockState {
     fn tool_key<'a>(
         &'a self,
         id: &'static str,
-        _label: &'static str,
         icon_cp: &'static str,
         bg: Background,
         fg: Color,
-        rim: Color,
+        border_col: Color,
         shadow_col: Color,
-        _white: Color,
-        _deep: Color,
-        _primary: Color,
         msg: DockMsg,
     ) -> Element<'a, DockMsg> {
         let lift = self.lifts.get(id).copied().unwrap_or(0.0);
@@ -720,7 +708,7 @@ impl DockState {
             container(
                 text(icon_cp)
                     .font(MS_FONT)
-                    .size(21.0 + lift * 3.0)
+                    .size(21.0 + lift * 2.5)
                     .color(fg)
                     .line_height(1.0)
                     .align_x(iced::alignment::Horizontal::Center)
@@ -736,8 +724,8 @@ impl DockState {
         .style(move |_, _| button::Style {
             background: Some(bg),
             border: Border {
-                color: rim,
-                width: 2.0,
+                color: border_col,
+                width: 1.8,
                 radius: 14.0.into(),
             },
             shadow: Shadow {
@@ -749,7 +737,7 @@ impl DockState {
             ..Default::default()
         });
 
-        let col = iced::widget::column![btn, Space::new().height(12.0)]
+        let col = column![btn, Space::new().height(12.0)]
             .spacing(2)
             .align_x(Alignment::Center);
         let lift_pad = (lift * MAX_LIFT).max(0.0);
@@ -772,87 +760,151 @@ impl DockState {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn media_key<'a>(
+    fn media_strip<'a>(
         &'a self,
-        playing: bool,
-        _title: &'a str,
+        extras: &'a DesktopExtras,
+        album_art: Option<&'a iced::widget::image::Handle>,
         primary: Color,
         accent_hi: Color,
         on_primary: Color,
-        rim: Color,
-        shadow_col: Color,
+        primary_cont: Color,
+        deep: Color,
         white: Color,
-        _deep: Color,
+        fg: Color,
     ) -> Element<'a, DockMsg> {
-        let id = "tool:media";
-        let lift = self.lifts.get(id).copied().unwrap_or(0.0);
-        let key_sz = BASE_KEY + lift * 4.5;
-
-        let inner: Element<'a, DockMsg> = if playing {
-            Canvas::new(MiniEqCanvas {
-                phase: self.eq_phase,
-                color: on_primary,
+        let art_el: Element<'a, DockMsg> = if let Some(h) = album_art {
+            container(
+                image((*h).clone())
+                    .width(34.0)
+                    .height(34.0)
+                    .content_fit(ContentFit::Cover),
+            )
+            .width(34.0)
+            .height(34.0)
+            .clip(true)
+            .style(move |_| container::Style {
+                border: Border {
+                    color: white,
+                    width: 1.4,
+                    radius: 9.0.into(),
+                },
+                ..Default::default()
             })
-            .width(Length::Fixed(18.0))
-            .height(Length::Fixed(18.0))
             .into()
         } else {
-            text("\u{e037}")
-                .font(MS_FONT)
-                .size(22.0)
-                .color(rim)
-                .line_height(1.0)
-                .into()
+            container(
+                Canvas::new(MiniEqCanvas {
+                    phase: self.eq_phase,
+                    color: on_primary,
+                })
+                .width(Length::Fixed(18.0))
+                .height(Length::Fixed(18.0)),
+            )
+            .width(34.0)
+            .height(34.0)
+            .center_x(34.0)
+            .center_y(34.0)
+            .style(move |_| container::Style {
+                background: Some(v_grad(accent_hi, primary)),
+                border: Border {
+                    color: white,
+                    width: 1.4,
+                    radius: 9.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
         };
 
-        let btn = button(
-            container(inner)
-                .width(key_sz)
-                .height(key_sz)
-                .center_x(key_sz)
-                .center_y(key_sz),
+        let title = compact_name(&extras.media_title, 19);
+        let artist = if extras.media_artist.trim().is_empty() {
+            if extras.media_playing { "Playing" } else { "Paused" }.to_string()
+        } else {
+            compact_name(&extras.media_artist, 19)
+        };
+
+        let mini_btn = |cp: &'static str, filled: bool, msg: DockMsg| -> Element<'a, DockMsg> {
+            button(
+                container(
+                    text(cp)
+                        .font(MS_FONT)
+                        .size(if filled { 18.0 } else { 16.0 })
+                        .color(if filled { on_primary } else { fg })
+                        .line_height(1.0),
+                )
+                .width(if filled { 28.0 } else { 24.0 })
+                .height(if filled { 28.0 } else { 24.0 })
+                .center_x(if filled { 28.0 } else { 24.0 })
+                .center_y(if filled { 28.0 } else { 24.0 }),
+            )
+            .padding(0)
+            .on_press(msg)
+            .style(move |_, st| {
+                let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(if filled {
+                        v_grad(if hov { white } else { accent_hi }, primary)
+                    } else if hov {
+                        Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16))
+                    } else {
+                        Background::Color(Color::TRANSPARENT)
+                    }),
+                    border: Border {
+                        color: if filled { white } else { Color::TRANSPARENT },
+                        width: if filled { 1.2 } else { 0.0 },
+                        radius: 999.0.into(),
+                    },
+                    text_color: fg,
+                    ..Default::default()
+                }
+            })
+            .into()
+        };
+
+        let strip_body = container(
+            row![
+                art_el,
+                column![
+                    text(title).size(11.0).font(BOLD_FONT).color(white).line_height(1.05),
+                    text(artist)
+                        .size(9.5)
+                        .font(MED_FONT)
+                        .color(Color { a: 0.78, ..accent_hi })
+                        .line_height(1.05),
+                ]
+                .spacing(2),
+                Space::new().width(2.0),
+                mini_btn("\u{e045}", false, DockMsg::MediaPrev),
+                mini_btn(
+                    if extras.media_playing { "\u{e034}" } else { "\u{e037}" },
+                    true,
+                    DockMsg::MediaToggle,
+                ),
+                mini_btn("\u{e044}", false, DockMsg::MediaNext),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
         )
-        .padding(0)
-        .on_press(DockMsg::MediaToggle)
-        .style(move |_, _| button::Style {
-            background: Some(if playing {
-                v_grad(accent_hi, primary)
-            } else {
-                Background::Color(white)
-            }),
+        .padding([5, 10])
+        .style(move |_| container::Style {
+            background: Some(v_grad(mix(primary_cont, deep, 0.25), deep)),
             border: Border {
-                color: rim,
-                width: 2.0,
-                radius: 14.0.into(),
+                color: Color { a: 0.42, ..primary },
+                width: 1.4,
+                radius: 15.0.into(),
             },
-            shadow: Shadow {
-                color: shadow_col,
-                offset: Vector::new(0.0, 2.5),
-                blur_radius: 0.0,
-            },
-            text_color: on_primary,
             ..Default::default()
         });
 
-        let col = iced::widget::column![btn, Space::new().height(12.0)]
-            .spacing(2)
-            .align_x(Alignment::Center);
-        let lift_pad = (lift * MAX_LIFT).max(0.0);
-        let lifted = container(col).padding(iced::Padding {
-            top: 0.0,
-            right: 0.0,
-            bottom: lift_pad,
-            left: 0.0,
-        });
-
-        let slot = container(lifted)
-            .width(SLOT_W)
+        container(strip_body)
             .height(SLOT_H)
-            .align_x(iced::alignment::Horizontal::Center)
-            .align_y(iced::alignment::Vertical::Bottom);
-        mouse_area(slot)
-            .on_enter(DockMsg::HoverKey(Some(id.to_string())))
-            .on_exit(DockMsg::HoverKey(None))
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 10.0,
+                left: 2.0,
+            })
+            .align_y(iced::alignment::Vertical::Bottom)
             .into()
     }
 }
@@ -901,7 +953,7 @@ impl<M> canvas::Program<M> for RunDiamondCanvas {
             b.close();
         });
         frame.fill(&path, fill);
-        frame.stroke(&path, Stroke::default().with_color(self.rim).with_width(1.4));
+        frame.stroke(&path, Stroke::default().with_color(self.rim).with_width(1.3));
         vec![frame.into_geometry()]
     }
 }
@@ -992,10 +1044,10 @@ fn tooltip_pill<'a, M: 'a>(
     .into()
 }
 
-fn divider<'a, M: 'a>(rim: Color, white: Color) -> Element<'a, M> {
+fn divider<'a, M: 'a>(accent: Color) -> Element<'a, M> {
     container(
-        container(Space::new().width(2.5).height(32.0)).style(move |_| container::Style {
-            background: Some(Background::Color(Color { a: 0.34, ..rim })),
+        container(Space::new().width(2.0).height(30.0)).style(move |_| container::Style {
+            background: Some(Background::Color(Color { a: 0.35, ..accent })),
             border: Border {
                 radius: 2.0.into(),
                 ..Default::default()
@@ -1003,20 +1055,23 @@ fn divider<'a, M: 'a>(rim: Color, white: Color) -> Element<'a, M> {
             ..Default::default()
         }),
     )
-    .padding([0, 4])
-    .style(move |_| container::Style {
-        background: Some(Background::Color(Color { a: 0.0, ..white })),
-        ..Default::default()
+    .padding(iced::Padding {
+        top: 0.0,
+        right: 3.0,
+        bottom: 10.0,
+        left: 3.0,
     })
+    .height(SLOT_H)
+    .align_y(iced::alignment::Vertical::Bottom)
     .into()
 }
 
-fn compact_name(s: &str) -> String {
+fn compact_name(s: &str, max_chars: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= 16 {
+    if chars.len() <= max_chars {
         s.to_string()
     } else {
-        let mut out: String = chars.into_iter().take(15).collect();
+        let mut out: String = chars.into_iter().take(max_chars.saturating_sub(1)).collect();
         out.push('…');
         out
     }
