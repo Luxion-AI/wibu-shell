@@ -370,14 +370,14 @@ impl WibuUiDaemon {
         }
 
         if self.dock_vis && self.dock.has_active_animation() {
-            subs.push(iced::time::every(Duration::from_millis(12)).map(|_| DaemonMsg::DockTick));
+            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::DockTick));
         }
 
-        if self.hub_vis || self.bar_vis {
+        if self.hub_vis || self.bar_vis || self.dock_vis {
             subs.push(iced::time::every(Duration::from_secs(4)).map(|_| DaemonMsg::RefreshHub));
             subs.push(iced::time::every(Duration::from_millis(2500)).map(|_| DaemonMsg::RefreshExtras));
         }
-        if self.bar_vis && self.extras.media_playing {
+        if (self.bar_vis || self.dock_vis) && self.extras.media_playing {
             subs.push(iced::time::every(Duration::from_millis(125)).map(|_| DaemonMsg::EqTick));
         }
 
@@ -958,6 +958,7 @@ impl WibuUiDaemon {
             }
             DaemonMsg::EqTick => {
                 self.eq_phase += 0.125;
+                self.dock.eq_phase = self.eq_phase;
                 Task::none()
             }
             DaemonMsg::MetricsTick => {

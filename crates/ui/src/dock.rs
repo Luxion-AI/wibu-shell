@@ -1,23 +1,30 @@
 use crate::config::{ActiveAppIcon, load_app_icon_handle, match_app_icon_path};
 use crate::desktop_info::DesktopExtras;
 use crate::theme::hex_color;
+use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::widget::{
     Space, button, container, float, image, mouse_area, row, svg, text,
 };
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Radians, Shadow,
-    Vector,
+    Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Point, Radians,
+    Rectangle, Shadow, Size, Vector, mouse,
 };
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use wibu_proto::{AppEntry, NiriSnapshot, ThemePalette};
 
-pub const DOCK_SZ: (u32, u32) = (1320, 108);
+/// Extra headroom above the pill so wave magnification + floating tooltip pills never clip.
+pub const DOCK_SZ: (u32, u32) = (1380, 146);
 pub const DOCK_HOT_STRIP_H: i32 = 12;
-const DOCK_HIDDEN_Y: f32 = 90.0;
-const DOCK_OPEN_SECS: f32 = 0.28;
+const DOCK_HIDDEN_Y: f32 = 96.0;
+const DOCK_OPEN_SECS: f32 = 0.30;
 const DOCK_CLOSE_SECS: f32 = 0.22;
-const AUTO_HIDE_GRACE: Duration = Duration::from_millis(850);
+const AUTO_HIDE_GRACE: Duration = Duration::from_millis(900);
+
+const BASE_KEY: f32 = 42.0;
+const SLOT_W: f32 = 52.0;
+const SLOT_H: f32 = 64.0;
+const MAX_LIFT: f32 = 9.0;
 
 const MS_FONT: iced::Font = iced::Font {
     family: iced::font::Family::Name("Material Symbols Rounded"),
@@ -62,9 +69,13 @@ pub struct DockState {
     pub hovered_key: Option<String>,
     pub hidden: bool,
     pub y_offset: f32,
+    pub eq_phase: f32,
+    /// Per-slot smoothed lift value (0.0 .. 1.0) so wave hover glides silky-smooth without jitter.
+    lifts: HashMap<String, f32>,
     open_started: Option<Instant>,
     close_started: Option<Instant>,
     leave_at: Option<Instant>,
+    last_tick: Instant,
     icon_cache: HashMap<String, ActiveAppIcon>,
     items: Vec<DockAppItem>,
 }
@@ -83,9 +94,12 @@ impl DockState {
             hovered_key: None,
             hidden: false,
             y_offset: DOCK_HIDDEN_Y,
+            eq_phase: 0.0,
+            lifts: HashMap::new(),
             open_started: Some(Instant::now()),
             close_started: None,
             leave_at: None,
+            last_tick: Instant::now(),
             icon_cache: HashMap::new(),
             items: Vec::new(),
         }
@@ -96,9 +110,26 @@ impl DockState {
     }
 
     pub fn has_active_animation(&self) -> bool {
-        self.open_started.is_some()
+        if self.open_started.is_some()
             || self.close_started.is_some()
             || (!self.pinned && !self.hovering && self.leave_at.is_some() && !self.hidden)
+        {
+            return true;
+        }
+        // Keep ticking smoothly while any wave-lift spring is still settling.
+        let keys = self.ordered_keys();
+        let target_idx = self
+            .hovered_key
+            .as_deref()
+            .and_then(|hk| keys.iter().position(|k| k == hk));
+        for (i, k) in keys.iter().enumerate() {
+            let cur = self.lifts.get(k).copied().unwrap_or(0.0);
+            let tgt = wave_target(i, target_idx);
+            if (tgt - cur).abs() > 0.01 {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn start_reveal(&mut self) {
@@ -109,6 +140,7 @@ impl DockState {
         self.close_started = None;
         self.leave_at = None;
         self.open_started = Some(Instant::now());
+        self.last_tick = Instant::now();
     }
 
     pub fn start_hide(&mut self) {
@@ -117,6 +149,7 @@ impl DockState {
         }
         self.open_started = None;
         self.close_started = Some(Instant::now());
+        self.last_tick = Instant::now();
     }
 
     pub fn on_pointer_enter(&mut self) {
@@ -142,8 +175,51 @@ impl DockState {
         }
     }
 
+    fn ordered_keys(&self) -> Vec<String> {
+        let mut keys = vec![
+            "tool:search".to_string(),
+            "tool:files".to_string(),
+            "tool:mc".to_string(),
+        ];
+        for it in &self.items {
+            keys.push(it.key.clone());
+        }
+        keys.push("tool:pin".to_string());
+        keys.push("tool:media".to_string());
+        keys
+    }
+
     /// Returns `true` when auto-hide finishes sinking (caller shrinks Wayland input region).
     pub fn step_animation(&mut self, now: Instant) -> bool {
+        let dt = now
+            .saturating_duration_since(self.last_tick)
+            .as_secs_f32()
+            .clamp(0.001, 0.05);
+        self.last_tick = now;
+        self.eq_phase += dt;
+
+        // Smooth wave magnification springs (zero hitbox feedback — hitboxes stay stationary!)
+        let keys = self.ordered_keys();
+        let target_idx = self
+            .hovered_key
+            .as_deref()
+            .and_then(|hk| keys.iter().position(|k| k == hk));
+        let alpha = 1.0 - (-dt * 18.0).exp();
+        for (i, k) in keys.into_iter().enumerate() {
+            let tgt = wave_target(i, target_idx);
+            let cur = self.lifts.get(&k).copied().unwrap_or(0.0);
+            let next = cur + (tgt - cur) * alpha;
+            if (tgt - next).abs() < 0.008 {
+                if tgt == 0.0 {
+                    self.lifts.remove(&k);
+                } else {
+                    self.lifts.insert(k, tgt);
+                }
+            } else {
+                self.lifts.insert(k, next);
+            }
+        }
+
         if !self.pinned
             && !self.hovering
             && !self.hidden
@@ -157,7 +233,7 @@ impl DockState {
         if let Some(t0) = self.open_started {
             let t = (now.saturating_duration_since(t0).as_secs_f32() / DOCK_OPEN_SECS).clamp(0.0, 1.0);
             let inv = t - 1.0;
-            let k = 1.0 + 1.45 * inv.powi(3) + 0.45 * inv.powi(2);
+            let k = 1.0 + 1.65 * inv.powi(3) + 0.65 * inv.powi(2);
             self.y_offset = (1.0 - k) * DOCK_HIDDEN_Y;
             if t >= 1.0 {
                 self.open_started = None;
@@ -165,7 +241,7 @@ impl DockState {
             }
         } else if let Some(t0) = self.close_started {
             let t = (now.saturating_duration_since(t0).as_secs_f32() / DOCK_CLOSE_SECS).clamp(0.0, 1.0);
-            let k = t * t * (0.4 + 0.6 * t);
+            let k = t * t * (0.38 + 0.62 * t);
             self.y_offset = k * DOCK_HIDDEN_Y;
             if t >= 1.0 {
                 self.close_started = None;
@@ -191,19 +267,15 @@ impl DockState {
         icon
     }
 
-    /// Rebuilds the ordered Dock app list: smart default pinned apps + all open Niri windows (deduped).
     pub fn rebuild_items(&mut self, apps: &[AppEntry], niri: &NiriSnapshot) {
         let mut items: Vec<DockAppItem> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-
-        // Preferred pinned slots (shown if installed or currently running).
         let preferred: [&[&str]; 3] = [
             &["firefox", "org.mozilla.firefox"],
             &["alacritty", "kitty"],
             &["vesktop", "discord"],
         ];
 
-        // Group running windows by normalized app_id.
         let mut win_groups: HashMap<String, (String, Vec<u64>, bool)> = HashMap::new();
         let mut win_order: Vec<String> = Vec::new();
         for w in &niri.windows {
@@ -226,7 +298,6 @@ impl DockState {
             }
         }
 
-        // 1. Add preferred pinned apps first.
         for aliases in preferred {
             let running_match = win_order
                 .iter()
@@ -267,7 +338,6 @@ impl DockState {
             });
         }
 
-        // 2. Append any other running app windows (including Chromium PWAs with real icons!).
         for norm in win_order {
             if seen.contains(&norm) {
                 continue;
@@ -311,53 +381,66 @@ impl DockState {
     ) -> Element<'a, DockMsg> {
         let rim = hex_color(&palette.sticker_border);
         let shadow_col = hex_color(&palette.sticker_shadow);
+        let deep = hex_color(&palette.deep);
         let white = hex_color(&palette.light_surface);
         let light_var = hex_color(&palette.light_surface_var);
         let primary = hex_color(&palette.primary);
         let accent_hi = hex_color(&palette.light_accent);
         let on_primary = hex_color(&palette.on_primary);
         let green = hex_color(&palette.green);
+        let yellow = hex_color(&palette.yellow);
+        let tertiary = hex_color(&palette.tertiary);
 
-        let mut bar_row = row![].spacing(8).align_y(Alignment::Center);
+        let mut bar_row = row![].spacing(4).align_y(Alignment::Center);
 
-        // Tools: Search (Launcher), Files (Thunar), MC Tablet
+        // Tools with distinct vibrant sticker keycaps
         bar_row = bar_row.push(self.tool_key(
             "tool:search",
+            "Launcher",
             "\u{e8b6}",
-            primary,
-            accent_hi,
+            v_grad(accent_hi, primary),
             on_primary,
             rim,
+            shadow_col,
             white,
+            deep,
+            primary,
             DockMsg::ToolSearch,
         ));
         bar_row = bar_row.push(self.tool_key(
             "tool:files",
+            "Files",
             "\u{e2c7}",
-            mix(primary, white, 0.45),
-            accent_hi,
-            on_primary,
+            v_grad(mix(yellow, white, 0.45), yellow),
+            deep,
             rim,
+            shadow_col,
             white,
+            deep,
+            primary,
             DockMsg::ToolFiles,
         ));
         bar_row = bar_row.push(self.tool_key(
             "tool:mc",
+            "MC Tablet",
             "\u{e875}",
-            hex_color(&palette.tertiary),
-            accent_hi,
-            on_primary,
+            v_grad(mix(tertiary, white, 0.45), tertiary),
+            deep,
             rim,
+            shadow_col,
             white,
+            deep,
+            primary,
             DockMsg::ToolMcTablet,
         ));
 
         if !self.items.is_empty() {
-            bar_row = bar_row.push(divider(rim));
+            bar_row = bar_row.push(divider(rim, white));
         }
 
         for item in &self.items {
             let hovered = self.hovered_key.as_deref() == Some(item.key.as_str());
+            let lift = self.lifts.get(&item.key).copied().unwrap_or(0.0);
             let running = !item.window_ids.is_empty();
             let count = item.window_ids.len();
             let key_clone = item.key.clone();
@@ -366,15 +449,16 @@ impl DockState {
                 launch_id: item.launch_id.clone(),
             };
 
+            let icon_sz = 27.0 + lift * 4.5;
             let icon_el: Element<'a, DockMsg> = match &item.icon {
                 ActiveAppIcon::Png(h) => image(h.clone())
-                    .width(28.0)
-                    .height(28.0)
+                    .width(icon_sz)
+                    .height(icon_sz)
                     .content_fit(ContentFit::Contain)
                     .into(),
                 ActiveAppIcon::Svg(h) => svg(h.clone())
-                    .width(28.0)
-                    .height(28.0)
+                    .width(icon_sz)
+                    .height(icon_sz)
                     .content_fit(ContentFit::Contain)
                     .into(),
                 ActiveAppIcon::None => text(
@@ -386,180 +470,212 @@ impl DockState {
                         .to_string(),
                 )
                 .font(BOLD_FONT)
-                .size(17.0)
+                .size(18.0 + lift * 2.0)
                 .color(on_primary)
                 .into(),
             };
 
+            let key_sz = BASE_KEY + lift * 5.0;
             let bg = if item.is_focused {
-                v_grad(mix(accent_hi, white, 0.35), mix(primary, white, 0.25))
+                v_grad(mix(accent_hi, white, 0.35), primary)
             } else if hovered {
-                Background::Color(mix(primary, white, 0.55))
+                v_grad(white, mix(primary, white, 0.55))
+            } else if running {
+                v_grad(white, mix(light_var, white, 0.5))
             } else {
-                Background::Color(if running { white } else { mix(light_var, white, 0.4) })
+                Background::Color(mix(light_var, white, 0.25))
             };
 
-            let keycap = button(
+            // Raised sticker keycap with inner white cushion ring
+            let cap_inner = button(
                 container(icon_el)
-                    .width(42.0)
-                    .height(42.0)
-                    .center_x(42.0)
-                    .center_y(42.0),
+                    .width(key_sz)
+                    .height(key_sz)
+                    .center_x(key_sz)
+                    .center_y(key_sz),
             )
             .padding(0)
             .on_press(msg)
             .style(move |_, _| button::Style {
                 background: Some(bg),
                 border: Border {
-                    color: if item.is_focused { rim } else { Color { a: 0.55, ..rim } },
-                    width: if item.is_focused { 2.2 } else { 1.4 },
-                    radius: 13.0.into(),
+                    color: if item.is_focused || hovered { rim } else { Color { a: 0.72, ..rim } },
+                    width: if item.is_focused { 2.3 } else { 1.8 },
+                    radius: 14.0.into(),
                 },
-                shadow: if item.is_focused {
-                    Shadow {
-                        color: shadow_col,
-                        offset: Vector::new(0.0, 2.0),
-                        blur_radius: 0.0,
-                    }
-                } else {
-                    Shadow::default()
+                shadow: Shadow {
+                    color: shadow_col,
+                    offset: Vector::new(0.0, if item.is_focused { 1.5 } else { 3.0 }),
+                    blur_radius: 0.0,
                 },
                 text_color: on_primary,
                 ..Default::default()
             });
 
-            // Active/running indicator dot directly underneath the icon
-            let dot_el: Element<'a, DockMsg> = if item.is_focused {
-                container(Space::new())
-                    .width(14.0)
-                    .height(5.0)
+            // Stacked peeking paper sheet behind multi-window apps (cooler than plain digit!)
+            let cap_visual: Element<'a, DockMsg> = if count > 1 {
+                let sheet = container(Space::new().width(key_sz - 6.0).height(key_sz - 6.0))
                     .style(move |_| container::Style {
-                        background: Some(Background::Color(primary)),
+                        background: Some(Background::Color(mix(primary, white, 0.55))),
                         border: Border {
                             color: rim,
-                            width: 1.2,
-                            radius: 3.0.into(),
+                            width: 1.5,
+                            radius: 11.0.into(),
                         },
                         ..Default::default()
-                    })
-                    .into()
-            } else if running {
-                container(Space::new())
-                    .width(6.0)
-                    .height(6.0)
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(green)),
-                        border: Border {
-                            color: rim,
-                            width: 1.0,
-                            radius: 3.0.into(),
-                        },
-                        ..Default::default()
-                    })
-                    .into()
+                    });
+                let offset_sheet = float(sheet).translate(|_, _| Vector::new(3.0, -4.0));
+                iced::widget::stack![offset_sheet, cap_inner].into()
             } else {
-                Space::new().width(6.0).height(5.0).into()
+                cap_inner.into()
             };
 
-            let tile_col = if count > 1 {
-                iced::widget::column![
-                    keycap,
-                    row![
-                        dot_el,
-                        text(format!("{count}"))
-                            .size(8.5)
-                            .font(BOLD_FONT)
-                            .color(rim),
-                    ]
-                    .spacing(3)
-                    .align_y(Alignment::Center),
-                ]
+            // Authentic SekaiPop 45° rotated diamond running indicator!
+            let dot_el: Element<'a, DockMsg> = Canvas::new(RunDiamondCanvas {
+                mode: if item.is_focused {
+                    RunDotMode::Focused
+                } else if running {
+                    RunDotMode::Running
+                } else {
+                    RunDotMode::None
+                },
+                focused_col: accent_hi,
+                running_col: green,
+                rim,
+            })
+            .width(Length::Fixed(14.0))
+            .height(Length::Fixed(12.0))
+            .into();
+
+            let tile_col = iced::widget::column![cap_visual, dot_el]
                 .spacing(2)
-                .align_x(Alignment::Center)
-            } else {
-                iced::widget::column![keycap, dot_el]
-                    .spacing(3)
-                    .align_x(Alignment::Center)
-            };
+                .align_x(Alignment::Center);
 
-            let lifted: Element<'a, DockMsg> = if hovered {
-                float(tile_col).translate(|_, _| Vector::new(0.0, -5.0)).into()
-            } else {
-                tile_col.into()
-            };
+            // Stable widget tree (no Float <-> Column swap on hover!) so mouse_area never oscillates.
+            let lift_pad = (lift * MAX_LIFT).max(0.0);
+            let lifted = container(tile_col).padding(iced::Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: lift_pad,
+                left: 0.0,
+            });
 
-            // Fixed stationary hitbox wrapping the lifted icon so hover lift never triggers on_exit jitter!
             let slot = container(lifted)
-                .width(44.0)
-                .height(60.0)
+                .width(SLOT_W)
+                .height(SLOT_H)
                 .align_x(iced::alignment::Horizontal::Center)
                 .align_y(iced::alignment::Vertical::Bottom);
 
-            let wrapped = mouse_area(slot)
-                .on_enter(DockMsg::HoverKey(Some(key_clone)))
-                .on_exit(DockMsg::HoverKey(None));
-
-            bar_row = bar_row.push(wrapped);
+            bar_row = bar_row.push(
+                mouse_area(slot)
+                    .on_enter(DockMsg::HoverKey(Some(key_clone)))
+                    .on_exit(DockMsg::HoverKey(None)),
+            );
         }
 
-        // Right divider + Pin toggle + Media toggle
-        bar_row = bar_row.push(divider(rim));
+        bar_row = bar_row.push(divider(rim, white));
+
         bar_row = bar_row.push(self.tool_key(
             "tool:pin",
+            if self.pinned { "Pinned" } else { "Auto-Hide" },
             if self.pinned { "\u{f10d}" } else { "\u{f026}" },
-            if self.pinned { primary } else { white },
-            accent_hi,
+            if self.pinned {
+                v_grad(accent_hi, primary)
+            } else {
+                v_grad(white, mix(light_var, white, 0.45))
+            },
             if self.pinned { on_primary } else { rim },
             rim,
+            shadow_col,
             white,
+            deep,
+            primary,
             DockMsg::TogglePin,
         ));
 
         if !extras.media_title.trim().is_empty() {
-            bar_row = bar_row.push(self.tool_key(
-                "tool:media",
-                if extras.media_playing { "\u{e034}" } else { "\u{e037}" },
-                if extras.media_playing { primary } else { white },
+            bar_row = bar_row.push(self.media_key(
+                extras.media_playing,
+                &extras.media_title,
+                primary,
                 accent_hi,
                 on_primary,
                 rim,
+                shadow_col,
                 white,
-                DockMsg::MediaToggle,
+                deep,
             ));
         }
 
-        // Authentic SekaiPop floating Dock pill: thick white ring + 2.8px sticker_border + 4px hard shadow!
+        // Authentic SekaiPop++ floating pill: thick pure white cushion + 3px border + 5px hard shadow + subtle top gloss!
         let pill_body = container(bar_row)
-            .padding([4, 16])
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 16.0,
+                bottom: 5.0,
+                left: 16.0,
+            })
             .style(move |_| container::Style {
-                background: Some(v_grad(white, mix(light_var, white, 0.52))),
+                background: Some(v_grad(white, mix(light_var, white, 0.42))),
                 border: Border {
+                    color: Color { a: 0.5, ..primary },
+                    width: 1.2,
                     radius: 22.0.into(),
-                    ..Default::default()
                 },
                 ..Default::default()
             });
 
         let pill = container(pill_body)
-            .padding(3.5)
+            .padding(4.0)
             .style(move |_| container::Style {
                 background: Some(Background::Color(white)),
                 border: Border {
                     color: rim,
-                    width: 2.6,
-                    radius: 25.5.into(),
+                    width: 3.0,
+                    radius: 26.0.into(),
                 },
                 shadow: Shadow {
                     color: shadow_col,
-                    offset: Vector::new(0.0, 4.0),
+                    offset: Vector::new(0.0, 5.0),
                     blur_radius: 0.0,
                 },
                 ..Default::default()
             });
 
+        let hovered_label: Option<String> = self.hovered_key.as_deref().and_then(|hk| {
+            match hk {
+                "tool:search" => Some("Launcher".into()),
+                "tool:files" => Some("Files".into()),
+                "tool:mc" => Some("MC Tablet".into()),
+                "tool:pin" => Some(if self.pinned { "Pinned" } else { "Auto-Hide" }.into()),
+                "tool:media" => Some(format!(
+                    "{} {}",
+                    if extras.media_playing { "Pause:" } else { "Play:" },
+                    compact_name(&extras.media_title)
+                )),
+                other => self.items.iter().find(|it| it.key == other).map(|it| {
+                    if it.window_ids.len() > 1 {
+                        format!("{} ({})", compact_name(&it.label), it.window_ids.len())
+                    } else {
+                        compact_name(&it.label)
+                    }
+                }),
+            }
+        });
+
+        let tip_strip: Element<'a, DockMsg> = if let Some(lbl) = hovered_label {
+            tooltip_pill(lbl, white, rim, shadow_col, deep)
+        } else {
+            Space::new().height(26.0).into()
+        };
+
         let dy = self.y_offset;
+        let dock_stack = iced::widget::column![tip_strip, pill]
+            .spacing(6)
+            .align_x(Alignment::Center);
+
         let dock_wrap = float(
-            container(pill)
+            container(dock_stack)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(iced::alignment::Horizontal::Center)
@@ -587,61 +703,151 @@ impl DockState {
     fn tool_key<'a>(
         &'a self,
         id: &'static str,
+        _label: &'static str,
         icon_cp: &'static str,
-        bg: Color,
-        hover_bg: Color,
+        bg: Background,
         fg: Color,
         rim: Color,
+        shadow_col: Color,
         _white: Color,
+        _deep: Color,
+        _primary: Color,
         msg: DockMsg,
     ) -> Element<'a, DockMsg> {
-        let hovered = self.hovered_key.as_deref() == Some(id);
+        let lift = self.lifts.get(id).copied().unwrap_or(0.0);
+        let key_sz = BASE_KEY + lift * 4.5;
         let btn = button(
             container(
                 text(icon_cp)
                     .font(MS_FONT)
-                    .size(22.0)
+                    .size(21.0 + lift * 3.0)
                     .color(fg)
                     .line_height(1.0)
                     .align_x(iced::alignment::Horizontal::Center)
                     .align_y(iced::alignment::Vertical::Center),
             )
-            .width(42.0)
-            .height(42.0)
-            .center_x(42.0)
-            .center_y(42.0),
+            .width(key_sz)
+            .height(key_sz)
+            .center_x(key_sz)
+            .center_y(key_sz),
         )
         .padding(0)
         .on_press(msg)
-        .style(move |_, st| {
-            let c = if matches!(st, button::Status::Hovered | button::Status::Pressed) {
-                hover_bg
-            } else {
-                bg
-            };
-            button::Style {
-                background: Some(Background::Color(c)),
-                border: Border {
-                    color: rim,
-                    width: 1.8,
-                    radius: 13.0.into(),
-                },
-                text_color: fg,
-                ..Default::default()
-            }
+        .style(move |_, _| button::Style {
+            background: Some(bg),
+            border: Border {
+                color: rim,
+                width: 2.0,
+                radius: 14.0.into(),
+            },
+            shadow: Shadow {
+                color: shadow_col,
+                offset: Vector::new(0.0, 2.5),
+                blur_radius: 0.0,
+            },
+            text_color: fg,
+            ..Default::default()
         });
 
-        let col = iced::widget::column![btn, Space::new().height(5.0)]
-            .spacing(3)
+        let col = iced::widget::column![btn, Space::new().height(12.0)]
+            .spacing(2)
             .align_x(Alignment::Center);
-        let lifted: Element<'a, DockMsg> = if hovered {
-            float(col).translate(|_, _| Vector::new(0.0, -5.0)).into()
-        } else {
-            col.into()
-        };
+        let lift_pad = (lift * MAX_LIFT).max(0.0);
+        let lifted = container(col).padding(iced::Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: lift_pad,
+            left: 0.0,
+        });
+
         let slot = container(lifted)
-            .width(44.0)
-            .height(60.0)
+            .width(SLOT_W)
+            .height(SLOT_H)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Bottom);
+        mouse_area(slot)
+            .on_enter(DockMsg::HoverKey(Some(id.to_string())))
+            .on_exit(DockMsg::HoverKey(None))
+            .into()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn media_key<'a>(
+        &'a self,
+        playing: bool,
+        _title: &'a str,
+        primary: Color,
+        accent_hi: Color,
+        on_primary: Color,
+        rim: Color,
+        shadow_col: Color,
+        white: Color,
+        _deep: Color,
+    ) -> Element<'a, DockMsg> {
+        let id = "tool:media";
+        let lift = self.lifts.get(id).copied().unwrap_or(0.0);
+        let key_sz = BASE_KEY + lift * 4.5;
+
+        let inner: Element<'a, DockMsg> = if playing {
+            Canvas::new(MiniEqCanvas {
+                phase: self.eq_phase,
+                color: on_primary,
+            })
+            .width(Length::Fixed(18.0))
+            .height(Length::Fixed(18.0))
+            .into()
+        } else {
+            text("\u{e037}")
+                .font(MS_FONT)
+                .size(22.0)
+                .color(rim)
+                .line_height(1.0)
+                .into()
+        };
+
+        let btn = button(
+            container(inner)
+                .width(key_sz)
+                .height(key_sz)
+                .center_x(key_sz)
+                .center_y(key_sz),
+        )
+        .padding(0)
+        .on_press(DockMsg::MediaToggle)
+        .style(move |_, _| button::Style {
+            background: Some(if playing {
+                v_grad(accent_hi, primary)
+            } else {
+                Background::Color(white)
+            }),
+            border: Border {
+                color: rim,
+                width: 2.0,
+                radius: 14.0.into(),
+            },
+            shadow: Shadow {
+                color: shadow_col,
+                offset: Vector::new(0.0, 2.5),
+                blur_radius: 0.0,
+            },
+            text_color: on_primary,
+            ..Default::default()
+        });
+
+        let col = iced::widget::column![btn, Space::new().height(12.0)]
+            .spacing(2)
+            .align_x(Alignment::Center);
+        let lift_pad = (lift * MAX_LIFT).max(0.0);
+        let lifted = container(col).padding(iced::Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: lift_pad,
+            left: 0.0,
+        });
+
+        let slot = container(lifted)
+            .width(SLOT_W)
+            .height(SLOT_H)
             .align_x(iced::alignment::Horizontal::Center)
             .align_y(iced::alignment::Vertical::Bottom);
         mouse_area(slot)
@@ -651,18 +857,169 @@ impl DockState {
     }
 }
 
-fn divider<'a, M: 'a>(rim: Color) -> Element<'a, M> {
-    container(Space::new().width(2.0).height(34.0))
-        .padding([0, 2])
-        .style(move |_| container::Style {
-            background: Some(Background::Color(Color { a: 0.28, ..rim })),
+#[derive(Clone, Copy)]
+enum RunDotMode {
+    None,
+    Running,
+    Focused,
+}
+
+struct RunDiamondCanvas {
+    mode: RunDotMode,
+    focused_col: Color,
+    running_col: Color,
+    rim: Color,
+}
+
+impl<M> canvas::Program<M> for RunDiamondCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        if matches!(self.mode, RunDotMode::None) {
+            return Vec::new();
+        }
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let cx = bounds.width * 0.5;
+        let cy = bounds.height * 0.5;
+        let (r, fill) = match self.mode {
+            RunDotMode::Focused => (5.0, self.focused_col),
+            RunDotMode::Running => (3.8, self.running_col),
+            RunDotMode::None => return Vec::new(),
+        };
+        let path = Path::new(|b| {
+            b.move_to(Point::new(cx, cy - r));
+            b.line_to(Point::new(cx + r, cy));
+            b.line_to(Point::new(cx, cy + r));
+            b.line_to(Point::new(cx - r, cy));
+            b.close();
+        });
+        frame.fill(&path, fill);
+        frame.stroke(&path, Stroke::default().with_color(self.rim).with_width(1.4));
+        vec![frame.into_geometry()]
+    }
+}
+
+struct MiniEqCanvas {
+    phase: f32,
+    color: Color,
+}
+
+impl<M> canvas::Program<M> for MiniEqCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let bw = 3.2;
+        let gap = 2.2;
+        for i in 0..3 {
+            let s = (self.phase * 6.5 + (i as f32) * 1.8).sin() * 0.5 + 0.5;
+            let h = 5.0 + s * (bounds.height - 6.0);
+            let x = 1.5 + (i as f32) * (bw + gap);
+            let y = (bounds.height - h) * 0.5;
+            frame.fill(
+                &Path::rounded_rectangle(Point::new(x, y), Size::new(bw, h), 1.6.into()),
+                self.color,
+            );
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+fn wave_target(idx: usize, hovered: Option<usize>) -> f32 {
+    let Some(h) = hovered else {
+        return 0.0;
+    };
+    let d = idx.abs_diff(h) as f32;
+    if d == 0.0 {
+        1.0
+    } else if d == 1.0 {
+        0.48
+    } else if d == 2.0 {
+        0.16
+    } else {
+        0.0
+    }
+}
+
+fn tooltip_pill<'a, M: 'a>(
+    label: String,
+    white: Color,
+    rim: Color,
+    shadow_col: Color,
+    fg: Color,
+) -> Element<'a, M> {
+    container(
+        container(text(label).size(10.5).font(BOLD_FONT).color(fg))
+            .padding([3, 10])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(white)),
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+    )
+    .padding(2.0)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(white)),
+        border: Border {
+            color: rim,
+            width: 2.0,
+            radius: 999.0.into(),
+        },
+        shadow: Shadow {
+            color: shadow_col,
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 0.0,
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn divider<'a, M: 'a>(rim: Color, white: Color) -> Element<'a, M> {
+    container(
+        container(Space::new().width(2.5).height(32.0)).style(move |_| container::Style {
+            background: Some(Background::Color(Color { a: 0.34, ..rim })),
             border: Border {
                 radius: 2.0.into(),
                 ..Default::default()
             },
             ..Default::default()
-        })
-        .into()
+        }),
+    )
+    .padding([0, 4])
+    .style(move |_| container::Style {
+        background: Some(Background::Color(Color { a: 0.0, ..white })),
+        ..Default::default()
+    })
+    .into()
+}
+
+fn compact_name(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= 16 {
+        s.to_string()
+    } else {
+        let mut out: String = chars.into_iter().take(15).collect();
+        out.push('…');
+        out
+    }
 }
 
 fn mix(a: Color, b: Color, t: f32) -> Color {
