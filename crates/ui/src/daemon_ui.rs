@@ -80,6 +80,7 @@ enum DaemonMsg {
     EqTick,
     MetricsTick,
     RefreshHub,
+    RefreshSysCtl,
     RefreshExtras,
     RefreshWeather,
     ThemeChanged,
@@ -167,6 +168,7 @@ struct WibuUiDaemon {
     media_preset_query: String,
     media_preset_cat: PresetCategory,
     eq_last_push: Instant,
+    hub_last_hover_fx: Option<f32>,
     weather_tab: u8,
     weather_hourly: bool,
     cal_month_offset: i32,
@@ -455,6 +457,7 @@ impl WibuUiDaemon {
                 media_preset_query: String::new(),
                 media_preset_cat: PresetCategory::All,
                 eq_last_push: Instant::now(),
+                hub_last_hover_fx: None,
                 weather_tab: 0,
                 weather_hourly: false,
                 cal_month_offset: 0,
@@ -596,6 +599,9 @@ impl WibuUiDaemon {
         if self.hub_vis || self.bar_vis || self.dock_vis {
             subs.push(iced::time::every(Duration::from_secs(4)).map(|_| DaemonMsg::RefreshHub));
             subs.push(iced::time::every(Duration::from_millis(2500)).map(|_| DaemonMsg::RefreshExtras));
+        }
+        if self.hub_vis && self.hub.tab == HubTab::Net && self.sysctl.bt_scanning {
+            subs.push(iced::time::every(Duration::from_millis(1600)).map(|_| DaemonMsg::RefreshSysCtl));
         }
         if (self.bar_vis || self.dock_vis) && self.extras.media_playing {
             subs.push(iced::time::every(Duration::from_millis(125)).map(|_| DaemonMsg::EqTick));
@@ -2022,6 +2028,7 @@ impl WibuUiDaemon {
             DaemonMsg::RefreshHub => Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
                 DaemonMsg::DataLoaded(p, l, n)
             }),
+            DaemonMsg::RefreshSysCtl => Self::fetch_sysctl_task(),
             DaemonMsg::RefreshExtras => self.refresh_extras_task(),
             DaemonMsg::RefreshWeather => Task::perform(
                 async {
@@ -2131,6 +2138,7 @@ impl WibuUiDaemon {
             }
             DaemonMsg::SysControlLoaded(s) => {
                 self.sysctl = s;
+                self.hub.busy_banner = None;
                 if self.hub_vis {
                     self.redraw_hub();
                 }
@@ -2230,6 +2238,7 @@ impl WibuUiDaemon {
                 }
                 match ev {
                     PhoneUiEvent::HoverFace(face) => {
+                        self.hub_last_hover_fx = face.map(|(fx, _)| fx);
                         self.hub.handle_hover(
                             face,
                             HubData {
@@ -2244,7 +2253,23 @@ impl WibuUiDaemon {
                         );
                         Task::none()
                     }
-                    PhoneUiEvent::ScrollWheel(_) => Task::none(),
+                    PhoneUiEvent::ScrollWheel(dy) => {
+                        let fx = self.hub_last_hover_fx;
+                        self.hub.handle_scroll(
+                            dy,
+                            fx,
+                            HubData {
+                                palette: &self.palette,
+                                laptop: &self.laptop,
+                                niri: &self.niri,
+                                extras: &self.extras,
+                                audio: &self.audio,
+                                sysctl: &self.sysctl,
+                                notifs: &self.notify.snapshot,
+                            },
+                        );
+                        Task::none()
+                    }
                     PhoneUiEvent::ClickOutside => {
                         if !self.hub.is_closing() {
                             self.hub.start_close_animation();
@@ -2594,6 +2619,36 @@ impl WibuUiDaemon {
                         return Task::none();
                     }
                     if self.hub_vis {
+                        if self.hub.is_typing_wifi_pw() {
+                            match key.as_ref() {
+                                keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                    return self.dispatch_hub_hit(HubHit::WifiPwCancel, false);
+                                }
+                                keyboard::Key::Named(keyboard::key::Named::Enter) => {
+                                    return self.dispatch_hub_hit(HubHit::WifiPwSubmit, false);
+                                }
+                                keyboard::Key::Named(keyboard::key::Named::Backspace) => {
+                                    self.hub.wifi_pw_input.pop();
+                                    self.redraw_hub();
+                                    return Task::none();
+                                }
+                                _ => {
+                                    if !modifiers.control()
+                                        && !modifiers.alt()
+                                        && !modifiers.logo()
+                                        && let Some(t) = text.as_deref()
+                                    {
+                                        let added: String =
+                                            t.chars().filter(|c| !c.is_control()).collect();
+                                        if !added.is_empty() {
+                                            self.hub.wifi_pw_input.push_str(&added);
+                                            self.redraw_hub();
+                                        }
+                                    }
+                                    return Task::none();
+                                }
+                            }
+                        }
                         match handle_hub_key(&mut self.hub, key.as_ref(), modifiers) {
                             Some(true) => {
                                 self.hub.start_close_animation();
@@ -2683,20 +2738,117 @@ impl WibuUiDaemon {
             HubHit::ToggleWifi => {
                 let next = !self.sysctl.wifi_enabled;
                 self.sysctl.wifi_enabled = next;
+                self.hub.busy_banner = Some(if next { "Mengaktifkan Wi-Fi..." } else { "Mematikan Wi-Fi..." }.into());
                 self.redraw_hub();
                 Self::sysctl_rpc_task(Request::WifiSetEnabled { enabled: next })
             }
-            HubHit::WifiScan => Self::sysctl_rpc_task(Request::WifiScan),
-            HubHit::WifiConnect(ssid) => Self::sysctl_rpc_task(Request::WifiConnect { ssid }),
-            HubHit::WifiDisconnect => Self::sysctl_rpc_task(Request::WifiDisconnect),
+            HubHit::WifiScan => {
+                self.hub.busy_banner = Some("Memindai Wi-Fi sekitar...".into());
+                self.redraw_hub();
+                Self::sysctl_rpc_task(Request::WifiScan)
+            }
+            HubHit::WifiSelect(ssid, secured, saved) => {
+                if !secured || saved {
+                    self.hub.busy_banner = Some(format!("Menghubungkan {ssid}..."));
+                    self.redraw_hub();
+                    Self::sysctl_rpc_task(Request::WifiConnect {
+                        ssid,
+                        password: None,
+                    })
+                } else {
+                    self.hub.open_wifi_pw(
+                        ssid,
+                        HubData {
+                            palette: &self.palette,
+                            laptop: &self.laptop,
+                            niri: &self.niri,
+                            extras: &self.extras,
+                            audio: &self.audio,
+                            sysctl: &self.sysctl,
+                            notifs: &self.notify.snapshot,
+                        },
+                    );
+                    Task::done(DaemonMsg::KeyboardInteractivityChange {
+                        id: self.hub_id,
+                        keyboard_interactivity: KeyboardInteractivity::Exclusive,
+                    })
+                }
+            }
+            HubHit::WifiPwToggleShow => {
+                self.hub.wifi_pw_show = !self.hub.wifi_pw_show;
+                self.redraw_hub();
+                Task::none()
+            }
+            HubHit::WifiPwCancel => {
+                self.hub.cancel_wifi_pw(HubData {
+                    palette: &self.palette,
+                    laptop: &self.laptop,
+                    niri: &self.niri,
+                    extras: &self.extras,
+                    audio: &self.audio,
+                    sysctl: &self.sysctl,
+                    notifs: &self.notify.snapshot,
+                });
+                Task::done(DaemonMsg::KeyboardInteractivityChange {
+                    id: self.hub_id,
+                    keyboard_interactivity: KeyboardInteractivity::OnDemand,
+                })
+            }
+            HubHit::WifiPwSubmit => {
+                let Some(ssid) = self.hub.wifi_pw_ssid.take() else {
+                    return Task::none();
+                };
+                let pw = std::mem::take(&mut self.hub.wifi_pw_input);
+                self.hub.wifi_pw_show = false;
+                self.hub.busy_banner = Some(format!("Menghubungkan {ssid}..."));
+                self.redraw_hub();
+                Task::batch([
+                    Task::done(DaemonMsg::KeyboardInteractivityChange {
+                        id: self.hub_id,
+                        keyboard_interactivity: KeyboardInteractivity::OnDemand,
+                    }),
+                    Self::sysctl_rpc_task(Request::WifiConnect {
+                        ssid,
+                        password: Some(pw),
+                    }),
+                ])
+            }
+            HubHit::WifiDisconnect => {
+                self.hub.busy_banner = Some("Memutus Wi-Fi...".into());
+                self.redraw_hub();
+                Self::sysctl_rpc_task(Request::WifiDisconnect)
+            }
+            HubHit::WifiForget(ssid) => {
+                self.hub.busy_banner = Some(format!("Menghapus profil {ssid}..."));
+                self.redraw_hub();
+                Self::sysctl_rpc_task(Request::WifiForget { ssid })
+            }
             HubHit::ToggleBt => {
                 let next = !self.sysctl.bt_enabled;
                 self.sysctl.bt_enabled = next;
+                self.hub.busy_banner = Some(if next { "Mengaktifkan Bluetooth..." } else { "Mematikan Bluetooth..." }.into());
                 self.redraw_hub();
                 Self::sysctl_rpc_task(Request::BtSetEnabled { enabled: next })
             }
+            HubHit::BtScanToggle => {
+                let next = !self.sysctl.bt_scanning;
+                self.sysctl.bt_scanning = next;
+                if next {
+                    self.sysctl.bt_enabled = true;
+                }
+                self.hub.busy_banner = Some(if next { "Memindai Bluetooth sekitar..." } else { "Menghentikan scan..." }.into());
+                self.redraw_hub();
+                Self::sysctl_rpc_task(Request::BtScan { enabled: next })
+            }
             HubHit::BtToggleDevice(mac, connect) => {
+                self.hub.busy_banner = Some(if connect { "Menghubungkan Bluetooth..." } else { "Memutus Bluetooth..." }.into());
+                self.redraw_hub();
                 Self::sysctl_rpc_task(Request::BtToggleDevice { mac, connect })
+            }
+            HubHit::BtRemoveDevice(mac) => {
+                self.hub.busy_banner = Some("Menghapus perangkat BT...".into());
+                self.redraw_hub();
+                Self::sysctl_rpc_task(Request::BtRemoveDevice { mac })
             }
             HubHit::ToggleNightLight => {
                 let next = !self.sysctl.night_light_on;

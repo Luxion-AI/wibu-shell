@@ -119,9 +119,15 @@ pub enum HubHit {
     ApplyCurve(EqCurvePreset),
     // Network devices
     WifiScan,
-    WifiConnect(String),
+    WifiSelect(String, bool, bool), // (ssid, secured, saved)
     WifiDisconnect,
+    WifiForget(String),
+    WifiPwToggleShow,
+    WifiPwSubmit,
+    WifiPwCancel,
+    BtScanToggle,
     BtToggleDevice(String, bool),
+    BtRemoveDevice(String),
     // Media & desktop
     MediaToggle,
     MediaPrev,
@@ -157,6 +163,13 @@ pub struct HubPhoneState {
     pub tex_gen: u64,
     pub hover_hit: HubHit,
     drag_target: Option<DragTarget>,
+    // Interactive Wi-Fi password modal & list scroll state inside Net tab
+    pub wifi_pw_ssid: Option<String>,
+    pub wifi_pw_input: String,
+    pub wifi_pw_show: bool,
+    pub wifi_scroll: usize,
+    pub bt_scroll: usize,
+    pub busy_banner: Option<String>,
 }
 
 impl HubPhoneState {
@@ -183,9 +196,56 @@ impl HubPhoneState {
             tex_gen: 0,
             hover_hit: HubHit::None,
             drag_target: None,
+            wifi_pw_ssid: None,
+            wifi_pw_input: String::new(),
+            wifi_pw_show: false,
+            wifi_scroll: 0,
+            bt_scroll: 0,
+            busy_banner: None,
         };
         st.redraw(data);
         st
+    }
+
+    pub fn is_typing_wifi_pw(&self) -> bool {
+        self.tab == HubTab::Net && self.wifi_pw_ssid.is_some()
+    }
+
+    pub fn open_wifi_pw(&mut self, ssid: String, data: HubData<'_>) {
+        self.wifi_pw_ssid = Some(ssid);
+        self.wifi_pw_input.clear();
+        self.wifi_pw_show = false;
+        self.redraw(data);
+    }
+
+    pub fn cancel_wifi_pw(&mut self, data: HubData<'_>) {
+        self.wifi_pw_ssid = None;
+        self.wifi_pw_input.clear();
+        self.wifi_pw_show = false;
+        self.redraw(data);
+    }
+
+    pub fn handle_scroll(&mut self, dy: f32, hover_fx: Option<f32>, data: HubData<'_>) {
+        if self.tab != HubTab::Net {
+            return;
+        }
+        let step: isize = if dy > 0.0 { 1 } else { -1 };
+        let fx = hover_fx.unwrap_or(200.0);
+        if fx < 425.0 {
+            let max_s = data.sysctl.wifi_networks.len().saturating_sub(6);
+            let next = (self.wifi_scroll as isize + step).clamp(0, max_s as isize) as usize;
+            if next != self.wifi_scroll {
+                self.wifi_scroll = next;
+                self.redraw(data);
+            }
+        } else if fx < 812.0 {
+            let max_s = data.sysctl.bt_devices.len().saturating_sub(6);
+            let next = (self.bt_scroll as isize + step).clamp(0, max_s as isize) as usize;
+            if next != self.bt_scroll {
+                self.bt_scroll = next;
+                self.redraw(data);
+            }
+        }
     }
 
     pub fn start_open_animation(&mut self, data: HubData<'_>, surface_ready: bool) {
@@ -330,6 +390,10 @@ impl HubPhoneState {
             self.tab = tab;
             self.hover_hit = HubHit::None;
             self.drag_target = None;
+            if tab != HubTab::Net {
+                self.wifi_pw_ssid = None;
+                self.wifi_pw_input.clear();
+            }
             self.redraw(data);
         }
     }
@@ -648,25 +712,56 @@ impl HubPhoneState {
                     return HubHit::WifiScan;
                 }
             }
-            if (170.0..=584.0).contains(&fy) {
-                let idx = ((fy - 170.0) / 68.0) as usize;
+            // Inline Wi-Fi password dialog when connecting to an unsaved WPA network
+            if self.wifi_pw_ssid.is_some() {
+                if (228.0..=274.0).contains(&fy) && (328.0..=394.0).contains(&fx) {
+                    return HubHit::WifiPwToggleShow;
+                }
+                if (290.0..=346.0).contains(&fy) {
+                    if (82.0..=214.0).contains(&fx) {
+                        return HubHit::WifiPwCancel;
+                    }
+                    if (224.0..=394.0).contains(&fx) {
+                        return HubHit::WifiPwSubmit;
+                    }
+                }
+                return HubHit::None;
+            }
+            if (168.0..=564.0).contains(&fy) {
+                let row = ((fy - 168.0) / 66.0) as usize;
+                let idx = self.wifi_scroll + row;
                 if let Some(net) = data.sysctl.wifi_networks.get(idx) {
+                    if (net.active || net.saved) && (358.0..=406.0).contains(&fx) {
+                        if net.active {
+                            return HubHit::WifiDisconnect;
+                        }
+                        return HubHit::WifiForget(net.ssid.clone());
+                    }
                     if net.active {
                         return HubHit::WifiDisconnect;
                     }
-                    return HubHit::WifiConnect(net.ssid.clone());
+                    return HubHit::WifiSelect(net.ssid.clone(), net.secured, net.saved);
                 }
             }
         }
 
         // Center Column: Bluetooth
         if (432.0..=804.0).contains(&fx) {
-            if (106.0..=154.0).contains(&fy) && (694.0..=790.0).contains(&fx) {
-                return HubHit::ToggleBt;
+            if (106.0..=154.0).contains(&fy) {
+                if (606.0..=692.0).contains(&fx) {
+                    return HubHit::ToggleBt;
+                }
+                if (700.0..=790.0).contains(&fx) {
+                    return HubHit::BtScanToggle;
+                }
             }
-            if (170.0..=584.0).contains(&fy) {
-                let idx = ((fy - 170.0) / 68.0) as usize;
+            if (168.0..=564.0).contains(&fy) {
+                let row = ((fy - 168.0) / 66.0) as usize;
+                let idx = self.bt_scroll + row;
                 if let Some(dev) = data.sysctl.bt_devices.get(idx) {
+                    if dev.paired && (744.0..=792.0).contains(&fx) {
+                        return HubHit::BtRemoveDevice(dev.mac.clone());
+                    }
                     return HubHit::BtToggleDevice(dev.mac.clone(), !dev.connected);
                 }
             }
@@ -1183,59 +1278,159 @@ impl HubPhoneState {
     fn draw_tab_net(&mut self, pm: &mut Pixmap, data: HubData<'_>, c: SkiaSekai) {
         let sc = data.sysctl;
 
-        // Left Column: Wi-Fi Manager
+        // Left Column: Wi-Fi Picker + Inline Password Prompt
         draw_sekai_card(pm, 58.0, 94.0, 360.0, 514.0, 24.0, c);
         self.draw_section_hdr(pm, 74.0, 120.0, "WI-FI", c.accent_mint, c);
         self.draw_pill(pm, 226.0, 108.0, 86.0, 44.0, if sc.wifi_enabled { "ON" } else { "OFF" }, sc.wifi_enabled, self.hover_hit == HubHit::ToggleWifi, c.accent_mint, c);
         self.draw_pill(pm, 320.0, 108.0, 84.0, 44.0, "Scan", false, self.hover_hit == HubHit::WifiScan, c.accent_alt, c);
 
-        if !sc.wifi_enabled {
-            draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, "Wi-Fi dimatikan", 74.0, 310.0, 328.0, 24.0, 15.0, 19.0, false, Align::Center, c.ink_sub_text);
+        if let Some(ssid) = self.wifi_pw_ssid.clone() {
+            // Inline SekaiPop Dark-Enamel WPA Password Prompt
+            fill_rounded_rect(pm, 72.0, 168.0, 332.0, 214.0, 18.0, c.chip_fill);
+            stroke_rounded_rect(pm, 72.0, 168.0, 332.0, 214.0, 18.0, 2.0, c.accent_mint);
+            draw_diamond(pm, 90.0, 192.0, 5.0, c.accent_mint, None);
+            draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &format!("Konek: {}", trim_chars(&ssid, 20)), 102.0, 182.0, 286.0, 22.0, 15.0, 19.0, true, Align::Left, c.ink_text);
+            draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, "Ketik password Wi-Fi langsung:", 84.0, 206.0, 308.0, 18.0, 12.2, 16.0, false, Align::Left, c.ink_sub_text);
+
+            // Password text box
+            fill_rounded_rect(pm, 82.0, 228.0, 240.0, 46.0, 12.0, c.surface);
+            stroke_rounded_rect(pm, 82.0, 228.0, 240.0, 46.0, 12.0, 1.8, c.ring_white);
+            let shown_pw = if self.wifi_pw_input.is_empty() {
+                "Password...|".to_string()
+            } else if self.wifi_pw_show {
+                format!("{}|", trim_chars(&self.wifi_pw_input, 20))
+            } else {
+                let dots = "•".repeat(self.wifi_pw_input.chars().count().min(20));
+                format!("{dots}|")
+            };
+            let pw_col = if self.wifi_pw_input.is_empty() {
+                c.ink_sub_text
+            } else {
+                c.ink_text
+            };
+            draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &shown_pw, 94.0, 242.0, 218.0, 20.0, 14.5, 18.0, true, Align::Left, pw_col);
+
+            self.draw_pill(pm, 328.0, 228.0, 66.0, 46.0, if self.wifi_pw_show { "Hide" } else { "Show" }, self.wifi_pw_show, self.hover_hit == HubHit::WifiPwToggleShow, c.accent_alt, c);
+            self.draw_pill(pm, 82.0, 290.0, 132.0, 52.0, "Batal", false, self.hover_hit == HubHit::WifiPwCancel, c.coral, c);
+            self.draw_pill(pm, 224.0, 290.0, 170.0, 52.0, "Hubungkan", true, self.hover_hit == HubHit::WifiPwSubmit, c.accent_mint, c);
+            draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, "Enter = hubungkan · Esc = batal", 84.0, 354.0, 308.0, 18.0, 11.5, 15.0, false, Align::Center, c.ink_sub_text);
+        } else if !sc.wifi_enabled {
+            draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, "Wi-Fi dimatikan · Klik ON untuk scan", 74.0, 310.0, 328.0, 24.0, 14.5, 18.0, false, Align::Center, c.ink_sub_text);
         } else if sc.wifi_networks.is_empty() {
             draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, "Tekan Scan untuk mencari jaringan", 74.0, 310.0, 328.0, 24.0, 14.0, 18.0, false, Align::Center, c.ink_sub_text);
-        }
-        for (i, net) in sc.wifi_networks.iter().take(6).enumerate() {
-            let y = 170.0 + (i as f32) * 68.0;
-            let hov = if net.active {
-                self.hover_hit == HubHit::WifiDisconnect
-            } else {
-                self.hover_hit == HubHit::WifiConnect(net.ssid.clone())
-            };
-            draw_sekai_pill(pm, 72.0, y, 332.0, 58.0, 16.0, net.active, hov, c.accent_mint, c);
-            let tc = if net.active { c.on_accent_text } else { c.ink_text };
-            let name = trim_chars(&net.ssid, 20);
-            let right = if net.secured {
-                format!("WPA {}%", net.signal)
-            } else {
-                format!("{}%", net.signal)
-            };
-            draw_diamond(pm, 88.0, y + 29.0, 4.5, if net.active { c.line } else { c.accent_mint }, None);
-            draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &name, 102.0, y + 19.0, 198.0, 22.0, 14.5, 18.0, true, Align::Left, tc);
-            draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &right, 302.0, y + 19.0, 90.0, 22.0, 12.2, 17.0, true, Align::Right, tc);
+        } else {
+            let max_s = sc.wifi_networks.len().saturating_sub(6);
+            let start = self.wifi_scroll.min(max_s);
+            for (row, net) in sc.wifi_networks.iter().skip(start).take(6).enumerate() {
+                let y = 168.0 + (row as f32) * 66.0;
+                let has_side_btn = net.active || net.saved;
+                let main_w = if has_side_btn { 280.0 } else { 332.0 };
+                let main_hov = if net.active {
+                    self.hover_hit == HubHit::WifiDisconnect
+                } else {
+                    matches!(&self.hover_hit, HubHit::WifiSelect(s, _, _) if s == &net.ssid)
+                };
+                draw_sekai_pill(pm, 72.0, y, main_w, 56.0, 15.0, net.active, main_hov, c.accent_mint, c);
+                let tc = if net.active { c.on_accent_text } else { c.ink_text };
+                let sub_tc = if net.active {
+                    TextColor::rgba(c.on_accent_text.r(), c.on_accent_text.g(), c.on_accent_text.b(), 205)
+                } else {
+                    c.ink_sub_text
+                };
+                let wifi_ic = if net.active { "\u{e63e}" } else if net.secured { "\u{e897}" } else { "\u{e63e}" };
+                draw_icon_into(&mut self.font_system, &mut self.swash_cache, pm, wifi_ic, 78.0, y + 15.0, 24.0, 24.0, 19.0, tc);
+                draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &trim_chars(&net.ssid, 19), 106.0, y + 9.0, main_w - 44.0, 20.0, 14.0, 17.0, true, Align::Left, tc);
+                let sub = if net.active {
+                    format!("Terhubung · {}%", net.signal)
+                } else if net.saved {
+                    format!("Tersimpan · {}% · Klik konek", net.signal)
+                } else if net.secured {
+                    format!("WPA · {}% · Klik isi sandi", net.signal)
+                } else {
+                    format!("Open · {}% · Klik konek", net.signal)
+                };
+                draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &sub, 106.0, y + 31.0, main_w - 44.0, 16.0, 11.2, 14.0, false, Align::Left, sub_tc);
+
+                if has_side_btn {
+                    let side_hov = if net.active {
+                        self.hover_hit == HubHit::WifiDisconnect
+                    } else {
+                        self.hover_hit == HubHit::WifiForget(net.ssid.clone())
+                    };
+                    draw_sekai_pill(pm, 358.0, y, 46.0, 56.0, 14.0, false, side_hov, c.coral, c);
+                    let side_ic = if net.active { "\u{e5cd}" } else { "\u{e872}" };
+                    draw_icon_into(&mut self.font_system, &mut self.swash_cache, pm, side_ic, 358.0, y + 15.0, 46.0, 24.0, 20.0, c.ink_text);
+                }
+            }
         }
 
-        // Center Column: Bluetooth Manager
+        let wifi_foot = self
+            .busy_banner
+            .as_deref()
+            .or_else(|| (!sc.status_msg.is_empty()).then_some(sc.status_msg.as_str()))
+            .unwrap_or(if sc.wifi_networks.len() > 6 {
+                "Scroll untuk Wi-Fi lainnya · Klik pilih"
+            } else {
+                "Klik Wi-Fi untuk konek · × putus / hapus"
+            });
+        draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &trim_chars(wifi_foot, 42), 70.0, 578.0, 336.0, 18.0, 11.2, 15.0, false, Align::Center, c.ink_sub_text);
+
+        // Center Column: Bluetooth Scanner & Picker
         draw_sekai_card(pm, 432.0, 94.0, 372.0, 514.0, 24.0, c);
         self.draw_section_hdr(pm, 448.0, 120.0, "BLUETOOTH", c.accent_alt, c);
-        self.draw_pill(pm, 694.0, 108.0, 96.0, 44.0, if sc.bt_enabled { "ON" } else { "OFF" }, sc.bt_enabled, self.hover_hit == HubHit::ToggleBt, c.accent_alt, c);
+        self.draw_pill(pm, 606.0, 108.0, 86.0, 44.0, if sc.bt_enabled { "ON" } else { "OFF" }, sc.bt_enabled, self.hover_hit == HubHit::ToggleBt, c.accent_alt, c);
+        self.draw_pill(pm, 700.0, 108.0, 90.0, 44.0, if sc.bt_scanning { "Stop" } else { "Scan" }, sc.bt_scanning, self.hover_hit == HubHit::BtScanToggle, c.accent_mint, c);
 
         if sc.bt_devices.is_empty() {
-            draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, "Belum ada perangkat Bluetooth ter-pair", 448.0, 310.0, 340.0, 24.0, 14.0, 18.0, false, Align::Center, c.ink_sub_text);
-        }
-        for (i, dev) in sc.bt_devices.iter().take(6).enumerate() {
-            let y = 170.0 + (i as f32) * 68.0;
-            let hov = self.hover_hit == HubHit::BtToggleDevice(dev.mac.clone(), !dev.connected);
-            draw_sekai_pill(pm, 446.0, y, 344.0, 58.0, 16.0, dev.connected, hov, c.accent_alt, c);
-            let tc = if dev.connected { c.on_accent_text } else { c.ink_text };
-            let status = match (dev.connected, dev.battery_pct) {
-                (true, Some(b)) => format!("ON · {b}%"),
-                (true, None) => "Connected".into(),
-                _ => "Paired".into(),
+            let empty_txt = if sc.bt_scanning {
+                "Memindai perangkat Bluetooth sekitar..."
+            } else if sc.bt_enabled {
+                "Belum ada perangkat · Klik Scan"
+            } else {
+                "Bluetooth mati · Klik ON atau Scan"
             };
-            draw_diamond(pm, 462.0, y + 29.0, 4.5, if dev.connected { c.line } else { c.accent_alt }, None);
-            draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &trim_chars(&dev.name, 20), 476.0, y + 19.0, 212.0, 22.0, 14.5, 18.0, true, Align::Left, tc);
-            draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &status, 690.0, y + 19.0, 88.0, 22.0, 12.5, 17.0, true, Align::Right, tc);
+            draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, empty_txt, 448.0, 310.0, 340.0, 24.0, 14.0, 18.0, false, Align::Center, c.ink_sub_text);
+        } else {
+            let max_s = sc.bt_devices.len().saturating_sub(6);
+            let start = self.bt_scroll.min(max_s);
+            for (row, dev) in sc.bt_devices.iter().skip(start).take(6).enumerate() {
+                let y = 168.0 + (row as f32) * 66.0;
+                let main_w = if dev.paired { 292.0 } else { 344.0 };
+                let main_hov = self.hover_hit == HubHit::BtToggleDevice(dev.mac.clone(), !dev.connected);
+                draw_sekai_pill(pm, 446.0, y, main_w, 56.0, 15.0, dev.connected, main_hov, c.accent_alt, c);
+                let tc = if dev.connected { c.on_accent_text } else { c.ink_text };
+                let sub_tc = if dev.connected {
+                    TextColor::rgba(c.on_accent_text.r(), c.on_accent_text.g(), c.on_accent_text.b(), 205)
+                } else {
+                    c.ink_sub_text
+                };
+                let dev_ic = bt_icon_glyph(&dev.icon);
+                draw_icon_into(&mut self.font_system, &mut self.swash_cache, pm, dev_ic, 452.0, y + 15.0, 26.0, 24.0, 20.0, tc);
+                draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &trim_chars(&dev.name, 20), 482.0, y + 9.0, main_w - 44.0, 20.0, 14.0, 17.0, true, Align::Left, tc);
+                let sub = match (dev.connected, dev.paired, dev.battery_pct) {
+                    (true, _, Some(b)) => format!("Terhubung · Baterai {b}% · Klik putus"),
+                    (true, _, None) => "Terhubung · Klik untuk putus".into(),
+                    (false, true, _) => "Ter-pair · Klik untuk hubungkan".into(),
+                    (false, false, _) => "Sekitar · Klik untuk pair & konek".into(),
+                };
+                draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &sub, 482.0, y + 31.0, main_w - 44.0, 16.0, 11.2, 14.0, false, Align::Left, sub_tc);
+
+                if dev.paired {
+                    let rm_hov = self.hover_hit == HubHit::BtRemoveDevice(dev.mac.clone());
+                    draw_sekai_pill(pm, 744.0, y, 46.0, 56.0, 14.0, false, rm_hov, c.coral, c);
+                    draw_icon_into(&mut self.font_system, &mut self.swash_cache, pm, "\u{e872}", 744.0, y + 15.0, 46.0, 24.0, 20.0, c.ink_text);
+                }
+            }
         }
+
+        let bt_foot = if sc.bt_scanning {
+            "Scanning aktif — klik perangkat untuk pair & konek"
+        } else if sc.bt_devices.len() > 6 {
+            "Scroll untuk perangkat lain · Klik konek"
+        } else {
+            "Klik Scan untuk cari TWS / speaker sekitar"
+        };
+        draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, bt_foot, 444.0, 578.0, 348.0, 18.0, 11.2, 15.0, false, Align::Center, c.ink_sub_text);
 
         // Right Column: Night Light + Airplane + Caffeine
         draw_sekai_card(pm, 818.0, 94.0, 356.0, 238.0, 24.0, c);
@@ -1603,6 +1798,25 @@ impl SkiaAccentTextExt for SkiaSekai {
     }
 }
 
+fn bt_icon_glyph(icon: &str) -> &'static str {
+    let low = icon.to_ascii_lowercase();
+    if low.contains("headphone") || low.contains("headset") || low.contains("earbud") {
+        "\u{f01f}"
+    } else if low.contains("speaker") || low.contains("audio") {
+        "\u{e32d}"
+    } else if low.contains("gaming") || low.contains("joystick") {
+        "\u{e30f}"
+    } else if low.contains("phone") {
+        "\u{e32c}"
+    } else if low.contains("keyboard") {
+        "\u{e312}"
+    } else if low.contains("mouse") {
+        "\u{e323}"
+    } else {
+        "\u{e1a7}"
+    }
+}
+
 fn trim_chars(s: &str, max: usize) -> String {
     // Strip color-emoji & variation selectors that lack glyphs in Google Sans Flex (prevents tofu boxes).
     let clean: String = s
@@ -1675,6 +1889,16 @@ mod tests {
         hub.set_tab(HubTab::Net, d);
         assert_eq!(hub.hit_test(d, 900.0, 200.0), HubHit::SetNightLight(true, 3400));
         assert_eq!(hub.hit_test(d, 950.0, 470.0), HubHit::ToggleCaffeine);
+        assert_eq!(hub.hit_test(d, 740.0, 128.0), HubHit::BtScanToggle);
+
+        // Verify Wi-Fi password inline prompt hit-testing
+        hub.open_wifi_pw("TestWPA".into(), d);
+        assert!(hub.is_typing_wifi_pw());
+        assert_eq!(hub.hit_test(d, 355.0, 250.0), HubHit::WifiPwToggleShow);
+        assert_eq!(hub.hit_test(d, 140.0, 316.0), HubHit::WifiPwCancel);
+        assert_eq!(hub.hit_test(d, 300.0, 316.0), HubHit::WifiPwSubmit);
+        hub.cancel_wifi_pw(d);
+        assert!(!hub.is_typing_wifi_pw());
 
         hub.set_tab(HubTab::Power, d);
         assert_eq!(hub.hit_test(d, 110.0, 145.0), HubHit::PowerMode("performance".into()));

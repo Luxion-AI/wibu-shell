@@ -46,10 +46,17 @@ pub enum Request {
     SysControlStatus,
     WifiSetEnabled { enabled: bool },
     WifiScan,
-    WifiConnect { ssid: String },
+    WifiConnect {
+        ssid: String,
+        #[serde(default)]
+        password: Option<String>,
+    },
     WifiDisconnect,
+    WifiForget { ssid: String },
     BtSetEnabled { enabled: bool },
+    BtScan { enabled: bool },
     BtToggleDevice { mac: String, connect: bool },
+    BtRemoveDevice { mac: String },
     NightLightSet { enabled: bool, temp_k: u16 },
     CaffeineSet { enabled: bool },
     AirplaneSet { enabled: bool },
@@ -151,6 +158,8 @@ pub struct WifiNetwork {
     pub signal: u8,
     pub secured: bool,
     pub active: bool,
+    #[serde(default)]
+    pub saved: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -158,6 +167,10 @@ pub struct BtDevice {
     pub mac: String,
     pub name: String,
     pub connected: bool,
+    #[serde(default)]
+    pub paired: bool,
+    #[serde(default)]
+    pub icon: String,
     pub battery_pct: Option<u8>,
 }
 
@@ -167,11 +180,15 @@ pub struct SystemControlSnapshot {
     pub wifi_ssid: String,
     pub wifi_networks: Vec<WifiNetwork>,
     pub bt_enabled: bool,
+    #[serde(default)]
+    pub bt_scanning: bool,
     pub bt_devices: Vec<BtDevice>,
     pub night_light_on: bool,
     pub night_light_temp: u16,
     pub caffeine_on: bool,
     pub airplane_on: bool,
+    #[serde(default)]
+    pub status_msg: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

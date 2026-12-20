@@ -436,6 +436,22 @@ fn run() -> Result<i32> {
             false,
         ),
         ["sys", "status"] => (Request::SysControlStatus, false),
+        ["sys", "wifi-scan"] => (Request::WifiScan, false),
+        ["sys", "wifi-connect", ssid] => (
+            Request::WifiConnect {
+                ssid: (*ssid).into(),
+                password: None,
+            },
+            false,
+        ),
+        ["sys", "wifi-connect", ssid, pw] => (
+            Request::WifiConnect {
+                ssid: (*ssid).into(),
+                password: Some((*pw).into()),
+            },
+            false,
+        ),
+        ["sys", "bt-scan", v] => (Request::BtScan { enabled: parse_bool(v) }, false),
         ["sys", "night-light", "off"] => (
             Request::NightLightSet {
                 enabled: false,

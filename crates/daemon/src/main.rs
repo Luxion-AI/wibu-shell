@@ -299,11 +299,11 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
                 Err(e) => Response::Error { message: e.to_string() },
             }
         }
-        Request::WifiConnect { ssid } => {
+        Request::WifiConnect { ssid, password } => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
                 let mut g = store.lock().expect("sysctl mutex");
-                net::wifi_connect(&mut g, &ssid)
+                net::wifi_connect(&mut g, &ssid, password.as_deref())
             })
             .await
             {
@@ -325,6 +325,19 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
                 Err(e) => Response::Error { message: e.to_string() },
             }
         }
+        Request::WifiForget { ssid } => {
+            let store = ctx.sysctl.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("sysctl mutex");
+                net::wifi_forget(&mut g, &ssid)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::SysControlStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
         Request::BtSetEnabled { enabled } => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
@@ -338,11 +351,37 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
                 Err(e) => Response::Error { message: e.to_string() },
             }
         }
+        Request::BtScan { enabled } => {
+            let store = ctx.sysctl.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("sysctl mutex");
+                net::bt_scan(&mut g, enabled)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::SysControlStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
         Request::BtToggleDevice { mac, connect } => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
                 let mut g = store.lock().expect("sysctl mutex");
                 net::bt_toggle_device(&mut g, &mac, connect)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::SysControlStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::BtRemoveDevice { mac } => {
+            let store = ctx.sysctl.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("sysctl mutex");
+                net::bt_remove_device(&mut g, &mac)
             })
             .await
             {
