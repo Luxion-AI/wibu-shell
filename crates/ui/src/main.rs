@@ -14,6 +14,7 @@ mod phone_screen;
 mod polkit;
 mod power_screen;
 mod ptero;
+mod sekai;
 mod sticker_ui;
 mod theme;
 
@@ -846,7 +847,12 @@ impl WibuApp {
                 }
                 ViewAction::NotifyToggleDnd
                 | ViewAction::NotifyClear
-                | ViewAction::NotifyDismiss(_) => Task::none(),
+                | ViewAction::NotifyDismiss(_)
+                | ViewAction::WeatherSetTab(_)
+                | ViewAction::WeatherSetHourly(_)
+                | ViewAction::WeatherRefresh
+                | ViewAction::CalMonthDelta(_)
+                | ViewAction::CalMonthReset => Task::none(),
                 ViewAction::Close => {
                     if matches!(self.mode, UiMode::PowerMenu) {
                         self.power.start_close_animation();
@@ -985,6 +991,9 @@ impl WibuApp {
                     eq_phase: self.eq_phase,
                     popup: self.bar_popup,
                     popup_y: 0.0,
+                    weather_tab: 0,
+                    weather_hourly: false,
+                    cal_month_offset: 0,
                 },
                 Message::Action,
             ),

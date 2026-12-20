@@ -1,5 +1,9 @@
 use crate::config::{ActiveAppIcon, load_app_icon_handle, match_app_icon_path};
 use crate::desktop_info::DesktopExtras;
+use crate::sekai::{
+    SekaiPalette, sekai_card, sekai_chip_pill, sekai_diamond, sekai_pill_btn, sekai_plate,
+    sekai_segment_switch, sticker_text,
+};
 use crate::theme::hex_color;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::widget::{
@@ -16,7 +20,7 @@ use wibu_proto::{AppEntry, NiriSnapshot, ThemePalette};
 
 /// Generous width & headroom so the inline album-art media strip + tooltip strip + wave hover never clip.
 pub const DOCK_SZ: (u32, u32) = (1520, 146);
-pub const DOCK_POPUP_SZ: (u32, u32) = (1520, 480);
+pub const DOCK_POPUP_SZ: (u32, u32) = (1520, 560);
 pub const DOCK_HOT_STRIP_H: i32 = 12;
 const DOCK_HIDDEN_Y: f32 = 96.0;
 const DOCK_OPEN_SECS: f32 = 0.30;
@@ -921,39 +925,24 @@ impl DockState {
             }),
         });
 
+        let sekai_c = SekaiPalette::from_theme(palette);
         let popup_el: Option<Element<'a, DockMsg>> = match self.popup {
             DockPopup::None => None,
-            DockPopup::Clipboard => Some(self.view_clipboard_popup(
-                primary,
-                accent_hi,
-                on_primary,
-                primary_cont,
-                deep,
-                white,
-                rim,
-                shadow_col,
-                fg,
-            )),
-            DockPopup::Timer => Some(self.view_timer_popup(
-                primary,
-                accent_hi,
-                on_primary,
-                primary_cont,
-                deep,
-                white,
-                rim,
-                shadow_col,
-                fg,
-                green,
-                tertiary,
-            )),
+            DockPopup::Clipboard => Some(self.view_clipboard_popup(sekai_c)),
+            DockPopup::Timer => Some(self.view_timer_popup(sekai_c)),
         };
 
         let tip_strip: Element<'a, DockMsg> = if let Some(card) = popup_el {
             let py = self.popup_y;
             float(card).translate(move |_, _| Vector::new(0.0, py)).into()
         } else if let Some(lbl) = hovered_label {
-            tooltip_pill(lbl, white, rim, shadow_col, deep)
+            sekai_chip_pill(
+                text(lbl).size(10.5).font(BOLD_FONT).color(sekai_c.ring_white).into(),
+                Background::Color(sekai_c.chip_fill),
+                12.0,
+                [3, 11],
+                sekai_c,
+            )
         } else {
             Space::new().height(26.0).into()
         };
@@ -1205,82 +1194,60 @@ impl DockState {
             .into()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn view_clipboard_popup<'a>(
-        &'a self,
-        primary: Color,
-        accent_hi: Color,
-        on_primary: Color,
-        primary_cont: Color,
-        deep: Color,
-        white: Color,
-        rim: Color,
-        shadow_col: Color,
-        fg: Color,
-    ) -> Element<'a, DockMsg> {
+    fn view_clipboard_popup<'a>(&'a self, c: SekaiPalette) -> Element<'a, DockMsg> {
         let icon_btn = |cp: &'static str, msg: DockMsg| -> Element<'a, DockMsg> {
-            button(
-                container(text(cp).font(MS_FONT).size(16.0).color(fg))
-                    .width(28.0)
-                    .height(28.0)
-                    .center_x(28.0)
-                    .center_y(28.0),
-            )
-            .padding(0)
-            .on_press(msg)
-            .style(move |_, st| {
-                let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
-                button::Style {
-                    background: Some(Background::Color(if hov {
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.16)
-                    } else {
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.06)
-                    })),
-                    border: Border {
-                        color: Color { a: 0.30, ..primary },
-                        width: 1.0,
-                        radius: 9.0.into(),
-                    },
-                    text_color: fg,
-                    ..Default::default()
-                }
-            })
+            container(sekai_pill_btn(
+                text(cp).font(MS_FONT).size(16.0).color(c.ring_white).into(),
+                Background::Color(c.chip_fill),
+                11.0,
+                [4, 4],
+                c,
+                msg,
+            ))
+            .width(34.0)
             .into()
         };
 
-        let header = row![
-            Canvas::new(RunDiamondCanvas {
-                mode: RunDotMode::Focused,
-                focused_col: accent_hi,
-                running_col: primary,
-                rim: white,
-            })
-            .width(Length::Fixed(14.0))
-            .height(Length::Fixed(14.0)),
-            text("Clipboard").size(15.0).font(BOLD_FONT).color(white),
-            container(
-                text(format!("{}", self.clip_entries.len()))
-                    .size(10.5)
-                    .font(BOLD_FONT)
-                    .color(on_primary),
-            )
-            .padding([2, 7])
-            .style(move |_| container::Style {
-                background: Some(Background::Color(primary)),
-                border: Border {
-                    radius: 999.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }),
-            Space::new().width(Length::Fill),
-            icon_btn("\u{e5d5}", DockMsg::ClipRefresh),
-            icon_btn("\u{e5cd}", DockMsg::ClosePopup),
-        ]
-        .spacing(7)
-        .align_y(Alignment::Center);
+        let header = sekai_plate(
+            row![
+                column![
+                    row![
+                        sekai_diamond(8.0, c.on_accent, Color::TRANSPARENT),
+                        text("CLIPBOARD HISTORY")
+                            .font(BOLD_FONT)
+                            .size(10.0)
+                            .color(c.on_accent),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                    sticker_text(
+                        format!("{} items", self.clip_entries.len()),
+                        22.0,
+                        138.0,
+                        32.0,
+                        c.number_fill,
+                        c.ring_white,
+                        c.line,
+                        iced::alignment::Horizontal::Left,
+                    ),
+                ]
+                .spacing(0),
+                Space::new().width(Length::Fill),
+                icon_btn("\u{e5d5}", DockMsg::ClipRefresh),
+                icon_btn("\u{e5cd}", DockMsg::ClosePopup),
+            ]
+            .spacing(6)
+            .padding([8, 12])
+            .align_y(Alignment::Center)
+            .into(),
+            68.0,
+            c.accent_mint,
+            c.accent_cyan,
+            16.0,
+            c,
+        );
 
-        let mut list_col = column![].spacing(5);
+        let mut list_col = column![].spacing(6);
         if self.clip_entries.is_empty() {
             let msg = if self.clip_missing {
                 "Install cliphist & wl-clipboard untuk riwayat clipboard."
@@ -1292,7 +1259,7 @@ impl DockState {
                     text(msg)
                         .size(12.5)
                         .font(MED_FONT)
-                        .color(Color { a: 0.72, ..fg }),
+                        .color(c.ink_sub),
                 )
                 .width(Length::Fill)
                 .padding([24, 12])
@@ -1310,17 +1277,18 @@ impl DockState {
 
                 let copy_btn = button(
                     row![
+                        sekai_diamond(6.5, c.accent_mint, Color::TRANSPARENT),
                         text(badge_glyph)
                             .font(MS_FONT)
                             .size(15.0)
-                            .color(accent_hi),
+                            .color(c.accent_alt),
                         text(preview)
                             .size(12.0)
                             .font(MED_FONT)
-                            .color(white)
+                            .color(c.ink)
                             .width(Length::Fill),
                     ]
-                    .spacing(8)
+                    .spacing(7)
                     .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
@@ -1330,26 +1298,29 @@ impl DockState {
                     let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
                     button::Style {
                         background: Some(Background::Color(if hov {
-                            mix(primary_cont, primary, 0.35)
+                            mix(c.surface_hover, c.accent_cyan, 0.28)
                         } else {
-                            Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+                            c.surface_hover
                         })),
                         border: Border {
                             color: if hov {
-                                accent_hi
+                                c.accent_mint
                             } else {
-                                Color { a: 0.25, ..primary }
+                                Color {
+                                    a: 0.28,
+                                    ..c.surface_divider
+                                }
                             },
-                            width: 1.0,
-                            radius: 10.0.into(),
+                            width: 1.2,
+                            radius: 11.0.into(),
                         },
-                        text_color: white,
+                        text_color: c.ink,
                         ..Default::default()
                     }
                 });
 
                 let del_btn = button(
-                    container(text("\u{e5cd}").font(MS_FONT).size(14.0).color(fg))
+                    container(text("\u{e5cd}").font(MS_FONT).size(14.0).color(c.ink_sub))
                         .width(26.0)
                         .height(30.0)
                         .center_x(26.0)
@@ -1361,7 +1332,7 @@ impl DockState {
                     let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
                     button::Style {
                         background: Some(Background::Color(if hov {
-                            Color::from_rgba(0.95, 0.35, 0.45, 0.35)
+                            Color { a: 0.35, ..c.coral }
                         } else {
                             Color::TRANSPARENT
                         })),
@@ -1369,7 +1340,7 @@ impl DockState {
                             radius: 8.0.into(),
                             ..Default::default()
                         },
-                        text_color: fg,
+                        text_color: c.ink,
                         ..Default::default()
                     }
                 });
@@ -1382,112 +1353,32 @@ impl DockState {
             }
         }
 
-        enamel_popup_shell(
-            412.0,
-            column![header, list_col].spacing(10).into(),
-            accent_hi,
-            primary_cont,
-            deep,
-            white,
-            rim,
-            shadow_col,
-        )
+        sekai_card(column![header, list_col].spacing(10).into(), 422.0, 13, c)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn view_timer_popup<'a>(
-        &'a self,
-        primary: Color,
-        accent_hi: Color,
-        on_primary: Color,
-        primary_cont: Color,
-        deep: Color,
-        white: Color,
-        rim: Color,
-        shadow_col: Color,
-        fg: Color,
-        green: Color,
-        tertiary: Color,
-    ) -> Element<'a, DockMsg> {
-        let tab_btn = |tab: TimerTab, glyph: &'static str, label: &'static str| -> Element<'a, DockMsg> {
-            let active = self.timer.tab == tab;
-            button(
-                row![
-                    text(glyph)
-                        .font(MS_FONT)
-                        .size(15.0)
-                        .color(if active { on_primary } else { accent_hi }),
-                    text(label)
-                        .size(12.0)
-                        .font(BOLD_FONT)
-                        .color(if active { on_primary } else { fg }),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([6, 11])
-            .on_press(DockMsg::TimerSelectTab(tab))
-            .style(move |_, st| {
-                let hov = matches!(st, button::Status::Hovered);
-                button::Style {
-                    background: Some(if active {
-                        v_grad(accent_hi, primary)
-                    } else if hov {
-                        Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))
-                    } else {
-                        Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.05))
-                    }),
-                    border: Border {
-                        color: if active {
-                            white
-                        } else {
-                            Color { a: 0.28, ..primary }
-                        },
-                        width: 1.2,
-                        radius: 11.0.into(),
-                    },
-                    text_color: fg,
-                    ..Default::default()
-                }
-            })
-            .into()
-        };
-
-        let close_btn = button(
-            container(text("\u{e5cd}").font(MS_FONT).size(16.0).color(fg))
-                .width(28.0)
-                .height(28.0)
-                .center_x(28.0)
-                .center_y(28.0),
-        )
-        .padding(0)
-        .on_press(DockMsg::ClosePopup)
-        .style(move |_, st| {
-            let hov = matches!(st, button::Status::Hovered);
-            button::Style {
-                background: Some(Background::Color(if hov {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.16)
-                } else {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.06)
-                })),
-                border: Border {
-                    color: Color { a: 0.30, ..primary },
-                    width: 1.0,
-                    radius: 9.0.into(),
-                },
-                text_color: fg,
-                ..Default::default()
-            }
-        });
+    fn view_timer_popup<'a>(&'a self, c: SekaiPalette) -> Element<'a, DockMsg> {
+        let close_btn = container(sekai_pill_btn(
+            text("\u{e5cd}").font(MS_FONT).size(15.0).color(c.ring_white).into(),
+            Background::Color(c.chip_fill),
+            11.0,
+            [4, 4],
+            c,
+            DockMsg::ClosePopup,
+        ))
+        .width(34.0);
 
         let header = row![
-            tab_btn(TimerTab::Timer, "\u{e425}", "Timer"),
-            tab_btn(TimerTab::Stopwatch, "\u{e190}", "Stopwatch"),
-            tab_btn(TimerTab::Pomodoro, "\u{eb3e}", "Pomodoro"),
-            Space::new().width(Length::Fill),
+            sekai_segment_switch(
+                vec![
+                    ("Timer", self.timer.tab == TimerTab::Timer, DockMsg::TimerSelectTab(TimerTab::Timer)),
+                    ("Stopwatch", self.timer.tab == TimerTab::Stopwatch, DockMsg::TimerSelectTab(TimerTab::Stopwatch)),
+                    ("Pomodoro", self.timer.tab == TimerTab::Pomodoro, DockMsg::TimerSelectTab(TimerTab::Pomodoro)),
+                ],
+                c,
+            ),
             close_btn,
         ]
-        .spacing(6)
+        .spacing(8)
         .align_y(Alignment::Center);
 
         let action_btn = |glyph: &'static str,
@@ -1495,83 +1386,96 @@ impl DockState {
                           accent: bool,
                           msg: DockMsg|
          -> Element<'a, DockMsg> {
-            button(
+            sekai_pill_btn(
                 row![
                     text(glyph)
                         .font(MS_FONT)
                         .size(17.0)
-                        .color(if accent { on_primary } else { fg }),
+                        .color(if accent { c.on_accent } else { c.ring_white }),
                     text(label)
                         .size(13.0)
                         .font(BOLD_FONT)
-                        .color(if accent { on_primary } else { white }),
+                        .color(if accent { c.on_accent } else { c.ring_white }),
                 ]
                 .spacing(6)
-                .align_y(Alignment::Center),
+                .align_y(Alignment::Center)
+                .into(),
+                if accent {
+                    v_grad(c.accent_mint, c.accent_cyan)
+                } else {
+                    Background::Color(c.chip_fill)
+                },
+                14.0,
+                [8, 14],
+                c,
+                msg,
             )
-            .padding([8, 16])
-            .on_press(msg)
-            .style(move |_, st| {
-                let hov = matches!(st, button::Status::Hovered);
-                button::Style {
-                    background: Some(if accent {
-                        v_grad(if hov { white } else { accent_hi }, primary)
-                    } else if hov {
-                        Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16))
-                    } else {
-                        Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08))
-                    }),
-                    border: Border {
-                        color: if accent {
-                            white
-                        } else {
-                            Color { a: 0.35, ..primary }
-                        },
-                        width: 1.3,
-                        radius: 12.0.into(),
-                    },
-                    text_color: fg,
-                    ..Default::default()
-                }
-            })
-            .into()
         };
 
         let body: Element<'a, DockMsg> = match self.timer.tab {
             TimerTab::Timer => {
                 let readout = format_mmss(self.timer.timer_left_ms.div_ceil(1000));
-                let mut presets = row![].spacing(6).align_y(Alignment::Center);
+                let plate = sekai_plate(
+                    column![
+                        text(if self.timer.timer_running { "COUNTDOWN ACTIVE" } else { "COUNTDOWN TIMER" })
+                            .font(BOLD_FONT)
+                            .size(10.0)
+                            .color(c.on_accent),
+                        sticker_text(
+                            readout,
+                            46.0,
+                            320.0,
+                            58.0,
+                            c.number_fill,
+                            c.ring_white,
+                            c.line,
+                            iced::alignment::Horizontal::Center,
+                        ),
+                    ]
+                    .spacing(0)
+                    .padding([8, 10])
+                    .align_x(Alignment::Center)
+                    .into(),
+                    98.0,
+                    c.accent_mint,
+                    c.accent_cyan,
+                    18.0,
+                    c,
+                );
+
+                let mut presets = row![].spacing(5).align_y(Alignment::Center);
                 for mins in [1_u64, 5, 10, 15, 25, 45] {
                     let sel = self.timer.timer_total_secs == mins * 60;
                     presets = presets.push(
                         button(
-                            text(format!("{mins}m"))
-                                .size(11.5)
-                                .font(BOLD_FONT)
-                                .color(if sel { deep } else { fg }),
+                            container(
+                                text(format!("{mins}m"))
+                                    .size(11.5)
+                                    .font(BOLD_FONT)
+                                    .color(if sel { c.on_accent } else { c.ink }),
+                            )
+                            .width(Length::Fill)
+                            .center_x(Length::Fill),
                         )
-                        .padding([5, 9])
+                        .width(Length::Fill)
+                        .padding([6, 4])
                         .on_press(DockMsg::TimerSetPreset(mins))
                         .style(move |_, st| {
                             let hov = matches!(st, button::Status::Hovered);
                             button::Style {
                                 background: Some(if sel {
-                                    v_grad(mix(green, white, 0.35), green)
+                                    v_grad(mix(c.green, c.ring_white, 0.25), c.green)
                                 } else if hov {
-                                    Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.15))
+                                    Background::Color(mix(c.surface_hover, c.accent_cyan, 0.22))
                                 } else {
-                                    Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))
+                                    Background::Color(c.surface_hover)
                                 }),
                                 border: Border {
-                                    color: if sel {
-                                        white
-                                    } else {
-                                        Color { a: 0.25, ..primary }
-                                    },
-                                    width: 1.0,
-                                    radius: 9.0.into(),
+                                    color: if sel { c.ring_white } else { c.line },
+                                    width: 1.5,
+                                    radius: 10.0.into(),
                                 },
-                                text_color: fg,
+                                text_color: c.ink,
                                 ..Default::default()
                             }
                         }),
@@ -1579,10 +1483,7 @@ impl DockState {
                 }
 
                 column![
-                    text(readout)
-                        .size(48.0)
-                        .font(BOLD_FONT)
-                        .color(if self.timer.timer_running { white } else { accent_hi }),
+                    plate,
                     presets,
                     row![
                         action_btn(
@@ -1595,17 +1496,42 @@ impl DockState {
                     ]
                     .spacing(10),
                 ]
-                .spacing(12)
+                .spacing(10)
                 .align_x(Alignment::Center)
                 .into()
             }
             TimerTab::Stopwatch => {
                 let readout = format_sw(self.timer.sw_elapsed_ms);
+                let plate = sekai_plate(
+                    column![
+                        text(if self.timer.sw_running { "RUNNING" } else { "STOPWATCH" })
+                            .font(BOLD_FONT)
+                            .size(10.0)
+                            .color(c.on_accent),
+                        sticker_text(
+                            readout,
+                            42.0,
+                            320.0,
+                            56.0,
+                            c.number_fill,
+                            c.ring_white,
+                            c.line,
+                            iced::alignment::Horizontal::Center,
+                        ),
+                    ]
+                    .spacing(0)
+                    .padding([8, 10])
+                    .align_x(Alignment::Center)
+                    .into(),
+                    98.0,
+                    mix(c.accent_alt, c.ring_white, 0.14),
+                    c.accent_mint,
+                    18.0,
+                    c,
+                );
+
                 let mut col = column![
-                    text(readout)
-                        .size(46.0)
-                        .font(BOLD_FONT)
-                        .color(if self.timer.sw_running { white } else { accent_hi }),
+                    plate,
                     row![
                         action_btn(
                             if self.timer.sw_running { "\u{e034}" } else { "\u{e037}" },
@@ -1618,7 +1544,7 @@ impl DockState {
                     ]
                     .spacing(8),
                 ]
-                .spacing(12)
+                .spacing(10)
                 .align_x(Alignment::Center);
 
                 if !self.timer.sw_laps.is_empty() {
@@ -1626,26 +1552,17 @@ impl DockState {
                     let total = self.timer.sw_laps.len();
                     for (idx, ms) in self.timer.sw_laps.iter().rev().take(3).enumerate() {
                         let lap_num = total - idx;
-                        laps_row = laps_row.push(
-                            container(
-                                text(format!("#{lap_num} {}", format_sw(*ms)))
-                                    .size(11.0)
-                                    .font(MED_FONT)
-                                    .color(white),
-                            )
-                            .padding([4, 9])
-                            .style(move |_| container::Style {
-                                background: Some(Background::Color(Color::from_rgba(
-                                    1.0, 1.0, 1.0, 0.08,
-                                ))),
-                                border: Border {
-                                    color: Color { a: 0.30, ..primary },
-                                    width: 1.0,
-                                    radius: 9.0.into(),
-                                },
-                                ..Default::default()
-                            }),
-                        );
+                        laps_row = laps_row.push(sekai_chip_pill(
+                            text(format!("#{lap_num} {}", format_sw(*ms)))
+                                .size(11.0)
+                                .font(BOLD_FONT)
+                                .color(c.ring_white)
+                                .into(),
+                            Background::Color(c.chip_fill),
+                            10.0,
+                            [3, 9],
+                            c,
+                        ));
                     }
                     col = col.push(laps_row);
                 }
@@ -1653,38 +1570,45 @@ impl DockState {
             }
             TimerTab::Pomodoro => {
                 let readout = format_mmss(self.timer.pomo_left_ms.div_ceil(1000));
-                let phase_col = match self.timer.pomo_phase {
-                    PomoPhase::Focus => primary,
-                    PomoPhase::ShortBreak => green,
-                    PomoPhase::LongBreak => tertiary,
+                let (p_top, p_bot) = match self.timer.pomo_phase {
+                    PomoPhase::Focus => (c.peach_top, c.peach_bot),
+                    PomoPhase::ShortBreak => (mix(c.green, c.ring_white, 0.25), c.green),
+                    PomoPhase::LongBreak => (mix(c.accent_alt, c.ring_white, 0.18), c.accent_alt),
                 };
-                let badge = container(
-                    text(format!(
-                        "{}  ·  {} sesi selesai",
-                        self.timer.pomo_phase.label(),
-                        self.timer.pomo_completed
-                    ))
-                    .size(11.5)
-                    .font(BOLD_FONT)
-                    .color(deep),
-                )
-                .padding([4, 12])
-                .style(move |_| container::Style {
-                    background: Some(v_grad(mix(phase_col, white, 0.35), phase_col)),
-                    border: Border {
-                        color: white,
-                        width: 1.0,
-                        radius: 999.0.into(),
-                    },
-                    ..Default::default()
-                });
+                let plate = sekai_plate(
+                    column![
+                        text(format!(
+                            "{}  ·  {} SESI SELESAI",
+                            self.timer.pomo_phase.label().to_ascii_uppercase(),
+                            self.timer.pomo_completed
+                        ))
+                        .font(BOLD_FONT)
+                        .size(10.0)
+                        .color(c.on_accent),
+                        sticker_text(
+                            readout,
+                            46.0,
+                            320.0,
+                            58.0,
+                            c.number_fill,
+                            c.ring_white,
+                            c.line,
+                            iced::alignment::Horizontal::Center,
+                        ),
+                    ]
+                    .spacing(0)
+                    .padding([8, 10])
+                    .align_x(Alignment::Center)
+                    .into(),
+                    98.0,
+                    p_top,
+                    p_bot,
+                    18.0,
+                    c,
+                );
 
                 column![
-                    badge,
-                    text(readout)
-                        .size(48.0)
-                        .font(BOLD_FONT)
-                        .color(if self.timer.pomo_running { white } else { accent_hi }),
+                    plate,
                     row![
                         action_btn(
                             if self.timer.pomo_running { "\u{e034}" } else { "\u{e037}" },
@@ -1703,18 +1627,14 @@ impl DockState {
             }
         };
 
-        enamel_popup_shell(
-            394.0,
+        sekai_card(
             column![header, body]
-                .spacing(14)
+                .spacing(12)
                 .align_x(Alignment::Center)
                 .into(),
-            accent_hi,
-            primary_cont,
-            deep,
-            white,
-            rim,
-            shadow_col,
+            406.0,
+            14,
+            c,
         )
     }
 }
@@ -1817,43 +1737,6 @@ fn wave_target(idx: usize, hovered: Option<usize>) -> f32 {
     }
 }
 
-fn tooltip_pill<'a, M: 'a>(
-    label: String,
-    white: Color,
-    rim: Color,
-    shadow_col: Color,
-    fg: Color,
-) -> Element<'a, M> {
-    container(
-        container(text(label).size(10.5).font(BOLD_FONT).color(fg))
-            .padding([3, 10])
-            .style(move |_| container::Style {
-                background: Some(Background::Color(white)),
-                border: Border {
-                    radius: 999.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }),
-    )
-    .padding(2.0)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(white)),
-        border: Border {
-            color: rim,
-            width: 2.0,
-            radius: 999.0.into(),
-        },
-        shadow: Shadow {
-            color: shadow_col,
-            offset: Vector::new(0.0, 2.0),
-            blur_radius: 0.0,
-        },
-        ..Default::default()
-    })
-    .into()
-}
-
 fn divider<'a, M: 'a>(accent: Color) -> Element<'a, M> {
     container(
         container(Space::new().width(2.0).height(30.0)).style(move |_| container::Style {
@@ -1903,49 +1786,6 @@ fn v_grad(top: Color, bot: Color) -> Background {
             .add_stop(0.0, top)
             .add_stop(1.0, bot),
     ))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn enamel_popup_shell<'a>(
-    width: f32,
-    content: Element<'a, DockMsg>,
-    accent_hi: Color,
-    primary_cont: Color,
-    deep: Color,
-    white: Color,
-    rim: Color,
-    shadow_col: Color,
-) -> Element<'a, DockMsg> {
-    let inner = container(content)
-        .width(width)
-        .padding([14, 16])
-        .style(move |_| container::Style {
-            background: Some(v_grad(mix(primary_cont, deep, 0.36), deep)),
-            border: Border {
-                color: Color { a: 0.45, ..accent_hi },
-                width: 1.3,
-                radius: 20.0.into(),
-            },
-            ..Default::default()
-        });
-
-    container(inner)
-        .padding(3.5)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(white)),
-            border: Border {
-                color: rim,
-                width: 2.6,
-                radius: 24.0.into(),
-            },
-            shadow: Shadow {
-                color: shadow_col,
-                offset: Vector::new(0.0, 5.0),
-                blur_radius: 0.0,
-            },
-            ..Default::default()
-        })
-        .into()
 }
 
 pub fn format_mmss(total_secs: u64) -> String {

@@ -1,5 +1,10 @@
-use crate::config::{ActiveAppIcon, local_calendar_info, local_hm_and_date};
+use crate::config::{ActiveAppIcon, local_calendar_info_offset, local_hm_and_date};
 use crate::desktop_info::DesktopExtras;
+use crate::sekai::{
+    SekaiPalette, sekai_card, sekai_chip_pill, sekai_compass, sekai_diamond, sekai_diamond_slider,
+    sekai_glossy_tile, sekai_month_diamonds, sekai_pill_btn, sekai_plate as sekai_hero_plate,
+    sekai_segment_switch, sekai_slanted_gauge, sekai_tilted_stamp, sekai_uv_dots, sticker_text,
+};
 use crate::theme::hex_color;
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
@@ -57,6 +62,11 @@ pub enum ViewAction {
     NotifyToggleDnd,
     NotifyClear,
     NotifyDismiss(u32),
+    WeatherSetTab(u8),
+    WeatherSetHourly(bool),
+    WeatherRefresh,
+    CalMonthDelta(i32),
+    CalMonthReset,
     Close,
 }
 
@@ -311,10 +321,7 @@ struct OsdSekaiCanvas<'a> {
     muted: bool,
     y_offset: f32,
     pulse: f32,
-    border_col: Color,
-    shadow_col: Color,
-    surface: Color,
-    plate_col: Color,
+    c: SekaiPalette,
     cache: &'a canvas::Cache,
 }
 
@@ -330,59 +337,149 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let geom = self.cache.draw(renderer, bounds.size(), |frame| {
+            let c = self.c;
             let w = bounds.width - 14.0;
-            let h = 114.0;
+            let h = 118.0;
             let ox = 7.0;
-            let oy = 24.0 + self.y_offset;
+            let oy = 22.0 + self.y_offset;
 
+            // 1. Hard drop shadow
             frame.fill(
-                &Path::rounded_rectangle(Point::new(ox, oy + 6.0), Size::new(w, h), 28.0.into()),
-                self.shadow_col,
+                &Path::rounded_rectangle(Point::new(ox, oy + 5.0), Size::new(w, h), 28.0.into()),
+                c.line_shadow,
+            );
+            // 2. Outer dark rim + crisp white inner ring + dark enamel housing
+            frame.fill(
+                &Path::rounded_rectangle(Point::new(ox, oy), Size::new(w, h), 28.0.into()),
+                c.line,
+            );
+            frame.fill(
+                &Path::rounded_rectangle(
+                    Point::new(ox + 2.4, oy + 2.4),
+                    Size::new(w - 4.8, h - 4.8),
+                    25.6.into(),
+                ),
+                c.ring_white,
+            );
+            frame.fill(
+                &Path::rounded_rectangle(
+                    Point::new(ox + 5.4, oy + 5.4),
+                    Size::new(w - 10.8, h - 10.8),
+                    22.6.into(),
+                ),
+                c.surface,
             );
 
-            let outer = Path::rounded_rectangle(Point::new(ox, oy), Size::new(w, h), 28.0.into());
-            frame.fill(&outer, Color::WHITE);
-            frame.stroke(&outer, Stroke::default().with_color(self.border_col).with_width(2.8));
-
-            let surf_rect = Path::rounded_rectangle(
-                Point::new(ox + 5.0, oy + 5.0),
-                Size::new(w - 10.0, h - 10.0),
-                23.0.into(),
-            );
-            frame.fill(&surf_rect, self.surface);
-
+            // 3. Inner SekaiPlate (gradient + halftone dots + 2 slanted light bands)
             let px = ox + 11.0;
             let py = oy + 11.0;
             let pw = w - 22.0;
-            let ph = h - 24.0;
-            let plate_fill = if self.muted {
-                Color::from_rgb8(0xc7, 0xb8, 0xea)
+            let ph = h - 25.0;
+            let (plate_top, plate_bot) = if self.muted {
+                (mix_col(c.lavender, Color::WHITE, 0.22), c.lavender)
             } else if self.target_value.unwrap_or(0) > 100 {
-                Color::from_rgb8(0xff, 0xa8, 0xd0)
+                (mix_col(c.pink, Color::WHITE, 0.20), c.pink)
             } else {
-                self.plate_col
+                (c.accent_mint, c.accent_cyan)
             };
             frame.fill(
-                &Path::rounded_rectangle(Point::new(px + 2.0, py + 4.0), Size::new(pw, ph), 20.0.into()),
-                self.shadow_col,
+                &Path::rounded_rectangle(Point::new(px, py + 4.0), Size::new(pw, ph), 18.0.into()),
+                c.line_shadow,
             );
-            let plate = Path::rounded_rectangle(Point::new(px, py), Size::new(pw, ph), 20.0.into());
-            frame.fill(&plate, plate_fill);
-            frame.stroke(&plate, Stroke::default().with_color(self.border_col).with_width(2.4));
+            frame.fill(
+                &Path::rounded_rectangle(Point::new(px, py), Size::new(pw, ph), 18.0.into()),
+                c.line,
+            );
+            frame.fill(
+                &Path::rounded_rectangle(
+                    Point::new(px + 2.0, py + 2.0),
+                    Size::new(pw - 4.0, ph - 4.0),
+                    16.0.into(),
+                ),
+                c.ring_white,
+            );
+            let fx = px + 4.0;
+            let fy = py + 4.0;
+            let fw = pw - 8.0;
+            let fh = ph - 8.0;
+            let plate_grad = canvas::Gradient::Linear(
+                canvas::gradient::Linear::new(Point::new(fx, fy), Point::new(fx, fy + fh))
+                    .add_stop(0.0, plate_top)
+                    .add_stop(1.0, plate_bot),
+            );
+            frame.fill(
+                &Path::rounded_rectangle(Point::new(fx, fy), Size::new(fw, fh), 14.0.into()),
+                plate_grad,
+            );
 
+            // Hexagonal halftone dots fading from top-right
+            let dot_col = Color { a: 0.16, ..c.line };
+            let diag = (fw * fw + fh * fh).sqrt() * 0.95;
+            let mut row_i = 0usize;
+            let mut dy = fy + 6.0;
+            while dy < fy + fh - 3.0 {
+                let off = if row_i % 2 == 1 { 6.5 } else { 0.0 };
+                row_i += 1;
+                let mut dx = fx + 6.0 + off;
+                while dx < fx + fw - 3.0 {
+                    let t = 1.0 - ((dx - (fx + fw)).hypot(dy - fy)) / diag;
+                    if t > 0.10 {
+                        let r = 2.8 * t;
+                        if r >= 0.65 {
+                            frame.fill(&Path::circle(Point::new(dx, dy), r), dot_col);
+                        }
+                    }
+                    dx += 13.0;
+                }
+                dy += 11.2;
+            }
+            // Two slanted stage-light glossy bands
+            let band_col = Color::from_rgba(1.0, 1.0, 1.0, 0.22);
+            let skew = fh * 0.22;
+            for (bx_off, bw) in [(fw * 0.52, 38.0_f32), (fw * 0.52 + 46.0, 16.0_f32)] {
+                let bx = fx + bx_off;
+                let max_x = fx + fw - 4.0;
+                let band = Path::new(|b| {
+                    b.move_to(Point::new((bx + skew).min(max_x), fy));
+                    b.line_to(Point::new((bx + bw + skew).min(max_x), fy));
+                    b.line_to(Point::new((bx + bw).min(max_x), fy + fh));
+                    b.line_to(Point::new(bx.min(max_x), fy + fh));
+                    b.close();
+                });
+                frame.fill(&band, band_col);
+            }
+
+            // 4. Double-outlined dark icon keycap
             let scale = 1.0 + self.pulse * 0.14;
             let ksz = 40.0 * scale;
-            let kcx = px + 32.0;
-            let kcy = py + 30.0;
+            let kcx = fx + 28.0;
+            let kcy = fy + 26.0;
             let kx = kcx - ksz * 0.5;
             let ky = kcy - ksz * 0.5;
             frame.fill(
-                &Path::rounded_rectangle(Point::new(kx, ky + 3.0), Size::new(ksz, ksz), (12.0 * scale).into()),
-                self.shadow_col,
+                &Path::rounded_rectangle(Point::new(kx, ky + 3.0), Size::new(ksz, ksz), 12.0.into()),
+                c.line_shadow,
             );
-            let keycap = Path::rounded_rectangle(Point::new(kx, ky), Size::new(ksz, ksz), (12.0 * scale).into());
-            frame.fill(&keycap, Color::WHITE);
-            frame.stroke(&keycap, Stroke::default().with_color(self.border_col).with_width(2.2));
+            frame.fill(
+                &Path::rounded_rectangle(Point::new(kx, ky), Size::new(ksz, ksz), 12.0.into()),
+                c.line,
+            );
+            frame.fill(
+                &Path::rounded_rectangle(
+                    Point::new(kx + 2.0, ky + 2.0),
+                    Size::new(ksz - 4.0, ksz - 4.0),
+                    10.0.into(),
+                ),
+                c.ring_white,
+            );
+            frame.fill(
+                &Path::rounded_rectangle(
+                    Point::new(kx + 4.0, ky + 4.0),
+                    Size::new(ksz - 8.0, ksz - 8.0),
+                    8.0.into(),
+                ),
+                c.chip_fill,
+            );
 
             let low = self.title.to_ascii_lowercase();
             let icon_cp = if low.contains("bright") {
@@ -397,8 +494,8 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
             frame.fill_text(canvas::Text {
                 content: icon_cp.to_string(),
                 position: Point::new(kcx, kcy),
-                color: self.border_col,
-                size: (23.0 * scale).into(),
+                color: c.ring_white,
+                size: (21.0 * scale).into(),
                 font: MS_FONT,
                 align_x: iced::alignment::Horizontal::Center.into(),
                 align_y: iced::alignment::Vertical::Center,
@@ -412,59 +509,99 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
             };
             frame.fill_text(canvas::Text {
                 content: label_text,
-                position: Point::new(px + 64.0, py + 29.0),
-                color: self.border_col,
-                size: 16.0.into(),
+                position: Point::new(fx + 56.0, fy + 26.0),
+                color: c.on_accent,
+                size: 14.5.into(),
                 font: BOLD_FONT,
                 align_x: iced::alignment::Horizontal::Left.into(),
                 align_y: iced::alignment::Vertical::Center,
                 ..Default::default()
             });
 
-            let readout = if self.muted {
-                "MUTE".to_string()
-            } else if let Some(v) = self.target_value {
-                format!("{v}%")
+            // 5. Chunky StickerText readout (or tilted MUTE stamp!)
+            let rx = fx + fw - 14.0;
+            let ry = fy + 25.0 - self.pulse * 4.0;
+            if self.muted {
+                frame.with_save(|f| {
+                    f.translate(Vector::new(rx - 34.0, ry));
+                    f.rotate((-6.0_f32).to_radians());
+                    let bw = 72.0;
+                    let bh = 28.0;
+                    f.fill(
+                        &Path::rounded_rectangle(Point::new(-bw * 0.5, -bh * 0.5 + 2.5), Size::new(bw, bh), 9.0.into()),
+                        c.line_shadow,
+                    );
+                    f.fill(
+                        &Path::rounded_rectangle(Point::new(-bw * 0.5, -bh * 0.5), Size::new(bw, bh), 9.0.into()),
+                        c.line,
+                    );
+                    f.fill(
+                        &Path::rounded_rectangle(Point::new(-bw * 0.5 + 2.0, -bh * 0.5 + 2.0), Size::new(bw - 4.0, bh - 4.0), 7.0.into()),
+                        c.ring_white,
+                    );
+                    f.fill(
+                        &Path::rounded_rectangle(Point::new(-bw * 0.5 + 4.0, -bh * 0.5 + 4.0), Size::new(bw - 8.0, bh - 8.0), 5.0.into()),
+                        c.coral,
+                    );
+                    f.fill_text(canvas::Text {
+                        content: "MUTE".into(),
+                        position: Point::ORIGIN,
+                        color: Color::WHITE,
+                        size: 13.5.into(),
+                        font: BOLD_FONT,
+                        align_x: iced::alignment::Horizontal::Center.into(),
+                        align_y: iced::alignment::Vertical::Center,
+                        ..Default::default()
+                    });
+                });
             } else {
-                "OK".to_string()
-            };
-            let bw = if self.muted { 84.0 } else { 78.0 };
-            let bh = 36.0;
-            let bx = px + pw - bw - 14.0;
-            let by = py + 11.0;
-            let badge_fill = if self.muted {
-                Color::from_rgb8(0xfb, 0x71, 0x85)
-            } else {
-                Color::WHITE
-            };
-            frame.fill(
-                &Path::rounded_rectangle(Point::new(bx, by + 2.5), Size::new(bw, bh), 14.0.into()),
-                self.shadow_col,
-            );
-            let badge = Path::rounded_rectangle(Point::new(bx, by), Size::new(bw, bh), 14.0.into());
-            frame.fill(&badge, badge_fill);
-            frame.stroke(&badge, Stroke::default().with_color(self.border_col).with_width(2.2));
-            frame.fill_text(canvas::Text {
-                content: readout,
-                position: Point::new(bx + bw * 0.5, by + bh * 0.5),
-                color: if self.muted { Color::WHITE } else { self.border_col },
-                size: 20.0.into(),
-                font: BOLD_FONT,
-                align_x: iced::alignment::Horizontal::Center.into(),
-                align_y: iced::alignment::Vertical::Center,
-                ..Default::default()
-            });
+                let readout = if let Some(v) = self.target_value {
+                    format!("{v}%")
+                } else {
+                    "OK".to_string()
+                };
+                let sz = 29.0;
+                let stamp = |f: &mut canvas::Frame, cx: f32, cy: f32, rad: f32, steps: usize, col: Color| {
+                    for i in 0..steps {
+                        let a = (i as f32) * std::f32::consts::TAU / (steps as f32);
+                        f.fill_text(canvas::Text {
+                            content: readout.clone(),
+                            position: Point::new(cx + a.cos() * rad, cy + a.sin() * rad),
+                            color: col,
+                            size: sz.into(),
+                            font: BOLD_FONT,
+                            align_x: iced::alignment::Horizontal::Right.into(),
+                            align_y: iced::alignment::Vertical::Center,
+                            ..Default::default()
+                        });
+                    }
+                };
+                stamp(frame, rx + 1.8, ry + 2.5, 4.4, 8, c.line);
+                stamp(frame, rx, ry, 4.4, 12, c.line);
+                stamp(frame, rx, ry, 2.0, 10, c.ring_white);
+                frame.fill_text(canvas::Text {
+                    content: readout,
+                    position: Point::new(rx, ry),
+                    color: c.number_fill,
+                    size: sz.into(),
+                    font: BOLD_FONT,
+                    align_x: iced::alignment::Horizontal::Right.into(),
+                    align_y: iced::alignment::Vertical::Center,
+                    ..Default::default()
+                });
+            }
 
+            // 6. 10 slanted parallelogram segments
             draw_slanted_segments(
                 frame,
-                Rectangle::new(Point::new(px + 14.0, py + ph - 26.0), Size::new(pw - 28.0, 14.0)),
+                Rectangle::new(Point::new(fx + 10.0, fy + fh - 21.0), Size::new(fw - 20.0, 13.0)),
                 (self.shown_value / 100.0).clamp(0.0, 1.0),
                 if self.muted {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.45)
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.40)
                 } else {
                     Color::WHITE
                 },
-                self.border_col,
+                c.line,
             );
         });
         vec![geom]
@@ -497,38 +634,6 @@ fn draw_slanted_segments(
     }
 }
 
-struct SlantedGaugeWidget {
-    frac: f32,
-    lit_col: Color,
-    border_col: Color,
-}
-
-impl<M> canvas::Program<M> for SlantedGaugeWidget {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &iced::Renderer,
-        _theme: &iced::Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        draw_slanted_segments(
-            &mut frame,
-            Rectangle::new(
-                Point::new(2.0, 2.0),
-                Size::new((bounds.width - 4.0).max(40.0), (bounds.height - 4.0).max(10.0)),
-            ),
-            self.frac.clamp(0.0, 1.0),
-            self.lit_col,
-            self.border_col,
-        );
-        vec![frame.into_geometry()]
-    }
-}
-
 pub fn view_osd<'a, M>(
     palette: &ThemePalette,
     osd: &'a OsdState,
@@ -544,10 +649,7 @@ where
         muted: osd.muted,
         y_offset: osd.y_offset,
         pulse: osd.pulse,
-        border_col: hex_color(&palette.sticker_border),
-        shadow_col: hex_color(&palette.sticker_shadow),
-        surface: hex_color(&palette.light_surface),
-        plate_col: hex_color(&palette.primary),
+        c: SekaiPalette::from_theme(palette),
         cache,
     })
     .width(Length::Fill)
@@ -733,102 +835,19 @@ pub struct BarViewArgs<'a> {
     pub eq_phase: f32,
     pub popup: BarPopup,
     pub popup_y: f32,
+    pub weather_tab: u8,
+    pub weather_hourly: bool,
+    pub cal_month_offset: i32,
 }
 
 // ---------------------------------------------------------------------------
-// Authentic SekaiPop Popup Frame & SekaiPlate Header
+// Authentic SekaiPop Dark-Enamel Bar Popups (Halftone SekaiPlate + StickerText
+// + Double-Outlined Pill Buttons + Glossy Metric Tiles + Rhythm Diamonds)
 // ---------------------------------------------------------------------------
-
-fn sekai_plate<'a, M: 'a>(
-    inner: Element<'a, M>,
-    top_col: Color,
-    bot_col: Color,
-    border: Color,
-    shadow: Color,
-) -> Element<'a, M> {
-    container(inner)
-        .width(Length::Fill)
-        .padding([12, 14])
-        .style(move |_| container::Style {
-            background: Some(v_grad(top_col, bot_col)),
-            border: Border {
-                color: border,
-                width: 2.6,
-                radius: 18.0.into(),
-            },
-            shadow: Shadow {
-                color: shadow,
-                offset: Vector::new(0.0, 4.0),
-                blur_radius: 0.0,
-            },
-            ..Default::default()
-        })
-        .into()
-}
-
-fn stamp_badge<'a, M: 'a>(label: String, fill: Color, ink: Color, border: Color) -> Element<'a, M> {
-    container(text(label).size(10.5).color(ink).line_height(1.0))
-        .padding([4, 9])
-        .style(move |_| container::Style {
-            background: Some(Background::Color(fill)),
-            border: Border {
-                color: border,
-                width: 2.0,
-                radius: 999.0.into(),
-            },
-            shadow: Shadow {
-                color: border,
-                offset: Vector::new(0.0, 2.0),
-                blur_radius: 0.0,
-            },
-            ..Default::default()
-        })
-        .into()
-}
-
-fn sekai_popup_frame<'a, M: Clone + 'a>(
-    body: Element<'a, M>,
-    dark: Color,
-    shadow_col: Color,
-    surface: Color,
-    width: f32,
-) -> Element<'a, M> {
-    let inner = container(body)
-        .padding(14)
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(surface)),
-            border: Border {
-                color: dark,
-                width: 2.2,
-                radius: 19.0.into(),
-            },
-            ..Default::default()
-        });
-
-    container(inner)
-        .width(width)
-        .padding(5)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(Color::WHITE)),
-            border: Border {
-                color: dark,
-                width: 3.0,
-                radius: 24.0.into(),
-            },
-            shadow: Shadow {
-                color: shadow_col,
-                offset: Vector::new(0.0, 5.0),
-                blur_radius: 0.0,
-            },
-            ..Default::default()
-        })
-        .into()
-}
 
 fn load_tier(pct: u8) -> (&'static str, Color, Color) {
     if pct >= 90 {
-        ("MAXED", Color::from_rgb8(0xe0, 0x57, 0x5b), Color::WHITE)
+        ("MAXED", Color::from_rgb8(0xf4, 0x6c, 0x8a), Color::WHITE)
     } else if pct >= 75 {
         ("HEAVY", Color::from_rgb8(0xff, 0x9e, 0xcb), Color::from_rgb8(0x04, 0x36, 0x39))
     } else if pct >= 50 {
@@ -856,95 +875,138 @@ fn bat_tier(pct: u8, plugged: bool) -> (&'static str, Color) {
     }
 }
 
-fn keycap_btn<'a, M: Clone + 'a>(
-    label: Element<'a, M>,
-    bg: Color,
-    hover_bg: Color,
-    dark: Color,
-    pressed_look: bool,
-    on_press: M,
-) -> Element<'a, M> {
-    button(
-        container(label)
-            .width(Length::Fill)
-            .center_x(Length::Fill)
-            .align_y(Alignment::Center),
-    )
-    .padding([7, 10])
-    .width(Length::Fill)
-    .style(move |_, status| {
-        let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(Background::Color(if hov { hover_bg } else { bg })),
-            border: Border {
-                color: dark,
-                width: 2.2,
-                radius: 12.0.into(),
-            },
-            shadow: Shadow {
-                color: dark,
-                offset: Vector::new(0.0, if pressed_look { 1.0 } else { 3.0 }),
-                blur_radius: 0.0,
-            },
-            ..Default::default()
-        }
-    })
-    .on_press(on_press)
-    .into()
+fn weather_icon_cp(kind: &str) -> &'static str {
+    match kind {
+        "sun" => "\u{E81A}",
+        "storm" => "\u{EBDB}",
+        "rain" => "\u{F176}",
+        _ => "\u{F15C}",
+    }
 }
 
 fn fmt_mmss(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
-#[derive(Clone, Copy)]
-struct BarTheme {
-    dark: Color,
-    shadow: Color,
-    mint: Color,
-    cyan: Color,
-    rose: Color,
-    surface: Color,
-}
-
 fn build_bar_popup<'a, M: Clone + 'a>(
     args: &BarViewArgs<'a>,
-    t: BarTheme,
     map_msg: fn(ViewAction) -> M,
 ) -> Option<Element<'a, M>> {
-    let BarTheme {
-        dark,
-        shadow: shadow_col,
-        mint,
-        cyan,
-        rose,
-        surface,
-    } = t;
-    let white = Color::WHITE;
+    let c = SekaiPalette::from_theme(args.palette);
+
     match args.popup {
         BarPopup::None => None,
         BarPopup::Media => {
             let ex = args.extras;
-            let art_box: Element<'a, M> = if let Some(h) = args.album_art {
+            let player_lbl = if ex.media_player.is_empty() {
+                "MEDIA".to_string()
+            } else {
+                ex.media_player.to_ascii_uppercase()
+            };
+
+            // Warm peach/accent plate tint matching SekaiPop's MediaPopup (Image 0)
+            let is_spotify = player_lbl.contains("SPOTIFY");
+            let (plate_top, plate_bot, hero_accent) = if is_spotify {
+                (c.peach_top, c.peach_bot, c.peach_top)
+            } else {
+                (mix_col(c.accent_mint, c.peach_top, 0.28), mix_col(c.accent_cyan, c.peach_bot, 0.25), c.accent_mint)
+            };
+
+            // Top player source strip: warm yellow diamond badge + secondary dot pill
+            let source_badge = container(
+                row![
+                    sekai_diamond(10.0, c.surface, c.on_accent),
+                    text(player_lbl).font(BOLD_FONT).size(11.5).color(c.on_accent),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 12])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.yellow)),
+                border: Border {
+                    color: c.line,
+                    width: 1.8,
+                    radius: 10.0.into(),
+                },
+                shadow: Shadow {
+                    color: c.line_shadow,
+                    offset: Vector::new(0.0, 2.0),
+                    blur_radius: 0.0,
+                },
+                ..Default::default()
+            });
+
+            let dot_pill = container(sekai_diamond(8.0, c.accent_mint, Color::TRANSPARENT))
+                .width(30)
+                .height(24)
+                .center_x(30)
+                .center_y(24)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.surface_hover)),
+                    border: Border {
+                        color: Color { a: 0.45, ..c.surface_divider },
+                        width: 1.4,
+                        radius: 10.0.into(),
+                    },
+                    ..Default::default()
+                });
+
+            let top_strip = row![source_badge, dot_pill]
+                .spacing(8)
+                .align_y(Alignment::Center);
+
+            // Framed album art (double white+dark rim + shadow)
+            let art_img: Element<'a, M> = if let Some(h) = args.album_art {
                 iced::widget::image((*h).clone())
-                    .width(86)
-                    .height(86)
+                    .width(74)
+                    .height(74)
                     .content_fit(ContentFit::Cover)
                     .into()
             } else {
-                container(ms_icon_box("\u{E6EE}", 42.0, white, 86.0, 86.0))
-                    .width(86)
-                    .height(86)
+                container(ms_icon_box("\u{E6EE}", 36.0, c.ring_white, 74.0, 74.0))
+                    .width(74)
+                    .height(74)
                     .style(move |_| container::Style {
-                        background: Some(Background::Color(dark)),
+                        background: Some(Background::Color(c.chip_fill)),
                         ..Default::default()
                     })
                     .into()
             };
+
+            let art_frame = container(
+                container(art_img)
+                    .width(74)
+                    .height(74)
+                    .clip(true)
+                    .style(|_| container::Style {
+                        border: Border {
+                            radius: 11.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+            )
+            .padding(3)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.ring_white)),
+                border: Border {
+                    color: c.line,
+                    width: 2.2,
+                    radius: 14.0.into(),
+                },
+                shadow: Shadow {
+                    color: c.line_shadow,
+                    offset: Vector::new(0.0, 3.0),
+                    blur_radius: 0.0,
+                },
+                ..Default::default()
+            });
+
             let title = if ex.media_title.is_empty() {
                 "Nothing Playing".into()
             } else {
-                truncate_chars(&ex.media_title, 26)
+                truncate_chars(&ex.media_title, 22)
             };
             let artist = if ex.media_artist.is_empty() {
                 if ex.media_player.is_empty() {
@@ -953,512 +1015,1350 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                     ex.media_player.clone()
                 }
             } else {
-                truncate_chars(&ex.media_artist, 26)
+                truncate_chars(&ex.media_artist, 24)
             };
-            let plate = sekai_plate(
+
+            let status_badge = sekai_chip_pill(
                 row![
-                    container(art_box)
-                        .width(90)
-                        .height(90)
-                        .padding(2)
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(white)),
-                            border: Border {
-                                color: dark,
-                                width: 2.2,
-                                radius: 14.0.into(),
-                            },
-                            ..Default::default()
-                        }),
-                    column![
-                        stamp_badge(
-                            if ex.media_player.is_empty() {
-                                "MEDIA".into()
-                            } else {
-                                ex.media_player.to_ascii_uppercase()
-                            },
-                            white,
-                            dark,
-                            dark
-                        ),
-                        text(title).size(15.0).color(dark).line_height(1.1),
-                        text(artist)
-                            .size(11.5)
-                            .color(Color::from_rgba(dark.r, dark.g, dark.b, 0.80)),
-                    ]
-                    .spacing(6)
-                    .width(Length::Fill),
+                    sekai_diamond(
+                        7.0,
+                        if ex.media_playing { c.green } else { c.accent_mint },
+                        Color::TRANSPARENT,
+                    ),
+                    text(if ex.media_playing { "PLAYING" } else { "PAUSED" })
+                        .font(BOLD_FONT)
+                        .size(11.0)
+                        .color(c.ring_white),
                 ]
-                .spacing(12)
+                .spacing(6)
                 .align_y(Alignment::Center)
                 .into(),
-                mint,
-                cyan,
-                dark,
-                shadow_col,
+                Background::Color(c.chip_fill),
+                12.0,
+                [4, 11],
+                c,
             );
+
+            let plate_inner = row![
+                art_frame,
+                column![
+                    row![Space::new().width(Length::Fill), status_badge],
+                    Space::new().height(4),
+                    text(title)
+                        .font(BOLD_FONT)
+                        .size(19.0)
+                        .color(c.on_accent)
+                        .line_height(1.05),
+                    text(artist)
+                        .size(12.5)
+                        .color(Color { a: 0.80, ..c.on_accent }),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+            ]
+            .spacing(14)
+            .padding([10, 14])
+            .align_y(Alignment::Center);
+
+            let plate = sekai_hero_plate(plate_inner.into(), 118.0, plate_top, plate_bot, 18.0, c);
+
+            // Progress row: double-outlined left time pill + diamond slider + right time pill
             let frac = if ex.media_len_secs > 0 {
                 (ex.media_pos_secs as f32 / ex.media_len_secs as f32).clamp(0.0, 1.0)
             } else {
                 0.0
             };
-            let prog = column![
-                row![
-                    text(fmt_mmss(ex.media_pos_secs)).size(11.0).color(dark),
-                    Space::new().width(Length::Fill),
-                    text(if ex.media_len_secs > 0 {
-                        fmt_mmss(ex.media_len_secs)
-                    } else {
-                        "--:--".into()
-                    })
-                    .size(11.0)
-                    .color(dark),
-                ],
-                Canvas::new(SlantedGaugeWidget {
-                    frac,
-                    lit_col: mint,
-                    border_col: dark,
-                })
-                .width(Length::Fill)
-                .height(16),
-            ]
-            .spacing(4);
-            let controls = row![
-                keycap_btn(ms_icon_box("\u{E045}", 22.0, dark, 24.0, 22.0), white, cyan, dark, false, map_msg(ViewAction::MediaPrev)),
-                keycap_btn(
-                    ms_icon_box(if ex.media_playing { "\u{E034}" } else { "\u{E037}" }, 24.0, white, 26.0, 22.0),
-                    dark,
-                    mix_col(dark, mint, 0.25),
-                    dark,
-                    ex.media_playing,
-                    map_msg(ViewAction::MediaToggle)
-                ),
-                keycap_btn(ms_icon_box("\u{E044}", 22.0, dark, 24.0, 22.0), white, cyan, dark, false, map_msg(ViewAction::MediaNext)),
-            ]
-            .spacing(8);
-
-            let card = sekai_popup_frame(
-                column![plate, prog, controls].spacing(12).into(),
-                dark,
-                shadow_col,
-                surface,
-                340.0,
+            let pos_pill = sekai_chip_pill(
+                text(fmt_mmss(ex.media_pos_secs))
+                    .font(BOLD_FONT)
+                    .size(11.5)
+                    .color(c.ring_white)
+                    .into(),
+                Background::Color(c.chip_fill),
+                12.0,
+                [4, 11],
+                c,
             );
-            Some(container(card).width(Length::Fill).align_x(Alignment::Start).padding(iced::Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 10.0 }).into())
-        }
-        BarPopup::Calendar => {
-            let cal = local_calendar_info();
-            let (hm, dt) = local_hm_and_date();
-            let plate = sekai_plate(
+            let len_pill = sekai_chip_pill(
+                text(if ex.media_len_secs > 0 {
+                    fmt_mmss(ex.media_len_secs)
+                } else {
+                    "--:--".into()
+                })
+                .font(BOLD_FONT)
+                .size(11.5)
+                .color(c.ring_white)
+                .into(),
+                Background::Color(c.chip_fill),
+                12.0,
+                [4, 11],
+                c,
+            );
+            let prog_row = row![
+                pos_pill,
+                sekai_diamond_slider(frac, hero_accent, c.surface_hover, c.line),
+                len_pill,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            // 5 tactile double-outlined Pill controls matching Image 0!
+            let eq_btn = container(sekai_pill_btn(
+                ms_icon_box("\u{E429}", 17.0, c.ring_white, 18.0, 18.0),
+                Background::Color(c.chip_fill),
+                12.0,
+                [7, 6],
+                c,
+                map_msg(ViewAction::OpenHub),
+            ))
+            .width(38);
+            let prev_btn = container(sekai_pill_btn(
+                ms_icon_box("\u{E045}", 22.0, c.ring_white, 24.0, 22.0),
+                Background::Color(c.chip_fill),
+                14.0,
+                [8, 8],
+                c,
+                map_msg(ViewAction::MediaPrev),
+            ))
+            .width(56);
+            let play_btn = container(sekai_pill_btn(
                 row![
-                    column![
-                        text(hm).size(30.0).color(white).line_height(1.0),
-                        text(dt).size(12.0).color(dark),
-                    ]
-                    .spacing(3),
-                    Space::new().width(Length::Fill),
-                    stamp_badge(cal.month_year.to_ascii_uppercase(), white, dark, dark),
+                    ms_icon_box(
+                        if ex.media_playing { "\u{E034}" } else { "\u{E037}" },
+                        22.0,
+                        c.on_accent,
+                        22.0,
+                        22.0,
+                    ),
+                    text(if ex.media_playing { "Pause" } else { "Play" })
+                        .font(BOLD_FONT)
+                        .size(15.0)
+                        .color(c.on_accent),
                 ]
+                .spacing(6)
                 .align_y(Alignment::Center)
                 .into(),
-                mint,
-                cyan,
-                dark,
-                shadow_col,
+                v_grad(plate_top, plate_bot),
+                15.0,
+                [8, 12],
+                c,
+                map_msg(ViewAction::MediaToggle),
+            ))
+            .width(Length::Fill);
+            let next_btn = container(sekai_pill_btn(
+                ms_icon_box("\u{E044}", 22.0, c.ring_white, 24.0, 22.0),
+                Background::Color(c.chip_fill),
+                14.0,
+                [8, 8],
+                c,
+                map_msg(ViewAction::MediaNext),
+            ))
+            .width(56);
+            let open_btn = container(sekai_pill_btn(
+                ms_icon_box("\u{E89E}", 17.0, c.ring_white, 18.0, 18.0),
+                Background::Color(c.chip_fill),
+                12.0,
+                [7, 6],
+                c,
+                map_msg(ViewAction::OpenLauncher),
+            ))
+            .width(38);
+
+            let controls = row![eq_btn, prev_btn, play_btn, next_btn, open_btn]
+                .spacing(7)
+                .align_y(Alignment::Center);
+
+            let card = sekai_card(
+                column![top_strip, plate, prog_row, controls].spacing(11).into(),
+                366.0,
+                14,
+                c,
+            );
+            Some(
+                container(card)
+                    .width(Length::Fill)
+                    .align_x(Alignment::Start)
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 10.0,
+                    })
+                    .into(),
+            )
+        }
+        BarPopup::Calendar => {
+            let cal = local_calendar_info_offset(args.cal_month_offset);
+
+            // Left tilted -5° dark double-outlined Date Stamp ("SUN / 20")
+            let stamp = sekai_tilted_stamp(
+                cal.weekday_short.clone(),
+                format!("{}", cal.today_num),
+                -5.0,
+                c.chip_fill,
+                c.ring_white,
+                c.accent_alt,
+                84.0,
+                92.0,
+                c,
             );
 
-            let mut grid = column![].spacing(4);
-            let mut hdr = row![].spacing(4);
-            for d in ["SEN", "SEL", "RAB", "KAM", "JUM", "SAB", "MIN"] {
-                hdr = hdr.push(
-                    container(text(d).size(9.5).color(Color::from_rgba(dark.r, dark.g, dark.b, 0.65)))
-                        .width(36)
-                        .center_x(36),
+            let year_pill = container(sekai_pill_btn(
+                text(format!("{}", cal.year))
+                    .font(BOLD_FONT)
+                    .size(12.5)
+                    .color(c.ring_white)
+                    .into(),
+                Background::Color(c.chip_fill),
+                12.0,
+                [4, 10],
+                c,
+                map_msg(ViewAction::CalMonthReset),
+            ))
+            .width(66);
+
+            let sub_meta = if cal.is_current_month {
+                format!("{} · Week {}", cal.weekday_full, cal.week_num)
+            } else {
+                format!("{} {}", cal.month_name, cal.year)
+            };
+            let days_left_txt = if cal.is_current_month {
+                format!("{} days left in {}", cal.days_left, cal.month_name)
+            } else {
+                format!("{} days · click year for today", cal.days_in_month)
+            };
+
+            let plate_inner = row![
+                stamp,
+                column![
+                    row![
+                        sticker_text(
+                            cal.month_name.clone(),
+                            26.0,
+                            154.0,
+                            38.0,
+                            c.number_fill,
+                            c.ring_white,
+                            c.line,
+                            iced::alignment::Horizontal::Left,
+                        ),
+                        Space::new().width(Length::Fill),
+                        year_pill,
+                    ]
+                    .align_y(Alignment::Center),
+                    text(sub_meta).font(BOLD_FONT).size(12.5).color(c.on_accent),
+                    text(days_left_txt)
+                        .size(11.0)
+                        .color(Color { a: 0.78, ..c.on_accent }),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+            ]
+            .spacing(8)
+            .padding([6, 10])
+            .align_y(Alignment::Center);
+
+            let plate = sekai_hero_plate(
+                plate_inner.into(),
+                108.0,
+                mix_col(c.accent_alt, c.ring_white, 0.14),
+                c.accent_mint,
+                18.0,
+                c,
+            );
+
+            // Dark Weekday Capsule Header Bar (Mo Tu We Th Fr Sa Su)
+            let mut hdr_row = row![].spacing(4).align_y(Alignment::Center);
+            for (i, d) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
+                let is_today_wd = cal.is_current_month && i as u32 == cal.today_mon0;
+                let is_weekend = i >= 5;
+                let txt_col = if is_today_wd {
+                    c.on_accent
+                } else if is_weekend {
+                    c.pink
+                } else {
+                    c.ink
+                };
+                hdr_row = hdr_row.push(
+                    container(text(*d).font(BOLD_FONT).size(11.5).color(txt_col))
+                        .width(40)
+                        .height(24)
+                        .center_x(40)
+                        .center_y(24)
+                        .style(move |_| {
+                            if is_today_wd {
+                                container::Style {
+                                    background: Some(Background::Color(c.accent_mint)),
+                                    border: Border {
+                                        radius: 8.0.into(),
+                                        ..Default::default()
+                                    },
+                                    ..Default::default()
+                                }
+                            } else {
+                                container::Style::default()
+                            }
+                        }),
                 );
             }
-            grid = grid.push(hdr);
+            let weekday_bar = container(hdr_row)
+                .width(Length::Fill)
+                .padding([4, 6])
+                .align_x(Alignment::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.surface_hover)),
+                    border: Border {
+                        radius: 12.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
 
-            let mut day = 1u32;
-            let mut slot = 0u32;
-            while day <= cal.days_in_month {
-                let mut wk = row![].spacing(4);
-                for _ in 0..7 {
-                    if slot < cal.first_weekday_mon0 || day > cal.days_in_month {
-                        wk = wk.push(Space::new().width(36).height(25));
+            // 6-row Dark Calendar Grid (weekend column tint + current week row highlight + pastel today sticker!)
+            let today_slot = cal.first_weekday_mon0 + cal.today_num.saturating_sub(1);
+            let today_week_row = if cal.is_current_month {
+                Some(today_slot / 7)
+            } else {
+                None
+            };
+            let mut grid = column![].spacing(4);
+            for week_idx in 0..6u32 {
+                let is_cur_week = today_week_row == Some(week_idx);
+                let mut wk = row![].spacing(4).align_y(Alignment::Center);
+                for col_idx in 0..7u32 {
+                    let slot = week_idx * 7 + col_idx;
+                    let is_weekend = col_idx >= 5;
+                    let (num, in_month) = if slot < cal.first_weekday_mon0 {
+                        (cal.prev_month_days - (cal.first_weekday_mon0 - 1 - slot), false)
                     } else {
-                        let is_today = day == cal.today;
-                        wk = wk.push(
-                            container(
-                                text(format!("{day}"))
-                                    .size(11.5)
-                                    .color(dark)
-                                    .line_height(1.0)
-                                    .align_x(iced::alignment::Horizontal::Center)
-                                    .align_y(iced::alignment::Vertical::Center),
-                            )
-                            .width(36)
-                            .height(25)
-                            .center_x(36)
-                            .center_y(25)
-                            .style(move |_| container::Style {
-                                background: Some(Background::Color(if is_today {
-                                    rose
-                                } else {
-                                    white
-                                })),
-                                border: Border {
-                                    color: if is_today {
-                                        dark
-                                    } else {
-                                        Color::from_rgba(dark.r, dark.g, dark.b, 0.16)
+                        let d = slot - cal.first_weekday_mon0 + 1;
+                        if d <= cal.days_in_month {
+                            (d, true)
+                        } else {
+                            (d - cal.days_in_month, false)
+                        }
+                    };
+                    let is_today = cal.is_current_month && in_month && num == cal.today_num;
+                    let num_col = if is_today {
+                        c.on_accent
+                    } else if !in_month {
+                        Color { a: 0.34, ..c.ink }
+                    } else if is_weekend {
+                        c.pink
+                    } else {
+                        c.ink
+                    };
+
+                    let cell_bg = if is_today {
+                        Some(Background::Color(c.accent_mint))
+                    } else if is_weekend && !is_cur_week {
+                        Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04)))
+                    } else {
+                        None
+                    };
+
+                    wk = wk.push(
+                        container(
+                            text(format!("{num}"))
+                                .font(BOLD_FONT)
+                                .size(13.0)
+                                .color(num_col)
+                                .line_height(1.0),
+                        )
+                        .width(40)
+                        .height(34)
+                        .center_x(40)
+                        .center_y(34)
+                        .style(move |_| container::Style {
+                            background: cell_bg,
+                            border: Border {
+                                color: if is_today { c.line } else { Color::TRANSPARENT },
+                                width: if is_today { 2.2 } else { 0.0 },
+                                radius: 11.0.into(),
+                            },
+                            shadow: if is_today {
+                                Shadow {
+                                    color: c.line_shadow,
+                                    offset: Vector::new(0.0, 2.5),
+                                    blur_radius: 0.0,
+                                }
+                            } else {
+                                Shadow::default()
+                            },
+                            ..Default::default()
+                        }),
+                    );
+                }
+
+                grid = grid.push(
+                    container(wk)
+                        .width(Length::Fill)
+                        .padding([2, 6])
+                        .align_x(Alignment::Center)
+                        .style(move |_| {
+                            if is_cur_week {
+                                container::Style {
+                                    background: Some(Background::Color(Color::from_rgba(
+                                        c.accent_mint.r,
+                                        c.accent_mint.g,
+                                        c.accent_mint.b,
+                                        0.14,
+                                    ))),
+                                    border: Border {
+                                        radius: 14.0.into(),
+                                        ..Default::default()
                                     },
-                                    width: if is_today { 2.2 } else { 1.0 },
-                                    radius: 9.0.into(),
-                                },
-                                shadow: if is_today {
-                                    Shadow {
-                                        color: dark,
-                                        offset: Vector::new(0.0, 2.0),
-                                        blur_radius: 0.0,
-                                    }
-                                } else {
-                                    Shadow::default()
+                                    ..Default::default()
+                                }
+                            } else {
+                                container::Style::default()
+                            }
+                        }),
+                );
+            }
+
+            // Bottom Navigation Row: < circular pill + 12-Month Diamond Strip + > circular pill
+            let prev_m = container(sekai_pill_btn(
+                ms_icon_box("\u{E5CB}", 18.0, c.ring_white, 18.0, 18.0),
+                Background::Color(c.chip_fill),
+                12.0,
+                [4, 4],
+                c,
+                map_msg(ViewAction::CalMonthDelta(-1)),
+            ))
+            .width(36);
+            let next_m = container(sekai_pill_btn(
+                ms_icon_box("\u{E5CC}", 18.0, c.ring_white, 18.0, 18.0),
+                Background::Color(c.chip_fill),
+                12.0,
+                [4, 4],
+                c,
+                map_msg(ViewAction::CalMonthDelta(1)),
+            ))
+            .width(36);
+
+            let month_track = container(sekai_month_diamonds(cal.month1, c))
+                .width(Length::Fill)
+                .padding([2, 6])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.surface_hover)),
+                    border: Border {
+                        radius: 12.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+
+            let nav_row = row![prev_m, month_track, next_m]
+                .spacing(8)
+                .align_y(Alignment::Center);
+
+            let card = sekai_card(
+                column![plate, weekday_bar, grid, nav_row].spacing(10).into(),
+                350.0,
+                14,
+                c,
+            );
+            Some(
+                container(card)
+                    .width(Length::Fill)
+                    .center_x(Length::Fill)
+                    .into(),
+            )
+        }
+        BarPopup::Weather => {
+            let ex = args.extras;
+            let top_tabs = sekai_segment_switch(
+                vec![
+                    ("Weather", args.weather_tab == 0, map_msg(ViewAction::WeatherSetTab(0))),
+                    ("Air quality", args.weather_tab == 1, map_msg(ViewAction::WeatherSetTab(1))),
+                ],
+                c,
+            );
+
+            let body: Element<'a, M> = if args.weather_tab == 1 {
+                // Air Quality Tab
+                let (aqi_lbl, aqi_top, aqi_bot) = if ex.aqi <= 50 {
+                    ("GOOD", mix_col(c.green, c.ring_white, 0.25), c.green)
+                } else if ex.aqi <= 100 {
+                    ("MODERATE", mix_col(c.yellow, c.ring_white, 0.20), c.yellow)
+                } else {
+                    ("UNHEALTHY", mix_col(c.coral, c.ring_white, 0.18), c.coral)
+                };
+
+                let aqi_plate = sekai_hero_plate(
+                    row![
+                        column![
+                            text("US AIR QUALITY INDEX")
+                                .font(BOLD_FONT)
+                                .size(10.5)
+                                .color(c.on_accent),
+                            sticker_text(
+                                format!("{}", ex.aqi),
+                                46.0,
+                                130.0,
+                                56.0,
+                                c.number_fill,
+                                c.ring_white,
+                                c.line,
+                                iced::alignment::Horizontal::Left,
+                            ),
+                        ]
+                        .spacing(2)
+                        .width(Length::Fill),
+                        sekai_tilted_stamp("", aqi_lbl, -5.0, c.chip_fill, c.ring_white, aqi_top, 108.0, 52.0, c),
+                    ]
+                    .padding([10, 14])
+                    .align_y(Alignment::Center)
+                    .into(),
+                    108.0,
+                    aqi_top,
+                    aqi_bot,
+                    18.0,
+                    c,
+                );
+
+                let aqi_tile = |lbl: &'static str, val: String, unit: &'static str| -> Element<'a, M> {
+                    sekai_glossy_tile(
+                        column![
+                            text(lbl).font(BOLD_FONT).size(9.5).color(c.ink_sub),
+                            text(val).font(BOLD_FONT).size(20.0).color(c.ink),
+                            text(unit).size(10.0).color(c.ink_sub),
+                        ]
+                        .spacing(2)
+                        .into(),
+                        [10, 10],
+                        c,
+                    )
+                };
+
+                let tiles = row![
+                    aqi_tile("PM2.5", format!("{:.1}", ex.pm25), "µg/m³"),
+                    aqi_tile("PM10", format!("{:.1}", ex.pm10), "µg/m³"),
+                    aqi_tile("OZONE", format!("{:.0}", ex.ozone), "µg/m³"),
+                ]
+                .spacing(8);
+
+                let loc = container(
+                    row![
+                        ms_icon_box("\u{E0C8}", 14.0, c.accent_mint, 16.0, 16.0),
+                        text("Owabong, Purbalingga")
+                            .font(BOLD_FONT)
+                            .size(12.0)
+                            .color(c.ink),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 12])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.surface_hover)),
+                    border: Border {
+                        radius: 12.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+
+                column![aqi_plate, loc, tiles].spacing(10).into()
+            } else {
+                // Main Weather Tab matching Images 2 & 3!
+                let icon_cp = weather_icon_cp(&ex.weather_kind);
+                let icon_medallion = container(
+                    container(ms_icon_box(icon_cp, 34.0, c.accent_alt, 58.0, 58.0))
+                        .width(58)
+                        .height(58)
+                        .center_x(58)
+                        .center_y(58)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c.chip_fill)),
+                            border: Border {
+                                color: c.ring_white,
+                                width: 2.2,
+                                radius: 999.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                )
+                .padding(2.0)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.line)),
+                    border: Border {
+                        color: c.line,
+                        width: 1.5,
+                        radius: 999.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: c.line_shadow,
+                        offset: Vector::new(0.0, 3.0),
+                        blur_radius: 0.0,
+                    },
+                    ..Default::default()
+                });
+
+                let plate_inner = row![
+                    column![
+                        text(ex.weather_label.to_ascii_uppercase())
+                            .font(BOLD_FONT)
+                            .size(11.0)
+                            .color(c.on_accent),
+                        row![
+                            sticker_text(
+                                ex.weather_temp.clone(),
+                                42.0,
+                                126.0,
+                                56.0,
+                                c.number_fill,
+                                c.ring_white,
+                                c.line,
+                                iced::alignment::Horizontal::Left,
+                            ),
+                            column![
+                                text(format!("↑ {}", ex.weather_high))
+                                    .font(BOLD_FONT)
+                                    .size(12.5)
+                                    .color(c.on_accent),
+                                text(format!("↓ {}", ex.weather_low))
+                                    .font(BOLD_FONT)
+                                    .size(12.5)
+                                    .color(Color { a: 0.78, ..c.on_accent }),
+                            ]
+                            .spacing(3),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(1)
+                    .width(Length::Fill),
+                    icon_medallion,
+                ]
+                .padding([10, 14])
+                .align_y(Alignment::Center);
+
+                let plate = sekai_hero_plate(
+                    plate_inner.into(),
+                    104.0,
+                    mix_col(c.accent_alt, c.ring_white, 0.16),
+                    c.accent_mint,
+                    18.0,
+                    c,
+                );
+
+                // Location dark pill + circular double-outlined Refresh button
+                let loc_pill = container(
+                    row![
+                        ms_icon_box("\u{E0C8}", 14.5, c.accent_mint, 16.0, 16.0),
+                        text("Owabong, Purbalingga")
+                            .font(BOLD_FONT)
+                            .size(12.5)
+                            .color(c.ink),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 13])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.chip_fill)),
+                    border: Border {
+                        color: c.line,
+                        width: 1.6,
+                        radius: 12.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: c.line_shadow,
+                        offset: Vector::new(0.0, 2.0),
+                        blur_radius: 0.0,
+                    },
+                    ..Default::default()
+                });
+
+                let refresh_btn = container(sekai_pill_btn(
+                    ms_icon_box("\u{E5D5}", 16.0, c.ring_white, 16.0, 16.0),
+                    Background::Color(c.chip_fill),
+                    12.0,
+                    [4, 4],
+                    c,
+                    map_msg(ViewAction::WeatherRefresh),
+                ))
+                .width(34);
+
+                let loc_row = row![loc_pill, Space::new().width(Length::Fill), refresh_btn]
+                    .align_y(Alignment::Center);
+
+                // 3 Glossy Metric Tiles (HUMIDITY | WIND · dir + compass | UV INDEX + 5 diamonds)
+                let hum_tile = sekai_glossy_tile(
+                    column![
+                        text("HUMIDITY").font(BOLD_FONT).size(9.5).color(c.ink_sub),
+                        text(format!("{}%", ex.weather_humidity))
+                            .font(BOLD_FONT)
+                            .size(21.0)
+                            .color(c.ink),
+                    ]
+                    .spacing(4)
+                    .into(),
+                    [8, 10],
+                    c,
+                );
+
+                let wind_num = ex
+                    .weather_wind
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("0")
+                    .to_string();
+                let wind_tile = sekai_glossy_tile(
+                    row![
+                        column![
+                            text(format!("WIND · {}", ex.weather_wind_dir))
+                                .font(BOLD_FONT)
+                                .size(9.5)
+                                .color(c.ink_sub),
+                            row![
+                                text(wind_num).font(BOLD_FONT).size(21.0).color(c.ink),
+                                text("km/h").size(10.0).color(c.ink_sub),
+                            ]
+                            .spacing(3)
+                            .align_y(Alignment::End),
+                        ]
+                        .spacing(4)
+                        .width(Length::Fill),
+                        sekai_compass(ex.weather_wind_dir_deg, c),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .into(),
+                    [8, 10],
+                    c,
+                );
+
+                let uv_tile = sekai_glossy_tile(
+                    column![
+                        text("UV INDEX").font(BOLD_FONT).size(9.5).color(c.ink_sub),
+                        text(format!("{:.0}", ex.weather_uv))
+                            .font(BOLD_FONT)
+                            .size(21.0)
+                            .color(c.ink),
+                        sekai_uv_dots(ex.weather_uv, c),
+                    ]
+                    .spacing(3)
+                    .into(),
+                    [8, 10],
+                    c,
+                );
+
+                let metrics_row = row![
+                    container(hum_tile).width(Length::FillPortion(26)),
+                    container(wind_tile).width(Length::FillPortion(46)),
+                    container(uv_tile).width(Length::FillPortion(28)),
+                ]
+                .spacing(7);
+
+                // Secondary Telemetry Strip (FEELS LIKE | PRESSURE | VISIBILITY)
+                let mini_stat = |ic: &'static str, lbl: &'static str, val: String| -> Element<'a, M> {
+                    row![
+                        ms_icon_box(ic, 14.0, c.accent_mint, 16.0, 16.0),
+                        column![
+                            text(lbl).font(BOLD_FONT).size(8.5).color(c.ink_sub),
+                            text(val).font(BOLD_FONT).size(11.5).color(c.ink),
+                        ]
+                        .spacing(1),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill)
+                    .into()
+                };
+
+                let sec_strip = container(
+                    row![
+                        mini_stat("\u{F076}", "FEELS LIKE", ex.weather_feels.clone()),
+                        mini_stat("\u{E9E4}", "PRESSURE", format!("{} hPa", ex.weather_pressure_hpa)),
+                        mini_stat("\u{E8F4}", "VISIBILITY", format!("{:.1} km", ex.weather_visibility_km)),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([8, 10])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.surface_hover)),
+                    border: Border {
+                        color: Color { a: 0.25, ..c.surface_divider },
+                        width: 1.0,
+                        radius: 13.0.into(),
+                    },
+                    ..Default::default()
+                });
+
+                // Forecast Header + Hourly / Days switch
+                let fc_hdr = row![
+                    container(
+                        row![
+                            sekai_diamond(7.0, c.accent_mint, Color::TRANSPARENT),
+                            text("FORECAST").font(BOLD_FONT).size(10.5).color(c.ink),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([5, 11])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c.surface_hover)),
+                        border: Border {
+                            radius: 10.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                    Space::new().width(Length::Fill),
+                    container(sekai_segment_switch(
+                        vec![
+                            ("Hourly", args.weather_hourly, map_msg(ViewAction::WeatherSetHourly(true))),
+                            ("Days", !args.weather_hourly, map_msg(ViewAction::WeatherSetHourly(false))),
+                        ],
+                        c,
+                    ))
+                    .width(136),
+                ]
+                .align_y(Alignment::Center);
+
+                // Dark Forecast Capsule Rows (with temperature range pill bar + raindrop %!)
+                let mut fc_col = column![].spacing(6);
+                if args.weather_hourly && !ex.hourly.is_empty() {
+                    for (idx, h) in ex.hourly.iter().take(3).enumerate() {
+                        let first = idx == 0;
+                        let badge = container(
+                            text(h.hour.clone())
+                                .font(BOLD_FONT)
+                                .size(11.5)
+                                .color(if first { c.on_accent } else { c.ink }),
+                        )
+                        .width(62)
+                        .padding([4, 8])
+                        .center_x(62)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(if first {
+                                c.accent_mint
+                            } else {
+                                c.chip_fill
+                            })),
+                            border: Border {
+                                radius: 8.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
+                        fc_col = fc_col.push(
+                            container(
+                                row![
+                                    badge,
+                                    ms_icon_box(weather_icon_cp(&h.kind), 18.0, c.accent_alt, 22.0, 20.0),
+                                    text(format!("{}°C", h.temp)).font(BOLD_FONT).size(13.0).color(c.ink),
+                                    Space::new().width(Length::Fill),
+                                    ms_icon_box("\u{E798}", 13.0, c.accent_mint, 14.0, 14.0),
+                                    text(format!("{}%", h.precip_pct)).font(BOLD_FONT).size(11.5).color(c.ink),
+                                ]
+                                .spacing(8)
+                                .align_y(Alignment::Center),
+                            )
+                            .width(Length::Fill)
+                            .padding([6, 10])
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(c.surface_hover)),
+                                border: Border {
+                                    color: Color { a: 0.25, ..c.surface_divider },
+                                    width: 1.0,
+                                    radius: 13.0.into(),
                                 },
                                 ..Default::default()
                             }),
                         );
-                        day += 1;
                     }
-                    slot += 1;
-                }
-                grid = grid.push(wk);
-            }
-            let card = sekai_popup_frame(
-                column![plate, grid].spacing(12).into(),
-                dark,
-                shadow_col,
-                surface,
-                316.0,
-            );
-            Some(container(card).width(Length::Fill).center_x(Length::Fill).into())
-        }
-        BarPopup::Weather => {
-            let ex = args.extras;
-            let icon_cp = match ex.weather_kind.as_str() {
-                "sun" => "\u{E81A}",
-                "rain" => "\u{F176}",
-                _ => "\u{F15C}",
-            };
-            let plate = sekai_plate(
-                row![
-                    column![
-                        text(ex.weather_temp.clone()).size(34.0).color(white).line_height(1.0),
-                        text(format!("{}  ·  H:{} L:{}", ex.weather_label, ex.weather_high, ex.weather_low))
-                            .size(11.5)
-                            .color(dark),
-                        stamp_badge("OWABONG PURBALINGGA".into(), white, dark, dark),
-                    ]
-                    .spacing(5)
-                    .width(Length::Fill),
-                    container(ms_icon_box(icon_cp, 38.0, white, 58.0, 58.0))
-                        .width(58)
-                        .height(58)
+                } else {
+                    let min_lo = ex.forecast.iter().map(|d| d.low).min().unwrap_or(20);
+                    let max_hi = ex.forecast.iter().map(|d| d.high).max().unwrap_or(35).max(min_lo + 1);
+                    for (idx, d) in ex.forecast.iter().take(3).enumerate() {
+                        let first = idx == 0;
+                        let badge = container(
+                            text(d.day.clone())
+                                .font(BOLD_FONT)
+                                .size(11.5)
+                                .color(if first { c.on_accent } else { c.ink }),
+                        )
+                        .width(62)
+                        .padding([4, 8])
+                        .center_x(62)
                         .style(move |_| container::Style {
-                            background: Some(Background::Color(dark)),
+                            background: Some(Background::Color(if first {
+                                c.accent_mint
+                            } else {
+                                c.chip_fill
+                            })),
                             border: Border {
-                                color: white,
-                                width: 3.0,
-                                radius: 999.0.into(),
-                            },
-                            shadow: Shadow {
-                                color: shadow_col,
-                                offset: Vector::new(0.0, 3.0),
-                                blur_radius: 0.0,
+                                radius: 8.0.into(),
+                                ..Default::default()
                             },
                             ..Default::default()
-                        }),
-                ]
-                .align_y(Alignment::Center)
-                .into(),
-                cyan,
-                mint,
-                dark,
-                shadow_col,
-            );
+                        });
 
-            let gauge_tile = |ic: &'static str, lbl: &'static str, val: String| -> Element<'a, M> {
-                container(
-                    column![
-                        row![ms_icon_box(ic, 15.0, dark, 16.0, 16.0), text(lbl).size(9.5).color(Color::from_rgba(dark.r, dark.g, dark.b, 0.7))]
-                            .spacing(3)
-                            .align_y(Alignment::Center),
-                        text(val).size(13.5).color(dark),
-                    ]
-                    .spacing(3)
-                    .align_x(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([8, 6])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(white)),
-                    border: Border {
-                        color: dark,
-                        width: 2.0,
-                        radius: 13.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: dark,
-                        offset: Vector::new(0.0, 2.5),
-                        blur_radius: 0.0,
-                    },
-                    ..Default::default()
-                })
-                .into()
+                        let span_frac = ((d.high - min_lo) as f32 / (max_hi - min_lo) as f32).clamp(0.25, 1.0);
+                        let bar_w = (54.0 * span_frac).max(16.0);
+                        let range_bar = container(
+                            container(Space::new().width(bar_w).height(5.0)).style(move |_| {
+                                container::Style {
+                                    background: Some(Background::Color(c.accent_mint)),
+                                    border: Border {
+                                        radius: 3.0.into(),
+                                        ..Default::default()
+                                    },
+                                    ..Default::default()
+                                }
+                            }),
+                        )
+                        .width(58)
+                        .height(6)
+                        .align_y(Alignment::Center)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c.chip_fill)),
+                            border: Border {
+                                radius: 3.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
+
+                        fc_col = fc_col.push(
+                            container(
+                                row![
+                                    badge,
+                                    ms_icon_box(weather_icon_cp(&d.kind), 18.0, c.accent_alt, 22.0, 20.0),
+                                    text(format!("{}°", d.high)).font(BOLD_FONT).size(13.5).color(c.ink),
+                                    text(format!("{}°", d.low)).size(11.5).color(c.ink_sub),
+                                    Space::new().width(Length::Fill),
+                                    range_bar,
+                                    ms_icon_box("\u{E798}", 12.5, c.accent_mint, 14.0, 14.0),
+                                    text(format!("{}%", d.precip_pct))
+                                        .font(BOLD_FONT)
+                                        .size(11.5)
+                                        .color(c.ink)
+                                        .width(34),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                            )
+                            .width(Length::Fill)
+                            .padding([6, 10])
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(c.surface_hover)),
+                                border: Border {
+                                    color: Color { a: 0.25, ..c.surface_divider },
+                                    width: 1.0,
+                                    radius: 13.0.into(),
+                                },
+                                ..Default::default()
+                            }),
+                        );
+                    }
+                }
+
+                let updated_lbl = if ex.weather_updated.is_empty() {
+                    "Owabong Purbalingga".to_string()
+                } else {
+                    format!("Updated {}", ex.weather_updated)
+                };
+                let footer = container(text(updated_lbl).size(10.5).color(c.ink_sub))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill);
+
+                column![plate, loc_row, metrics_row, sec_strip, fc_hdr, fc_col, footer]
+                    .spacing(8)
+                    .into()
             };
 
-            let gauges = row![
-                gauge_tile("\u{E798}", "HUMIDITY", format!("{}%", ex.weather_humidity)),
-                gauge_tile("\u{EFD8}", "WIND", ex.weather_wind.clone()),
-                gauge_tile("\u{F076}", "FEELS", ex.weather_feels.clone()),
-            ]
-            .spacing(8);
-
-            let mut fc_col = column![].spacing(5);
-            for d in ex.forecast.iter().take(4) {
-                let dcp = match d.kind.as_str() {
-                    "sun" => "\u{E81A}",
-                    "rain" => "\u{F176}",
-                    _ => "\u{F15C}",
-                };
-                fc_col = fc_col.push(
-                    container(
-                        row![
-                            text(d.day.clone()).size(11.5).color(dark).width(54),
-                            ms_icon_box(dcp, 17.0, dark, 20.0, 18.0),
-                            Space::new().width(Length::Fill),
-                            text(format!("{}° / {}°", d.low, d.high)).size(11.5).color(dark),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([5, 10])
+            let card = sekai_card(column![top_tabs, body].spacing(10).into(), 356.0, 13, c);
+            Some(
+                container(card)
                     .width(Length::Fill)
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(white)),
-                        border: Border {
-                            color: Color::from_rgba(dark.r, dark.g, dark.b, 0.25),
-                            width: 1.5,
-                            radius: 10.0.into(),
-                        },
-                        ..Default::default()
-                    }),
-                );
-            }
-
-            let card = sekai_popup_frame(
-                column![plate, gauges, fc_col].spacing(10).into(),
-                dark,
-                shadow_col,
-                surface,
-                340.0,
-            );
-            Some(container(card).width(Length::Fill).center_x(Length::Fill).into())
+                    .center_x(Length::Fill)
+                    .into(),
+            )
         }
         BarPopup::Resources => {
             let ex = args.extras;
             let tel = &args.laptop.telemetry;
-            let (cpu_word, cpu_col, cpu_ink) = load_tier(ex.cpu_pct);
-            let (mem_word, mem_col, mem_ink) = load_tier(ex.ram_pct);
+            let (cpu_word, cpu_col, _) = load_tier(ex.cpu_pct);
+            let (mem_word, mem_col, _) = load_tier(ex.ram_pct);
 
-            let cpu_plate = sekai_plate(
+            let cpu_plate = sekai_hero_plate(
                 column![
                     row![
-                        ms_icon_box("\u{E9E4}", 18.0, cpu_ink, 20.0, 18.0),
-                        text("CPU").size(11.5).color(cpu_ink),
+                        ms_icon_box("\u{E9E4}", 16.0, c.on_accent, 18.0, 18.0),
+                        text("CPU LOAD").font(BOLD_FONT).size(10.5).color(c.on_accent),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
-                    text(format!("{}%", ex.cpu_pct)).size(28.0).color(cpu_ink).line_height(1.0),
-                    stamp_badge(cpu_word.into(), white, dark, dark),
-                ]
-                .spacing(5)
-                .into(),
-                mix_col(cpu_col, white, 0.16),
-                cpu_col,
-                dark,
-                shadow_col,
-            );
-            let mem_plate = sekai_plate(
-                column![
-                    row![
-                        ms_icon_box("\u{E322}", 18.0, mem_ink, 20.0, 18.0),
-                        text("RAM").size(11.5).color(mem_ink),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                    text(format!("{}%", ex.ram_pct)).size(28.0).color(mem_ink).line_height(1.0),
-                    stamp_badge(mem_word.into(), white, dark, dark),
-                ]
-                .spacing(5)
-                .into(),
-                mix_col(mem_col, white, 0.16),
-                mem_col,
-                dark,
-                shadow_col,
-            );
-
-            let gauge_block = |lbl: &str, pct: u8, col: Color| -> Element<'a, M> {
-                column![
-                    row![
-                        text(lbl.to_string()).size(10.5).color(dark),
-                        Space::new().width(Length::Fill),
-                        text(format!("{pct}%")).size(10.5).color(dark),
-                    ],
-                    Canvas::new(SlantedGaugeWidget {
-                        frac: (pct as f32) / 100.0,
-                        lit_col: col,
-                        border_col: dark,
-                    })
-                    .width(Length::Fill)
-                    .height(15),
+                    sticker_text(
+                        format!("{}%", ex.cpu_pct),
+                        32.0,
+                        116.0,
+                        42.0,
+                        c.number_fill,
+                        c.ring_white,
+                        c.line,
+                        iced::alignment::Horizontal::Left,
+                    ),
+                    sekai_chip_pill(
+                        text(cpu_word).font(BOLD_FONT).size(9.5).color(c.ring_white).into(),
+                        Background::Color(c.chip_fill),
+                        9.0,
+                        [2, 8],
+                        c,
+                    ),
                 ]
                 .spacing(3)
+                .padding([8, 12])
+                .into(),
+                116.0,
+                mix_col(cpu_col, Color::WHITE, 0.22),
+                cpu_col,
+                16.0,
+                c,
+            );
+
+            let mem_plate = sekai_hero_plate(
+                column![
+                    row![
+                        ms_icon_box("\u{E322}", 16.0, c.on_accent, 18.0, 18.0),
+                        text("RAM LOAD").font(BOLD_FONT).size(10.5).color(c.on_accent),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                    sticker_text(
+                        format!("{}%", ex.ram_pct),
+                        32.0,
+                        116.0,
+                        42.0,
+                        c.number_fill,
+                        c.ring_white,
+                        c.line,
+                        iced::alignment::Horizontal::Left,
+                    ),
+                    sekai_chip_pill(
+                        text(mem_word).font(BOLD_FONT).size(9.5).color(c.ring_white).into(),
+                        Background::Color(c.chip_fill),
+                        9.0,
+                        [2, 8],
+                        c,
+                    ),
+                ]
+                .spacing(3)
+                .padding([8, 12])
+                .into(),
+                116.0,
+                mix_col(mem_col, Color::WHITE, 0.22),
+                mem_col,
+                16.0,
+                c,
+            );
+
+            let gauge_block = |lbl: &'static str, pct: u8, col: Color| -> Element<'a, M> {
+                column![
+                    row![
+                        sekai_diamond(7.0, col, Color::TRANSPARENT),
+                        text(lbl).font(BOLD_FONT).size(10.5).color(c.ink_sub),
+                        Space::new().width(Length::Fill),
+                        text(format!("{pct}%")).font(BOLD_FONT).size(11.5).color(c.ink),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    sekai_slanted_gauge(
+                        pct as f32,
+                        mix_col(col, Color::WHITE, 0.25),
+                        col,
+                        c.surface_hover,
+                        c.line,
+                        16.0,
+                    ),
+                ]
+                .spacing(4)
                 .into()
             };
 
             let meta_row = row![
-                stamp_badge(format!("{:.1} / {:.1} GB", ex.mem_used_gb, ex.mem_total_gb), white, dark, dark),
-                Space::new().width(Length::Fill),
-                stamp_badge(format!("{}°C / {}°C", tel.cpu_temp, tel.gpu_temp), white, dark, dark),
+                sekai_glossy_tile(
+                    column![
+                        text("MEMORY").font(BOLD_FONT).size(9.0).color(c.ink_sub),
+                        text(format!("{:.1} / {:.1} GB", ex.mem_used_gb, ex.mem_total_gb))
+                            .font(BOLD_FONT)
+                            .size(12.5)
+                            .color(c.ink),
+                    ]
+                    .spacing(2)
+                    .into(),
+                    [7, 10],
+                    c,
+                ),
+                sekai_glossy_tile(
+                    column![
+                        text("THERMALS").font(BOLD_FONT).size(9.0).color(c.ink_sub),
+                        text(format!("CPU {}°C · GPU {}°C", tel.cpu_temp, tel.gpu_temp))
+                            .font(BOLD_FONT)
+                            .size(12.5)
+                            .color(c.ink),
+                    ]
+                    .spacing(2)
+                    .into(),
+                    [7, 10],
+                    c,
+                ),
             ]
-            .align_y(Alignment::Center);
+            .spacing(8);
 
-            let btop_btn = keycap_btn(
-                text("Buka btop Monitor").size(11.5).color(dark).into(),
-                white,
-                mint,
-                dark,
-                false,
+            let btop_btn = sekai_pill_btn(
+                row![
+                    ms_icon_box("\u{E868}", 16.0, c.on_accent, 18.0, 18.0),
+                    text("Buka btop Monitor")
+                        .font(BOLD_FONT)
+                        .size(12.5)
+                        .color(c.on_accent),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
+                v_grad(c.accent_mint, c.accent_cyan),
+                14.0,
+                [8, 12],
+                c,
                 map_msg(ViewAction::RunCommand("monitor")),
             );
 
-            let card = sekai_popup_frame(
+            let card = sekai_card(
                 column![
                     row![cpu_plate, mem_plate].spacing(10),
-                    gauge_block("CPU LOAD", ex.cpu_pct, cpu_col),
-                    gauge_block("MEMORY LOAD", ex.ram_pct, mem_col),
+                    gauge_block("CPU UTILIZATION", ex.cpu_pct, cpu_col),
+                    gauge_block("RAM UTILIZATION", ex.ram_pct, mem_col),
                     meta_row,
                     btop_btn,
                 ]
-                .spacing(9)
+                .spacing(10)
                 .into(),
-                dark,
-                shadow_col,
-                surface,
-                336.0,
+                352.0,
+                14,
+                c,
             );
-            Some(container(card).width(Length::Fill).align_x(Alignment::End).padding(iced::Padding { top: 0.0, right: 10.0, bottom: 0.0, left: 0.0 }).into())
+            Some(
+                container(card)
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 10.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    })
+                    .into(),
+            )
         }
         BarPopup::Battery => {
             let cap = args.laptop.power_supply.battery_capacity.clamp(0, 100) as u8;
             let ac = args.laptop.power_supply.ac_online;
             let (word, tier_col) = bat_tier(cap, ac);
-            let num_col = if cap <= 20 && !ac { Color::WHITE } else { dark };
 
-            let plate = sekai_plate(
-                row![
-                    column![
-                        text(format!("{cap}%")).size(34.0).color(num_col).line_height(1.0),
-                        text(if ac {
-                            "Charging (AC)"
-                        } else {
-                            "On Battery"
-                        })
-                        .size(11.5)
-                        .color(num_col),
+            // SekaiPlate Hero Header (BatteryPopup.qml life-gauge look!)
+            let beat_diamonds = row![
+                sekai_diamond(7.0, c.on_accent, Color::TRANSPARENT),
+                sekai_diamond(7.0, Color { a: 0.65, ..c.on_accent }, Color::TRANSPARENT),
+                sekai_diamond(7.0, Color { a: 0.35, ..c.on_accent }, Color::TRANSPARENT),
+            ]
+            .spacing(4);
+
+            let plate_inner = row![
+                column![
+                    sticker_text(
+                        format!("{cap}%"),
+                        44.0,
+                        136.0,
+                        54.0,
+                        c.number_fill,
+                        c.ring_white,
+                        c.line,
+                        iced::alignment::Horizontal::Left,
+                    ),
+                    row![
+                        ms_icon_box(battery_icon_cp(cap, ac), 16.0, c.on_accent, 18.0, 16.0),
+                        text(if ac { "Charging · AC" } else { "On Battery" })
+                            .font(BOLD_FONT)
+                            .size(12.0)
+                            .color(c.on_accent),
+                        Space::new().width(4),
+                        beat_diamonds,
                     ]
-                    .spacing(3)
-                    .width(Length::Fill),
-                    column![
-                        stamp_badge(word.into(), white, dark, dark),
-                        ms_icon_box(battery_icon_cp(cap, ac), 28.0, num_col, 32.0, 28.0),
-                    ]
-                    .spacing(4)
-                    .align_x(Alignment::End),
+                    .spacing(5)
+                    .align_y(Alignment::Center),
                 ]
-                .align_y(Alignment::Center)
-                .into(),
-                mix_col(tier_col, white, 0.16),
+                .spacing(2)
+                .width(Length::Fill),
+                sekai_tilted_stamp(
+                    "",
+                    word,
+                    -6.0,
+                    c.chip_fill,
+                    c.ring_white,
+                    tier_col,
+                    110.0,
+                    50.0,
+                    c,
+                ),
+            ]
+            .padding([10, 14])
+            .align_y(Alignment::Center);
+
+            let plate = sekai_hero_plate(
+                plate_inner.into(),
+                108.0,
+                mix_col(tier_col, Color::WHITE, 0.24),
                 tier_col,
-                dark,
-                shadow_col,
+                18.0,
+                c,
             );
 
-            let gauge = Canvas::new(SlantedGaugeWidget {
-                frac: (cap as f32) / 100.0,
-                lit_col: tier_col,
-                border_col: dark,
-            })
+            // 10-Segment Slanted Life Gauge inside recessed track
+            let gauge_box = container(
+                column![
+                    row![
+                        sekai_diamond(7.0, tier_col, Color::TRANSPARENT),
+                        text("LIFE GAUGE").font(BOLD_FONT).size(10.0).color(c.ink_sub),
+                        Space::new().width(Length::Fill),
+                        text(format!("{cap} / 100")).font(BOLD_FONT).size(10.5).color(c.ink),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    sekai_slanted_gauge(
+                        cap as f32,
+                        mix_col(tier_col, Color::WHITE, 0.25),
+                        tier_col,
+                        c.chip_fill,
+                        c.line,
+                        18.0,
+                    ),
+                ]
+                .spacing(6),
+            )
             .width(Length::Fill)
-            .height(17);
+            .padding([9, 11])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.surface_hover)),
+                border: Border {
+                    color: Color { a: 0.25, ..c.surface_divider },
+                    width: 1.0,
+                    radius: 14.0.into(),
+                },
+                ..Default::default()
+            });
 
+            // 3 Double-Outlined Power Profile Keycaps (Saver / Balanced / Boost)
             let cur_mode = args.laptop.mode.as_str();
-            let mode_key = |id: &'static str, lbl: &'static str| {
+            let mode_key = |id: &'static str, lbl: &'static str| -> Element<'a, M> {
                 let on = cur_mode == id;
-                keycap_btn(
-                    text(lbl).size(11.5).color(dark).into(),
-                    if on { mint } else { white },
-                    cyan,
-                    dark,
-                    on,
+                sekai_pill_btn(
+                    text(lbl)
+                        .font(BOLD_FONT)
+                        .size(12.0)
+                        .color(if on { c.on_accent } else { c.ink })
+                        .into(),
+                    if on {
+                        v_grad(c.accent_mint, c.accent_cyan)
+                    } else {
+                        Background::Color(c.chip_fill)
+                    },
+                    13.0,
+                    [7, 6],
+                    c,
                     map_msg(ViewAction::SetPowerMode(id.into())),
                 )
             };
 
             let guard = row![
-                stamp_badge(
-                    format!(
-                        "GUARD {}–{}%",
-                        args.laptop.battery.charge_start, args.laptop.battery.charge_end
-                    ),
-                    white,
-                    dark,
-                    dark
+                sekai_glossy_tile(
+                    column![
+                        text("CHARGE GUARD").font(BOLD_FONT).size(9.0).color(c.ink_sub),
+                        text(format!(
+                            "{}–{}%",
+                            args.laptop.battery.charge_start, args.laptop.battery.charge_end
+                        ))
+                        .font(BOLD_FONT)
+                        .size(13.5)
+                        .color(c.ink),
+                    ]
+                    .spacing(2)
+                    .into(),
+                    [7, 10],
+                    c,
                 ),
-                Space::new().width(Length::Fill),
-                stamp_badge(format!("FAN: {}", args.laptop.fan_mode.to_ascii_uppercase()), white, dark, dark),
-            ];
+                sekai_glossy_tile(
+                    column![
+                        text("FAN PROFILE").font(BOLD_FONT).size(9.0).color(c.ink_sub),
+                        text(args.laptop.fan_mode.to_ascii_uppercase())
+                            .font(BOLD_FONT)
+                            .size(13.5)
+                            .color(c.accent_mint),
+                    ]
+                    .spacing(2)
+                    .into(),
+                    [7, 10],
+                    c,
+                ),
+            ]
+            .spacing(8);
 
-            let hub_btn = keycap_btn(
-                text("Buka Control Hub").size(11.5).color(dark).into(),
-                white,
-                cyan,
-                dark,
-                false,
+            let hub_btn = sekai_pill_btn(
+                row![
+                    ms_icon_box("\u{E429}", 17.0, c.on_accent, 18.0, 18.0),
+                    text("Buka Control Hub")
+                        .font(BOLD_FONT)
+                        .size(13.0)
+                        .color(c.on_accent),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
+                v_grad(c.accent_mint, c.accent_cyan),
+                14.0,
+                [8, 12],
+                c,
                 map_msg(ViewAction::OpenHub),
             );
 
-            let card = sekai_popup_frame(
+            let card = sekai_card(
                 column![
                     plate,
-                    gauge,
+                    gauge_box,
                     row![
                         mode_key("battery", "Saver"),
                         mode_key("balanced", "Balanced"),
                         mode_key("performance", "Boost"),
                     ]
-                    .spacing(6),
+                    .spacing(7),
                     guard,
                     hub_btn,
                 ]
-                .spacing(9)
+                .spacing(10)
                 .into(),
-                dark,
-                shadow_col,
-                surface,
-                336.0,
+                350.0,
+                14,
+                c,
             );
-            Some(container(card).width(Length::Fill).align_x(Alignment::End).padding(iced::Padding { top: 0.0, right: 10.0, bottom: 0.0, left: 0.0 }).into())
+            Some(
+                container(card)
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 10.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    })
+                    .into(),
+            )
         }
         BarPopup::Notifications => {
             let card = crate::notify::view_notify_history(
@@ -1525,12 +2425,12 @@ where
         eq_phase,
         popup,
         popup_y,
+        ..
     } = &args;
     let dark = hex_color(&palette.sticker_border);
     let deep = hex_color(&palette.deep);
     let primary_cont = hex_color(&palette.primary_cont);
     let shadow_col = hex_color(&palette.sticker_shadow);
-    let surface = hex_color(&palette.light_surface);
     let surface_var = hex_color(&palette.light_surface_var);
     let mint = hex_color(&palette.primary);
     let accent_hi = hex_color(&palette.light_accent);
@@ -1950,37 +2850,18 @@ where
     .padding([3, 4])
     .width(Length::Fill);
 
-    let bt = BarTheme {
-        dark,
-        shadow: shadow_col,
-        mint,
-        cyan,
-        rose,
-        surface,
-    };
-    if let Some(pop) = build_bar_popup(&args, bt, map_msg) {
+    if let Some(pop) = build_bar_popup(&args, map_msg) {
         let dy = *popup_y;
-        let anim_pop: Element<'a, M> = if dy.abs() > 0.1 {
-            float(
-                container(pop).padding(iced::Padding {
-                    top: 6.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                }),
-            )
-            .translate(move |_, _| Vector::new(0.0, dy))
-            .into()
-        } else {
-            container(pop)
-                .padding(iced::Padding {
-                    top: 6.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                })
-                .into()
-        };
+        let anim_pop: Element<'a, M> = float(
+            container(pop).padding(iced::Padding {
+                top: 6.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            }),
+        )
+        .translate(move |_, _| Vector::new(0.0, dy))
+        .into();
         column![bar_row, anim_pop]
             .width(Length::Fill)
             .height(Length::Fill)

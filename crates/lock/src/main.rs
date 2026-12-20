@@ -634,20 +634,33 @@ impl LockApp {
                 .width(Length::Fill),
         );
 
-        let sidebar = container(side_col)
-            .width(332)
+        let sidebar_inner = container(side_col)
+            .width(Length::Fill)
             .padding(14)
             .style(move |_| container::Style {
                 background: Some(Background::Color(panel_bg)),
                 border: Border {
-                    color: panel_edge,
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.88),
+                    width: 2.2,
+                    radius: 24.0.into(),
+                },
+                ..Default::default()
+            });
+
+        let sidebar = container(sidebar_inner)
+            .width(338)
+            .padding(2.4)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(ink_dark)),
+                border: Border {
+                    color: ink_dark,
                     width: 2.0,
                     radius: 26.0.into(),
                 },
                 shadow: Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.42),
-                    offset: Vector::new(0.0, 10.0),
-                    blur_radius: 26.0,
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+                    offset: Vector::new(0.0, 6.0),
+                    blur_radius: 0.0,
                 },
                 ..Default::default()
             });
@@ -702,40 +715,15 @@ impl LockApp {
             date_row = date_row.push(weather_pill);
         }
 
-        let clock_glow_color = Color {
-            a: 0.62,
-            ..mix_color(primary, secondary, 0.5)
-        };
-        let clock_block = stack![
-            container(
-                text(&self.clock.hhmm)
-                    .font(BOLD_FONT)
-                    .size(164)
-                    .color(Color::from_rgba(0.0, 0.0, 0.0, 0.45)),
-            )
-            .padding(iced::Padding {
-                top: 8.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 6.0,
-            }),
-            container(
-                text(&self.clock.hhmm)
-                    .font(BOLD_FONT)
-                    .size(164)
-                    .color(clock_glow_color),
-            )
-            .padding(iced::Padding {
-                top: 3.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 3.0,
-            }),
-            text(&self.clock.hhmm)
-                .font(BOLD_FONT)
-                .size(164)
-                .color(Color::WHITE),
-        ];
+        let clock_glow_color = mix_color(primary, tertiary, 0.52);
+        let clock_block: Element<'_, Message> = Canvas::new(OutlinedClockCanvas {
+            value: self.clock.hhmm.clone(),
+            outline_col: clock_glow_color,
+            shadow_col: Color::from_rgba(0.03, 0.05, 0.09, 0.58),
+        })
+        .width(520.0)
+        .height(186.0)
+        .into();
 
         let title_col = column![date_row, clock_block].spacing(4);
 
@@ -1207,6 +1195,85 @@ impl canvas::Program<Message> for HalftoneCanvas {
                 }
             }
         }
+        // Signature two slanted stage-light glossy bands
+        let band_col = Color::from_rgba(1.0, 1.0, 1.0, 0.20);
+        let h = bounds.height;
+        let skew = h * 0.22;
+        for (bx, bw) in [(bounds.width * 0.44, 38.0_f32), (bounds.width * 0.44 + 48.0, 16.0_f32)] {
+            let p = Path::new(|b| {
+                b.move_to(Point::new(bx + skew, 0.0));
+                b.line_to(Point::new(bx + bw + skew, 0.0));
+                b.line_to(Point::new(bx + bw, h));
+                b.line_to(Point::new(bx, h));
+                b.close();
+            });
+            frame.fill(&p, band_col);
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+struct OutlinedClockCanvas {
+    value: String,
+    outline_col: Color,
+    shadow_col: Color,
+}
+
+impl canvas::Program<Message> for OutlinedClockCanvas {
+    type State = ();
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let base_x = 12.0;
+        let base_y = bounds.height * 0.5;
+        let sz = 162.0;
+        let outline_r = 6.5;
+
+        // 1. Soft drop shadow
+        frame.fill_text(canvas::Text {
+            content: self.value.clone(),
+            position: Point::new(base_x + 6.0, base_y + 9.0),
+            color: self.shadow_col,
+            size: sz.into(),
+            font: BOLD_FONT,
+            align_x: iced::alignment::Horizontal::Left.into(),
+            align_y: iced::alignment::Vertical::Center,
+            ..Default::default()
+        });
+
+        // 2. 14-point crisp SekaiPop glowing halo outline
+        let steps = 14usize;
+        for i in 0..steps {
+            let a = (i as f32) * std::f32::consts::TAU / (steps as f32);
+            frame.fill_text(canvas::Text {
+                content: self.value.clone(),
+                position: Point::new(base_x + a.cos() * outline_r, base_y + a.sin() * outline_r),
+                color: self.outline_col,
+                size: sz.into(),
+                font: BOLD_FONT,
+                align_x: iced::alignment::Horizontal::Left.into(),
+                align_y: iced::alignment::Vertical::Center,
+                ..Default::default()
+            });
+        }
+
+        // 3. Pure white foreground face
+        frame.fill_text(canvas::Text {
+            content: self.value.clone(),
+            position: Point::new(base_x, base_y),
+            color: Color::WHITE,
+            size: sz.into(),
+            font: BOLD_FONT,
+            align_x: iced::alignment::Horizontal::Left.into(),
+            align_y: iced::alignment::Vertical::Center,
+            ..Default::default()
+        });
         vec![frame.into_geometry()]
     }
 }

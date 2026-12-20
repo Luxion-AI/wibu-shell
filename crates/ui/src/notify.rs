@@ -1,12 +1,12 @@
 use crate::config::{ActiveAppIcon, load_app_icon_handle, match_app_icon_path};
-use crate::theme::hex_color;
+use crate::sekai::{
+    SekaiPalette, mix_col, sekai_card, sekai_diamond, sekai_glossy_tile, sekai_pill_btn,
+    sekai_plate, sekai_slanted_plate_strip, sticker_text,
+};
 use iced::widget::{
-    Space, button, column, container, float, image, mouse_area, row, scrollable, svg, text,
+    Space, button, column, container, float, image, mouse_area, row, scrollable, stack, svg, text,
 };
-use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Radians, Shadow,
-    Vector,
-};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Shadow, Vector};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use wibu_proto::{AppEntry, NotificationItem, NotificationSnapshot, ThemePalette};
@@ -229,97 +229,119 @@ impl NotifyUiState {
     }
 
     pub fn view_toasts<'a>(&'a self, palette: &'a ThemePalette) -> Element<'a, NotifyMsg> {
-        let rim = hex_color(&palette.sticker_border);
-        let shadow_col = hex_color(&palette.sticker_shadow);
-        let deep = hex_color(&palette.deep);
-        let primary_cont = hex_color(&palette.primary_cont);
-        let primary = hex_color(&palette.primary);
-        let accent_hi = hex_color(&palette.light_accent);
-        let white = hex_color(&palette.light_surface);
-        let fg = hex_color(&palette.fg);
-        let red = hex_color(&palette.red);
-        let tertiary = hex_color(&palette.tertiary);
+        let c = SekaiPalette::from_theme(palette);
 
         let mut list = column![].spacing(CARD_GAP).width(Length::Fill);
         for t in &self.toasts {
             let id = t.item.id;
-            let accent = match t.item.urgency {
-                2 => red,
-                0 => tertiary,
-                _ => primary,
+            let (plate_top, plate_bot, diamond_col) = match t.item.urgency {
+                2 => (mix_col(c.pink, Color::WHITE, 0.22), c.coral, c.coral),
+                0 => (mix_col(c.accent_alt, Color::WHITE, 0.18), c.accent_alt, c.accent_alt),
+                _ => (c.accent_mint, c.accent_cyan, c.accent_mint),
             };
+
             let icon_el: Element<'a, NotifyMsg> = match self.icon_cache.get(&t.item.app_name) {
                 Some(ActiveAppIcon::Png(h)) => image(h.clone())
-                    .width(26.0)
-                    .height(26.0)
+                    .width(28.0)
+                    .height(28.0)
                     .content_fit(ContentFit::Contain)
                     .into(),
                 Some(ActiveAppIcon::Svg(h)) => svg(h.clone())
-                    .width(26.0)
-                    .height(26.0)
+                    .width(28.0)
+                    .height(28.0)
                     .content_fit(ContentFit::Contain)
                     .into(),
                 _ => text(if t.item.urgency >= 2 { "\u{e002}" } else { "\u{e7f4}" })
                     .font(MS_FONT)
-                    .size(20.0)
-                    .color(deep)
+                    .size(22.0)
+                    .color(c.on_accent)
                     .into(),
             };
 
-            let icon_box = container(icon_el)
-                .width(40.0)
-                .height(40.0)
-                .center_x(40.0)
-                .center_y(40.0)
+            // White-bordered sticker icon tile resting over the slanted colored left plate!
+            let icon_sticker = container(icon_el)
+                .width(44.0)
+                .height(44.0)
+                .center_x(44.0)
+                .center_y(44.0)
                 .style(move |_| container::Style {
-                    background: Some(v_grad(mix(accent, white, 0.35), accent)),
+                    background: Some(Background::Color(c.ring_white)),
                     border: Border {
-                        color: white,
-                        width: 1.6,
-                        radius: 12.0.into(),
+                        color: c.line,
+                        width: 2.2,
+                        radius: 13.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: c.line_shadow,
+                        offset: Vector::new(0.0, 3.0),
+                        blur_radius: 0.0,
                     },
                     ..Default::default()
                 });
 
-            let summary = compact(&t.item.summary, 36);
-            let body = compact(&t.item.body, 78);
-            let app_lbl = compact(&t.item.app_name, 20);
+            let left_plate = stack![
+                sekai_slanted_plate_strip(92.0, CARD_H - 8.0, plate_top, plate_bot, c),
+                container(icon_sticker)
+                    .width(84.0)
+                    .height(CARD_H - 8.0)
+                    .center_x(84.0)
+                    .center_y(CARD_H - 8.0),
+            ];
+
+            let summary = compact(&t.item.summary, 30);
+            let body = compact(&t.item.body, 66);
+            let app_lbl = compact(&t.item.app_name, 18);
+
+            let app_chip = container(
+                row![
+                    sekai_diamond(6.5, diamond_col, Color::TRANSPARENT),
+                    text(app_lbl.to_ascii_uppercase())
+                        .size(9.5)
+                        .font(BOLD_FONT)
+                        .color(c.ink),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([2, 8])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.surface_hover)),
+                border: Border {
+                    color: Color { a: 0.30, ..c.surface_divider },
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            });
 
             let close_btn = button(
                 text("\u{e5cd}")
                     .font(MS_FONT)
-                    .size(15.0)
-                    .color(fg),
+                    .size(14.5)
+                    .color(c.ink_sub),
             )
-            .padding([3, 5])
+            .padding([2, 4])
             .on_press(NotifyMsg::DismissToast(id))
             .style(move |_, st| button::Style {
                 background: Some(Background::Color(if matches!(st, button::Status::Hovered) {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.16)
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.14)
                 } else {
                     Color::TRANSPARENT
                 })),
                 border: Border {
-                    radius: 8.0.into(),
+                    radius: 7.0.into(),
                     ..Default::default()
                 },
-                text_color: fg,
+                text_color: c.ink,
                 ..Default::default()
             });
 
             let mut text_col = column![
-                row![
-                    text(app_lbl)
-                        .size(10.0)
-                        .font(BOLD_FONT)
-                        .color(accent_hi),
-                    Space::new().width(Length::Fill),
-                    close_btn,
-                ]
-                .align_y(Alignment::Center),
-                text(summary).size(13.0).font(BOLD_FONT).color(white),
+                row![app_chip, Space::new().width(Length::Fill), close_btn]
+                    .align_y(Alignment::Center),
+                text(summary).size(13.5).font(BOLD_FONT).color(c.ink),
             ]
-            .spacing(2)
+            .spacing(3)
             .width(Length::Fill);
 
             if !body.is_empty() {
@@ -327,54 +349,55 @@ impl NotifyUiState {
                     text(body)
                         .size(11.2)
                         .font(MED_FONT)
-                        .color(Color { a: 0.84, ..fg }),
+                        .color(c.ink_sub),
                 );
             }
 
-            // Enamel toast card with left urgency accent bar + pure white outer ring + hard shadow
-            let urgency_bar = container(Space::new().width(4.0).height(Length::Fill))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(accent)),
-                    border: Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
+            let right_body = container(text_col)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(iced::Padding {
+                    top: 8.0,
+                    right: 12.0,
+                    bottom: 8.0,
+                    left: 6.0,
+                })
+                .align_y(Alignment::Center);
 
-            let card_inner = container(
-                row![urgency_bar, icon_box, text_col]
-                    .spacing(10)
+            // SekaiPop raised dark-enamel toast card (outline -> crisp white inner ring -> dark surface + slanted left plate)
+            let face = container(
+                row![left_plate, right_body]
+                    .spacing(0)
                     .align_y(Alignment::Center)
                     .height(Length::Fill),
             )
             .width(Length::Fill)
-            .height(CARD_H - 12.0)
-            .padding([8, 12])
+            .height(CARD_H - 8.0)
             .clip(true)
             .style(move |_| container::Style {
-                background: Some(v_grad(mix(primary_cont, deep, 0.45), deep)),
+                background: Some(Background::Color(c.surface)),
                 border: Border {
-                    color: Color { a: 0.42, ..accent_hi },
-                    width: 1.2,
-                    radius: 16.0.into(),
+                    color: c.ring_white,
+                    width: 2.2,
+                    radius: 20.0.into(),
                 },
                 ..Default::default()
             });
 
-            let card = container(card_inner)
+            let is_crit = t.item.urgency >= 2;
+            let card = container(face)
                 .width(Length::Fill)
-                .padding(3.2)
+                .padding(if is_crit { 2.8 } else { 2.0 })
                 .style(move |_| container::Style {
-                    background: Some(Background::Color(white)),
+                    background: Some(Background::Color(if is_crit { c.coral } else { c.line })),
                     border: Border {
-                        color: rim,
-                        width: 2.6,
-                        radius: 20.0.into(),
+                        color: if is_crit { c.coral } else { c.line },
+                        width: if is_crit { 2.0 } else { 1.6 },
+                        radius: 22.0.into(),
                     },
                     shadow: Shadow {
-                        color: shadow_col,
-                        offset: Vector::new(0.0, 4.0),
+                        color: c.line_shadow,
+                        offset: Vector::new(0.0, 4.5),
                         blur_radius: 0.0,
                     },
                     ..Default::default()
@@ -401,7 +424,7 @@ impl NotifyUiState {
     }
 }
 
-/// Renders the Notification History Center card inside the Top Bar popup.
+/// Renders the Notification History Center card inside the Top Bar popup (SekaiPop Dark Enamel + SekaiPlate).
 pub fn view_notify_history<'a, M: Clone + 'a>(
     palette: &ThemePalette,
     snap: &'a NotificationSnapshot,
@@ -409,182 +432,160 @@ pub fn view_notify_history<'a, M: Clone + 'a>(
     on_clear: M,
     on_dismiss: impl Fn(u32) -> M + 'a,
 ) -> Element<'a, M> {
-    let rim = hex_color(&palette.sticker_border);
-    let shadow_col = hex_color(&palette.sticker_shadow);
-    let deep = hex_color(&palette.deep);
-    let primary = hex_color(&palette.primary);
-    let accent_hi = hex_color(&palette.light_accent);
-    let on_primary = hex_color(&palette.on_primary);
-    let white = hex_color(&palette.light_surface);
-    let surface_var = hex_color(&palette.light_surface_var);
-    let red = hex_color(&palette.red);
-
+    let c = SekaiPalette::from_theme(palette);
     let dnd = snap.dnd;
-    let dnd_btn = button(
-        text(if dnd { "DND: ON" } else { "DND: OFF" })
+
+    let dnd_btn = container(sekai_pill_btn(
+        text(if dnd { "DND ON" } else { "DND" })
             .size(10.5)
             .font(BOLD_FONT)
-            .color(if dnd { deep } else { rim }),
-    )
-    .padding([4, 10])
-    .on_press(on_toggle_dnd)
-    .style(move |_, _| button::Style {
-        background: Some(Background::Color(if dnd { red } else { white })),
-        border: Border {
-            color: rim,
-            width: 1.8,
-            radius: 999.0.into(),
-        },
-        text_color: rim,
-        ..Default::default()
-    });
+            .color(if dnd { Color::WHITE } else { c.ring_white })
+            .into(),
+        Background::Color(if dnd { c.coral } else { c.chip_fill }),
+        11.0,
+        [4, 9],
+        c,
+        on_toggle_dnd,
+    ))
+    .width(if dnd { 72.0 } else { 56.0 });
 
-    let clear_btn = button(text("Clear").size(10.5).font(BOLD_FONT).color(on_primary))
-        .padding([4, 10])
-        .on_press(on_clear)
-        .style(move |_, _| button::Style {
-            background: Some(Background::Color(white)),
-            border: Border {
-                color: rim,
-                width: 1.8,
-                radius: 999.0.into(),
-            },
-            text_color: on_primary,
-            ..Default::default()
-        });
+    let clear_btn = container(sekai_pill_btn(
+        text("Clear")
+            .size(10.5)
+            .font(BOLD_FONT)
+            .color(c.ring_white)
+            .into(),
+        Background::Color(c.chip_fill),
+        11.0,
+        [4, 9],
+        c,
+        on_clear,
+    ))
+    .width(60.0);
 
-    let header = container(
+    let header = sekai_plate(
         row![
-            text("\u{e7f4}").font(MS_FONT).size(18.0).color(on_primary),
-            text(format!("Notifications ({})", snap.items.len()))
-                .size(13.0)
-                .font(BOLD_FONT)
-                .color(on_primary),
+            column![
+                text("NOTIFICATIONS")
+                    .font(BOLD_FONT)
+                    .size(10.0)
+                    .color(c.on_accent),
+                sticker_text(
+                    format!("{}", snap.items.len()),
+                    28.0,
+                    66.0,
+                    36.0,
+                    c.number_fill,
+                    c.ring_white,
+                    c.line,
+                    iced::alignment::Horizontal::Left,
+                ),
+            ]
+            .spacing(0),
             Space::new().width(Length::Fill),
             dnd_btn,
             clear_btn,
         ]
         .spacing(6)
-        .align_y(Alignment::Center),
-    )
-    .padding([10, 12])
-    .width(Length::Fill)
-    .style(move |_| container::Style {
-        background: Some(v_grad(accent_hi, primary)),
-        border: Border {
-            color: rim,
-            width: 2.2,
-            radius: 15.0.into(),
-        },
-        shadow: Shadow {
-            color: shadow_col,
-            offset: Vector::new(0.0, 3.0),
-            blur_radius: 0.0,
-        },
-        ..Default::default()
-    });
+        .padding([8, 12])
+        .align_y(Alignment::Center)
+        .into(),
+        72.0,
+        c.accent_mint,
+        c.accent_cyan,
+        16.0,
+        c,
+    );
 
-    let mut list = column![].spacing(6).width(Length::Fill);
+    let mut list = column![].spacing(7).width(Length::Fill);
     if snap.items.is_empty() {
         list = list.push(
             container(
-                text("Belum ada notifikasi.")
-                    .size(12.0)
-                    .font(MED_FONT)
-                    .color(mix(rim, white, 0.35)),
+                column![
+                    text("\u{e7f4}").font(MS_FONT).size(26.0).color(c.ink_sub),
+                    text("Belum ada notifikasi.")
+                        .size(12.0)
+                        .font(MED_FONT)
+                        .color(c.ink_sub),
+                ]
+                .spacing(6)
+                .align_x(Alignment::Center),
             )
             .width(Length::Fill)
-            .padding([28, 8])
+            .padding([36, 8])
             .center_x(Length::Fill),
         );
     } else {
         for it in snap.items.iter().take(20) {
             let dismiss_msg = on_dismiss(it.id);
-            let card = container(
+            let dot_col = match it.urgency {
+                2 => c.coral,
+                0 => c.accent_alt,
+                _ => c.accent_mint,
+            };
+            let tile = sekai_glossy_tile(
                 row![
                     column![
-                        text(compact(&it.app_name, 18))
-                            .size(9.5)
-                            .font(BOLD_FONT)
-                            .color(rim),
+                        row![
+                            sekai_diamond(6.5, dot_col, Color::TRANSPARENT),
+                            text(compact(&it.app_name, 18).to_ascii_uppercase())
+                                .size(9.5)
+                                .font(BOLD_FONT)
+                                .color(c.accent_mint),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
                         text(compact(&it.summary, 32))
-                            .size(12.0)
+                            .size(12.5)
                             .font(BOLD_FONT)
-                            .color(deep),
+                            .color(c.ink),
                         if !it.body.is_empty() {
-                            text(compact(&it.body, 64))
-                                .size(10.8)
-                                .color(mix(deep, white, 0.25))
+                            text(compact(&it.body, 66))
+                                .size(11.0)
+                                .color(c.ink_sub)
                         } else {
                             text("").size(1.0)
                         },
                     ]
-                    .spacing(1)
+                    .spacing(2)
                     .width(Length::Fill),
-                    button(text("\u{e5cd}").font(MS_FONT).size(14.0).color(rim))
-                        .padding([3, 5])
+                    button(text("\u{e5cd}").font(MS_FONT).size(15.0).color(c.ink_sub))
+                        .padding([4, 6])
                         .on_press(dismiss_msg)
-                        .style(|_, _| button::Style {
-                            background: None,
+                        .style(move |_, st| button::Style {
+                            background: Some(Background::Color(
+                                if matches!(st, button::Status::Hovered) {
+                                    Color::from_rgba(1.0, 1.0, 1.0, 0.14)
+                                } else {
+                                    Color::TRANSPARENT
+                                },
+                            )),
+                            border: Border {
+                                radius: 8.0.into(),
+                                ..Default::default()
+                            },
+                            text_color: c.ink,
                             ..Default::default()
                         }),
                 ]
                 .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([8, 10])
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(white)),
-                border: Border {
-                    color: rim,
-                    width: 1.6,
-                    radius: 12.0.into(),
-                },
-                ..Default::default()
-            });
-            list = list.push(card);
+                .align_y(Alignment::Center)
+                .into(),
+                [8, 10],
+                c,
+            );
+            list = list.push(tile);
         }
     }
 
     let body = column![
         header,
-        scrollable(list).width(Length::Fill).height(Length::Fixed(220.0)),
+        scrollable(list).width(Length::Fill).height(Length::Fixed(248.0)),
     ]
     .spacing(10)
     .width(Length::Fill);
 
-    let inner = container(body)
-        .padding(12)
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(mix(surface_var, white, 0.45))),
-            border: Border {
-                color: rim,
-                width: 2.2,
-                radius: 19.0.into(),
-            },
-            ..Default::default()
-        });
-
-    container(inner)
-        .width(360.0)
-        .padding(5)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(white)),
-            border: Border {
-                color: rim,
-                width: 3.0,
-                radius: 24.0.into(),
-            },
-            shadow: Shadow {
-                color: shadow_col,
-                offset: Vector::new(0.0, 5.0),
-                blur_radius: 0.0,
-            },
-            ..Default::default()
-        })
-        .into()
+    sekai_card(body.into(), 364.0, 13, c)
 }
 
 fn compact(s: &str, max_chars: usize) -> String {
@@ -596,22 +597,4 @@ fn compact(s: &str, max_chars: usize) -> String {
         out.push('…');
         out
     }
-}
-
-fn mix(a: Color, b: Color, t: f32) -> Color {
-    let k = t.clamp(0.0, 1.0);
-    Color::from_rgba(
-        a.r + (b.r - a.r) * k,
-        a.g + (b.g - a.g) * k,
-        a.b + (b.b - a.b) * k,
-        a.a + (b.a - a.a) * k,
-    )
-}
-
-fn v_grad(top: Color, bot: Color) -> Background {
-    Background::Gradient(Gradient::Linear(
-        iced::gradient::Linear::new(Radians(std::f32::consts::PI))
-            .add_stop(0.0, top)
-            .add_stop(1.0, bot),
-    ))
 }

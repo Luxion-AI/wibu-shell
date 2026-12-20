@@ -110,9 +110,18 @@ pub fn read_proc_net_totals() -> (u64, u64) {
 
 #[derive(Debug, Clone)]
 pub struct CalendarInfo {
-    pub month_year: String,
-    pub today: u32,
+    pub year: i32,
+    pub month1: u32,
+    pub month_name: String,
+    pub weekday_short: String,
+    pub weekday_full: String,
+    pub today_mon0: u32,
+    pub today_num: u32,
+    pub is_current_month: bool,
+    pub week_num: u32,
+    pub days_left: u32,
     pub days_in_month: u32,
+    pub prev_month_days: u32,
     pub first_weekday_mon0: u32,
 }
 
@@ -135,47 +144,101 @@ fn month_days(year: i32, month1: i32) -> u32 {
     }
 }
 
-pub fn local_calendar_info() -> CalendarInfo {
+pub fn local_calendar_info_offset(month_offset: i32) -> CalendarInfo {
+    let months = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let wd_short = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+    let wd_full = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
     unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         if libc::localtime_r(&now, &mut tm).is_null() {
             return CalendarInfo {
-                month_year: "Calendar".into(),
-                today: 1,
+                year: 2026,
+                month1: 1,
+                month_name: "January".into(),
+                weekday_short: "THU".into(),
+                weekday_full: "Thursday".into(),
+                today_mon0: 3,
+                today_num: 1,
+                is_current_month: true,
+                week_num: 1,
+                days_left: 30,
                 days_in_month: 31,
-                first_weekday_mon0: 0,
+                prev_month_days: 31,
+                first_weekday_mon0: 3,
             };
         }
-        let year = tm.tm_year + 1900;
-        let month1 = tm.tm_mon + 1;
-        let today = tm.tm_mday.max(1) as u32;
-        let days_in_month = month_days(year, month1);
+        let cur_year = tm.tm_year + 1900;
+        let cur_month0 = tm.tm_mon;
+        let total_m = cur_year * 12 + cur_month0 + month_offset;
+        let year = total_m.div_euclid(12);
+        let month0 = total_m.rem_euclid(12);
+        let month1 = (month0 + 1) as u32;
+        let days_in_month = month_days(year, month1 as i32);
+        let (prev_y, prev_m) = if month1 == 1 {
+            (year - 1, 12)
+        } else {
+            (year, (month1 - 1) as i32)
+        };
+        let prev_month_days = month_days(prev_y, prev_m);
 
-        let mut first = tm;
+        let mut first: libc::tm = std::mem::zeroed();
+        first.tm_year = year - 1900;
+        first.tm_mon = month0;
         first.tm_mday = 1;
         first.tm_hour = 12;
         libc::mktime(&mut first);
-        // tm_wday: 0=Sun..6=Sat -> Mon=0..Sun=6
         let first_weekday_mon0 = ((first.tm_wday + 6) % 7) as u32;
 
-        let mut buf = [0u8; 32];
-        let len = libc::strftime(
-            buf.as_mut_ptr() as *mut libc::c_char,
-            buf.len(),
-            c"%B %Y".as_ptr(),
+        let today_num = tm.tm_mday.max(1) as u32;
+        let today_mon0 = ((tm.tm_wday + 6) % 7) as u32;
+        let wday_idx = (tm.tm_wday.clamp(0, 6)) as usize;
+        let mut week_buf = [0u8; 8];
+        let wlen = libc::strftime(
+            week_buf.as_mut_ptr() as *mut libc::c_char,
+            week_buf.len(),
+            c"%V".as_ptr(),
             &tm,
         );
-        let month_year = if len == 0 {
-            format!("{month1}/{year}")
-        } else {
-            String::from_utf8_lossy(&buf[..len]).to_string()
-        };
+        let week_num = String::from_utf8_lossy(&week_buf[..wlen])
+            .trim()
+            .parse::<u32>()
+            .unwrap_or(1);
 
         CalendarInfo {
-            month_year,
-            today,
+            year,
+            month1,
+            month_name: months[month0 as usize].to_string(),
+            weekday_short: wd_short[wday_idx].to_string(),
+            weekday_full: wd_full[wday_idx].to_string(),
+            today_mon0,
+            today_num,
+            is_current_month: month_offset == 0,
+            week_num,
+            days_left: days_in_month.saturating_sub(today_num),
             days_in_month,
+            prev_month_days,
             first_weekday_mon0,
         }
     }

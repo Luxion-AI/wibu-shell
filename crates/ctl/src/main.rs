@@ -338,6 +338,10 @@ fn run() -> Result<i32> {
             Request::UiShow { panel: "bar".into(), title: None, value: None },
             false,
         ),
+        ["ui", p @ ("bar-media" | "bar-weather" | "bar-calendar" | "bar-battery" | "bar-resources" | "bar-notifications")] => (
+            Request::UiShow { panel: (*p).into(), title: None, value: None },
+            false,
+        ),
         ["ui", "powermenu"] => (
             Request::UiShow { panel: "powermenu".into(), title: None, value: None },
             false,

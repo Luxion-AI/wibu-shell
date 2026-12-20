@@ -3,6 +3,7 @@ use crate::ptero::{
     Backup, FileEntry, Job, JobResult, McTelemetry, PteroConfig, Refresh, Resources, Schedule,
     ServerInfo, Startup, StreamEvent, fmt_bytes, fmt_iso, fmt_uptime, load_config,
 };
+use crate::sekai::sekai_diamond;
 use crate::theme::hex_color;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::widget::operation::snap_to;
@@ -1216,16 +1217,16 @@ impl McTabletState {
         let st_text = format!("{} • {}", compact(&self.display_name(), 22), self.state_label());
         let status_pill = sticker_wrap(
             row![
-                dot(st_col, 8.5),
-                text(st_text).size(11.5).font(BOLD_FONT).color(t.on_primary),
+                sekai_diamond(9.5, st_col, t.light),
+                text(st_text).size(11.5).font(BOLD_FONT).color(t.light),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            Background::Color(t.light),
+            Background::Color(t.deep),
             t.rim,
             t.shadow,
             t.light,
-            0.0,
+            2.0,
             11,
             5,
             2.5,
@@ -1233,20 +1234,20 @@ impl McTabletState {
 
         let addr_pill = sticker_btn(
             row![
-                ms("\u{e14d}", 13.0, t.rim),
+                ms("\u{e14d}", 13.0, t.accent_hi),
                 text(self.display_address())
                     .size(11.0)
                     .font(MED_FONT)
-                    .color(t.on_primary),
+                    .color(t.light),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
-            t.light,
-            mix(t.primary, t.light, 0.72),
+            t.deep,
+            mix(t.deep, t.primary, 0.35),
             t.rim,
             t.shadow,
             t.light,
-            0.0,
+            2.0,
             10,
             5,
             2.5,

@@ -1,7 +1,9 @@
 use crate::config::{
     ActiveAppIcon, UiConfig, load_app_icon_handle, load_ui_config, match_app_icon_path,
 };
-use crate::desktop_info::{DesktopExtras, gather_extras, refresh_weather_cache_if_stale};
+use crate::desktop_info::{
+    DesktopExtras, gather_extras, refresh_weather_cache, refresh_weather_cache_if_stale,
+};
 use crate::dock::{
     ClipEntry, DOCK_HOT_STRIP_H, DOCK_SZ, DockMsg, DockPopup, DockState, PomoPhase,
     copy_cliphist_entry, delete_cliphist_entry, load_cliphist_sync,
@@ -45,7 +47,7 @@ const HUB_SZ: (u32, u32) = (920, 560);
 const POWER_SZ: (u32, u32) = (1360, 1080);
 const OSD_SZ: (u32, u32) = (400, 176);
 const BAR_SZ: (u32, u32) = (1896, 56);
-const BAR_POPUP_H: u32 = 390;
+const BAR_POPUP_H: u32 = 590;
 const BAR_ACTIVE_TOP: i32 = 4;
 const BAR_HIDDEN_TOP: i32 = -64;
 const BAR_OPEN_SECS: f32 = 0.26;
@@ -132,6 +134,9 @@ struct WibuUiDaemon {
     bar_popup: BarPopup,
     bar_popup_started: Option<Instant>,
     bar_popup_y: f32,
+    weather_tab: u8,
+    weather_hourly: bool,
+    cal_month_offset: i32,
     bar_margin_top: i32,
     bar_open_started: Option<Instant>,
     bar_close_started: Option<Instant>,
@@ -212,6 +217,7 @@ fn show_surface(
 ) -> Task<DaemonMsg> {
     let mut tasks = vec![
         Task::done(DaemonMsg::LayerChange { id, layer }),
+        Task::done(DaemonMsg::SizeChange { id, size }),
         Task::done(DaemonMsg::KeyboardInteractivityChange {
             id,
             keyboard_interactivity: kbd,
@@ -342,6 +348,9 @@ impl WibuUiDaemon {
                 bar_popup: BarPopup::None,
                 bar_popup_started: None,
                 bar_popup_y: 0.0,
+                weather_tab: 0,
+                weather_hourly: false,
+                cal_month_offset: 0,
                 bar_margin_top: BAR_HIDDEN_TOP,
                 bar_open_started: None,
                 bar_close_started: None,
@@ -887,6 +896,36 @@ impl WibuUiDaemon {
                         if self.dock.popup == DockPopup::Clipboard {
                             tasks.push(Self::fetch_cliphist_task());
                         }
+                        Task::batch(tasks)
+                    }
+                    "bar-media" | "bar-weather" | "bar-calendar" | "bar-battery"
+                    | "bar-resources" | "bar-notifications" => {
+                        let target = match panel.as_str() {
+                            "bar-media" => BarPopup::Media,
+                            "bar-weather" => BarPopup::Weather,
+                            "bar-calendar" => BarPopup::Calendar,
+                            "bar-battery" => BarPopup::Battery,
+                            "bar-resources" => BarPopup::Resources,
+                            _ => BarPopup::Notifications,
+                        };
+                        let mut tasks = Vec::new();
+                        if !self.bar_vis {
+                            self.bar_vis = true;
+                            self.bar_close_started = None;
+                            self.bar_open_started = None;
+                            self.bar_margin_top = BAR_ACTIVE_TOP;
+                            self.refresh_active_icon();
+                            tasks.push(show_surface(
+                                self.bar_id,
+                                Layer::Top,
+                                KeyboardInteractivity::None,
+                                (BAR_SZ.0, BAR_POPUP_H),
+                                52,
+                                (BAR_ACTIVE_TOP, 12, 0, 12),
+                                true,
+                            ));
+                        }
+                        tasks.push(self.handle_view_action(ViewAction::ToggleBarPopup(target)));
                         Task::batch(tasks)
                     }
                     "bar" => {
@@ -2032,6 +2071,19 @@ impl WibuUiDaemon {
                 if target != BarPopup::None {
                     if target == BarPopup::Notifications {
                         Task::batch([resize, Self::fetch_notifications_task()])
+                    } else if target == BarPopup::Weather {
+                        let fetch_w = Task::perform(
+                            async {
+                                tokio::task::spawn_blocking(|| {
+                                    refresh_weather_cache_if_stale();
+                                    gather_extras()
+                                })
+                                .await
+                                .unwrap_or_default()
+                            },
+                            DaemonMsg::ExtrasLoaded,
+                        );
+                        Task::batch([resize, fetch_w])
                     } else {
                         Task::batch([resize, self.refresh_extras_task()])
                     }
@@ -2077,6 +2129,33 @@ impl WibuUiDaemon {
                 },
                 DaemonMsg::NotificationsLoaded,
             ),
+            ViewAction::WeatherSetTab(t) => {
+                self.weather_tab = t;
+                Task::none()
+            }
+            ViewAction::WeatherSetHourly(h) => {
+                self.weather_hourly = h;
+                Task::none()
+            }
+            ViewAction::WeatherRefresh => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(|| {
+                        refresh_weather_cache(true);
+                        gather_extras()
+                    })
+                    .await
+                    .unwrap_or_default()
+                },
+                DaemonMsg::ExtrasLoaded,
+            ),
+            ViewAction::CalMonthDelta(delta) => {
+                self.cal_month_offset = (self.cal_month_offset + delta).clamp(-60, 60);
+                Task::none()
+            }
+            ViewAction::CalMonthReset => {
+                self.cal_month_offset = 0;
+                Task::none()
+            }
             ViewAction::RunCommand(cmd) => {
                 run_desktop_cmd(cmd);
                 Task::none()
@@ -2170,6 +2249,9 @@ impl WibuUiDaemon {
                     eq_phase: self.eq_phase,
                     popup: self.bar_popup,
                     popup_y: self.bar_popup_y,
+                    weather_tab: self.weather_tab,
+                    weather_hourly: self.weather_hourly,
+                    cal_month_offset: self.cal_month_offset,
                 },
                 DaemonMsg::Action,
             )

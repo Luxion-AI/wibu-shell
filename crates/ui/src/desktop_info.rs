@@ -6,9 +6,18 @@ use std::process::Command;
 #[derive(Debug, Clone, Default)]
 pub struct ForecastDay {
     pub day: String,
-    pub kind: String, // "sun" | "cloud" | "rain"
+    pub kind: String, // "sun" | "cloud" | "rain" | "storm"
     pub high: i32,
     pub low: i32,
+    pub precip_pct: u8,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ForecastHour {
+    pub hour: String,
+    pub kind: String,
+    pub temp: i32,
+    pub precip_pct: u8,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -29,14 +38,25 @@ pub struct DesktopExtras {
     pub wifi_signal: u8,
     pub bt_on: bool,
     pub weather_temp: String,
-    pub weather_kind: String, // "sun" | "cloud" | "rain"
+    pub weather_kind: String, // "sun" | "cloud" | "rain" | "storm"
     pub weather_feels: String,
     pub weather_humidity: u8,
     pub weather_wind: String,
+    pub weather_wind_dir_deg: f32,
+    pub weather_wind_dir: String,
+    pub weather_uv: f32,
+    pub weather_pressure_hpa: u32,
+    pub weather_visibility_km: f32,
+    pub weather_updated: String,
     pub weather_label: String,
     pub weather_high: String,
     pub weather_low: String,
     pub forecast: Vec<ForecastDay>,
+    pub hourly: Vec<ForecastHour>,
+    pub aqi: u16,
+    pub pm25: f32,
+    pub pm10: f32,
+    pub ozone: f32,
     pub cpu_pct: u8,
     pub ram_pct: u8,
     pub mem_used_gb: f32,
@@ -162,13 +182,19 @@ fn wmo_kind_and_label(code: i64) -> (&'static str, &'static str) {
         45 | 48 => ("cloud", "Berkabut"),
         51..=57 => ("rain", "Gerimis"),
         61..=67 | 80..=82 => ("rain", "Hujan"),
-        95..=99 => ("rain", "Badai Petir"),
+        95..=99 => ("storm", "Badai Petir"),
         _ => ("cloud", "Berawan"),
     }
 }
 
+fn wind_cardinal(deg: f64) -> &'static str {
+    let dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+    let idx = (((deg % 360.0) + 360.0) % 360.0 / 45.0).round() as usize % 8;
+    dirs[idx]
+}
+
 fn day_short_from_iso(iso: &str) -> String {
-    // Expects YYYY-MM-DD
+    // Expects YYYY-MM-DD -> e.g. "Mon 21"
     let mut parts = iso.split('-');
     let (Some(ys), Some(ms), Some(ds)) = (parts.next(), parts.next(), parts.next()) else {
         return iso.to_string();
@@ -176,11 +202,11 @@ fn day_short_from_iso(iso: &str) -> String {
     let (Ok(y), Ok(m), Ok(d)) = (ys.parse::<i32>(), ms.parse::<i32>(), ds.parse::<i32>()) else {
         return iso.to_string();
     };
-    // Sakamoto's algorithm: 0=Sun..6=Sat
     let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
     let yy = if m < 3 { y - 1 } else { y };
     let idx = ((yy + yy / 4 - yy / 100 + yy / 400 + t[(m - 1).clamp(0, 11) as usize] + d) % 7) as usize;
-    ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"][idx.min(6)].to_string()
+    let wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][idx.min(6)];
+    format!("{wd} {d}")
 }
 
 fn read_cached_weather(ex: &mut DesktopExtras) {
@@ -196,10 +222,20 @@ fn read_cached_weather(ex: &mut DesktopExtras) {
         ex.weather_kind = get("kind", "cloud");
         ex.weather_feels = get("feels", "--°C");
         ex.weather_humidity = v.get("humidity_num").and_then(|x| x.as_u64()).unwrap_or(0) as u8;
-        ex.weather_wind = get("wind", "-- km/h");
+        ex.weather_wind = get("wind", "0 km/h");
+        ex.weather_wind_dir_deg = v.get("wind_dir_deg").and_then(|x| x.as_f64()).unwrap_or(180.0) as f32;
+        ex.weather_wind_dir = get("wind_dir", "S");
+        ex.weather_uv = v.get("uv").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
+        ex.weather_pressure_hpa = v.get("pressure_hpa").and_then(|x| x.as_u64()).unwrap_or(1011) as u32;
+        ex.weather_visibility_km = v.get("visibility_km").and_then(|x| x.as_f64()).unwrap_or(10.0) as f32;
+        ex.weather_updated = get("updated", "");
         ex.weather_label = get("label", "Berawan");
         ex.weather_high = get("high", "--°");
         ex.weather_low = get("low", "--°");
+        ex.aqi = v.get("aqi").and_then(|x| x.as_u64()).unwrap_or(28) as u16;
+        ex.pm25 = v.get("pm25").and_then(|x| x.as_f64()).unwrap_or(6.5) as f32;
+        ex.pm10 = v.get("pm10").and_then(|x| x.as_f64()).unwrap_or(12.0) as f32;
+        ex.ozone = v.get("ozone").and_then(|x| x.as_f64()).unwrap_or(42.0) as f32;
         if let Some(arr) = v.get("forecast").and_then(|x| x.as_array()) {
             ex.forecast = arr
                 .iter()
@@ -210,6 +246,21 @@ fn read_cached_weather(ex: &mut DesktopExtras) {
                         kind: item.get("kind")?.as_str()?.to_string(),
                         high: item.get("high")?.as_i64()? as i32,
                         low: item.get("low")?.as_i64()? as i32,
+                        precip_pct: item.get("precip_pct").and_then(|x| x.as_u64()).unwrap_or(0) as u8,
+                    })
+                })
+                .collect();
+        }
+        if let Some(arr) = v.get("hourly").and_then(|x| x.as_array()) {
+            ex.hourly = arr
+                .iter()
+                .take(4)
+                .filter_map(|item| {
+                    Some(ForecastHour {
+                        hour: item.get("hour")?.as_str()?.to_string(),
+                        kind: item.get("kind")?.as_str()?.to_string(),
+                        temp: item.get("temp")?.as_i64()? as i32,
+                        precip_pct: item.get("precip_pct").and_then(|x| x.as_u64()).unwrap_or(0) as u8,
                     })
                 })
                 .collect();
@@ -220,26 +271,35 @@ fn read_cached_weather(ex: &mut DesktopExtras) {
     ex.weather_kind = "cloud".into();
     ex.weather_feels = "--°C".into();
     ex.weather_wind = "-- km/h".into();
+    ex.weather_wind_dir = "S".into();
+    ex.weather_pressure_hpa = 1011;
+    ex.weather_visibility_km = 10.0;
     ex.weather_label = "Berawan".into();
     ex.weather_high = "--°".into();
     ex.weather_low = "--°".into();
 }
 
 pub fn refresh_weather_cache_if_stale() {
+    refresh_weather_cache(false);
+}
+
+pub fn refresh_weather_cache(force: bool) {
     let home = std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_default();
     let cache_path = home.join(".cache/wibu-shell/weather.json");
-    if let Ok(meta) = std::fs::metadata(&cache_path)
+    if !force
+        && let Ok(meta) = std::fs::metadata(&cache_path)
         && let Ok(modified) = meta.modified()
         && modified.elapsed().map(|d| d.as_secs() < 900).unwrap_or(false)
         && let Ok(raw) = std::fs::read_to_string(&cache_path)
-        && raw.contains("forecast")
+        && raw.contains("pressure_hpa")
+        && raw.contains("hourly")
     {
         return;
     }
-    // Owabong Purbalingga (-7.392, 109.365) via Open-Meteo (with 4-day daily forecast)
-    let url = "https://api.open-meteo.com/v1/forecast?latitude=-7.392&longitude=109.365&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&timezone=auto";
+    // Owabong Purbalingga (-7.392, 109.365) via Open-Meteo (full telemetry + hourly + 4-day daily)
+    let url = "https://api.open-meteo.com/v1/forecast?latitude=-7.392&longitude=109.365&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_direction_10m,surface_pressure,weather_code&hourly=temperature_2m,weather_code,precipitation_probability,visibility,uv_index&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=4&timezone=auto";
     let Some(body) = run_cmd("curl", &["-sf", "--max-time", "5", url]) else {
         return;
     };
@@ -268,9 +328,75 @@ pub fn refresh_weather_cache_if_stale() {
         .get("wind_speed_10m")
         .and_then(|x| x.as_f64())
         .map(|w| format!("{} km/h", w.round() as i32))
-        .unwrap_or_else(|| "-- km/h".into());
+        .unwrap_or_else(|| "0 km/h".into());
+    let wind_dir_deg = cur
+        .get("wind_direction_10m")
+        .and_then(|x| x.as_f64())
+        .unwrap_or(180.0);
+    let wind_dir = wind_cardinal(wind_dir_deg);
+    let pressure_hpa = cur
+        .get("surface_pressure")
+        .and_then(|x| x.as_f64())
+        .map(|p| p.round() as u64)
+        .unwrap_or(1011);
     let code = cur.get("weather_code").and_then(|x| x.as_i64()).unwrap_or(3);
     let (kind, label) = wmo_kind_and_label(code);
+    let cur_time_str = cur.get("time").and_then(|x| x.as_str()).unwrap_or("");
+    let updated = cur_time_str
+        .split('T')
+        .nth(1)
+        .unwrap_or("")
+        .chars()
+        .take(5)
+        .collect::<String>();
+
+    // Extract current UV, visibility, and next 4 hourly slots from hourly array
+    let mut uv_now: f64 = 0.0;
+    let mut vis_km: f64 = 10.0;
+    let mut hourly = Vec::new();
+    if let Some(hobj) = v.get("hourly")
+        && let (Some(htimes), Some(htemps), Some(hcodes)) = (
+            hobj.get("time").and_then(|x| x.as_array()),
+            hobj.get("temperature_2m").and_then(|x| x.as_array()),
+            hobj.get("weather_code").and_then(|x| x.as_array()),
+        )
+    {
+        let hprec = hobj.get("precipitation_probability").and_then(|x| x.as_array());
+        let hvis = hobj.get("visibility").and_then(|x| x.as_array());
+        let huv = hobj.get("uv_index").and_then(|x| x.as_array());
+        let cur_hour_prefix = cur_time_str.get(..13).unwrap_or("");
+        let start_idx = htimes
+            .iter()
+            .position(|t| t.as_str().unwrap_or("").starts_with(cur_hour_prefix))
+            .unwrap_or(0);
+        if let Some(u) = huv.and_then(|a| a.get(start_idx)).and_then(|x| x.as_f64()) {
+            uv_now = u;
+        }
+        if let Some(vm) = hvis.and_then(|a| a.get(start_idx)).and_then(|x| x.as_f64()) {
+            vis_km = (vm / 1000.0).clamp(0.1, 50.0);
+        }
+        for step in 1..=4 {
+            let idx = start_idx + step * 2;
+            if let (Some(tval), Some(tempv), Some(wcv)) = (
+                htimes.get(idx).and_then(|x| x.as_str()),
+                htemps.get(idx).and_then(|x| x.as_f64()),
+                hcodes.get(idx).and_then(|x| x.as_i64()),
+            ) {
+                let hhmm = tval.split('T').nth(1).unwrap_or("00:00");
+                let (hk, _) = wmo_kind_and_label(wcv);
+                let pp = hprec
+                    .and_then(|a| a.get(idx))
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0);
+                hourly.push(serde_json::json!({
+                    "hour": hhmm,
+                    "kind": hk,
+                    "temp": tempv.round() as i32,
+                    "precip_pct": pp,
+                }));
+            }
+        }
+    }
 
     let mut forecast = Vec::new();
     let mut high_today = "--°".to_string();
@@ -283,11 +409,13 @@ pub fn refresh_weather_cache_if_stale() {
             daily.get("temperature_2m_min").and_then(|x| x.as_array()),
         )
     {
+        let precs = daily.get("precipitation_probability_max").and_then(|x| x.as_array());
         for (i, t_val) in times.iter().enumerate().take(4) {
             let iso = t_val.as_str().unwrap_or("");
             let hi = maxs.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0).round() as i32;
             let lo = mins.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0).round() as i32;
             let wc = codes.get(i).and_then(|x| x.as_i64()).unwrap_or(3);
+            let pp = precs.and_then(|a| a.get(i)).and_then(|x| x.as_u64()).unwrap_or(0);
             let (dk, _) = wmo_kind_and_label(wc);
             if i == 0 {
                 high_today = format!("{hi}°");
@@ -298,8 +426,25 @@ pub fn refresh_weather_cache_if_stale() {
                 "kind": dk,
                 "high": hi,
                 "low": lo,
+                "precip_pct": pp,
             }));
         }
+    }
+
+    // Air quality from Open-Meteo Air Quality API (best-effort)
+    let mut aqi: u64 = 24;
+    let mut pm25: f64 = 6.2;
+    let mut pm10: f64 = 11.4;
+    let mut ozone: f64 = 38.0;
+    let aq_url = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=-7.392&longitude=109.365&current=us_aqi,pm2_5,pm10,ozone";
+    if let Some(aq_body) = run_cmd("curl", &["-sf", "--max-time", "4", aq_url])
+        && let Ok(aqv) = serde_json::from_str::<serde_json::Value>(&aq_body)
+        && let Some(ac) = aqv.get("current")
+    {
+        aqi = ac.get("us_aqi").and_then(|x| x.as_f64()).map(|n| n.round() as u64).unwrap_or(aqi);
+        pm25 = ac.get("pm2_5").and_then(|x| x.as_f64()).unwrap_or(pm25);
+        pm10 = ac.get("pm10").and_then(|x| x.as_f64()).unwrap_or(pm10);
+        ozone = ac.get("ozone").and_then(|x| x.as_f64()).unwrap_or(ozone);
     }
 
     if let Some(parent) = cache_path.parent() {
@@ -311,10 +456,21 @@ pub fn refresh_weather_cache_if_stale() {
         "feels": feels,
         "humidity_num": humidity_num,
         "wind": wind,
+        "wind_dir_deg": wind_dir_deg,
+        "wind_dir": wind_dir,
+        "uv": (uv_now * 10.0).round() / 10.0,
+        "pressure_hpa": pressure_hpa,
+        "visibility_km": (vis_km * 10.0).round() / 10.0,
+        "updated": updated,
         "label": label,
         "high": high_today,
         "low": low_today,
         "forecast": forecast,
+        "hourly": hourly,
+        "aqi": aqi,
+        "pm25": (pm25 * 10.0).round() / 10.0,
+        "pm10": (pm10 * 10.0).round() / 10.0,
+        "ozone": (ozone * 10.0).round() / 10.0,
     });
     let _ = std::fs::write(cache_path, payload.to_string());
 }
