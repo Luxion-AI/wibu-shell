@@ -1,5 +1,5 @@
 use crate::phone_math::{
-    BEZEL_W, CORNER_R, FACE_H, FACE_W, POWER_H, POWER_Y, PhoneOrientation, PhonePose,
+    BEZEL_W, FACE_H, FACE_W, POWER_H, POWER_Y, PhoneOrientation, PhonePose,
     PhoneProjection, PhoneViewTransform, RIM_W, SCREEN_INSET, THICKNESS, VOLUME_H, VOLUME_Y,
     build_projection_oriented,
 };
@@ -68,6 +68,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
 
             let corner_segs = if self.moving { 4 } else { 8 };
             let front_segs = if self.moving { 5 } else { 10 };
+            let cr = self.orientation.corner_r();
 
             // 1. Back-plane drop shadow
             if self.moving {
@@ -76,7 +77,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                     -8.0 + 12.0,
                     fw + 16.0,
                     fh + 16.0,
-                    CORNER_R + 8.0,
+                    cr + 8.0,
                     -THICKNESS - 2.0,
                     corner_segs,
                 );
@@ -91,7 +92,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                         -grow + dy,
                         fw + grow * 2.0,
                         fh + grow * 2.0,
-                        CORNER_R + grow,
+                        cr + grow,
                         -THICKNESS - 2.0,
                         corner_segs,
                     );
@@ -104,7 +105,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
             for i in 0..slices {
                 let depth = (slices - i) as f32 / (slices as f32);
                 let z = -depth * THICKNESS;
-                let pts = proj.project_rounded_rect(0.0, 0.0, fw, fh, CORNER_R, z, corner_segs);
+                let pts = proj.project_rounded_rect(0.0, 0.0, fw, fh, cr, z, corner_segs);
                 let c = if depth < 0.22 {
                     lerp_color(wall_light, wall_mid, depth / 0.22)
                 } else {
@@ -155,7 +156,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                         );
                     }
                 }
-                PhoneOrientation::Landscape => {
+                PhoneOrientation::Landscape | PhoneOrientation::Tablet => {
                     // Right-wall USB-C, 3.5mm jack & speaker grille holes
                     if self.pose.yaw > -6.0 {
                         let hw = Color::from_rgb8(10, 18, 20);
@@ -201,14 +202,14 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
             }
 
             // 4. Front metal rim + specular highlight
-            let front_rim = proj.project_rounded_rect(0.0, 0.0, fw, fh, CORNER_R, 0.0, front_segs);
+            let front_rim = proj.project_rounded_rect(0.0, 0.0, fw, fh, cr, 0.0, front_segs);
             fill_poly(frame, &front_rim, rim_col);
             let spec_rim = proj.project_rounded_rect(
                 2.0,
                 2.0,
                 fw - 4.0,
                 fh - 4.0,
-                CORNER_R - 2.0,
+                cr - 2.0,
                 0.0,
                 front_segs,
             );
@@ -220,7 +221,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                 RIM_W,
                 fw - RIM_W * 2.0,
                 fh - RIM_W * 2.0,
-                CORNER_R - RIM_W,
+                cr - RIM_W,
                 0.0,
                 front_segs,
             );
@@ -231,7 +232,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                 RIM_W + BEZEL_W - 1.0,
                 fw - (RIM_W + BEZEL_W - 1.0) * 2.0,
                 fh - (RIM_W + BEZEL_W - 1.0) * 2.0,
-                CORNER_R - SCREEN_INSET + 1.0,
+                cr - SCREEN_INSET + 1.0,
                 0.0,
                 front_segs,
             );
@@ -476,6 +477,7 @@ pub struct PhoneScreenPipeline {
     uniform_buffer: wgpu::Buffer,
     portrait: TexSlot,
     landscape: TexSlot,
+    tablet: TexSlot,
     is_srgb: bool,
 }
 
@@ -605,6 +607,16 @@ impl shader::Pipeline for PhoneScreenPipeline {
             FACE_W as u32,
             "wibu.phone_screen.landscape",
         );
+        let (tab_w, tab_h) = PhoneOrientation::Tablet.tex_size();
+        let tablet = create_tex_slot(
+            device,
+            &bgl,
+            &uniform_buffer,
+            &sampler,
+            tab_w,
+            tab_h,
+            "wibu.phone_screen.tablet",
+        );
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("wibu.phone_screen.layout"),
@@ -643,6 +655,7 @@ impl shader::Pipeline for PhoneScreenPipeline {
             uniform_buffer,
             portrait,
             landscape,
+            tablet,
             is_srgb: format.is_srgb(),
         }
     }
@@ -661,7 +674,7 @@ impl Primitive for PhoneScreenPrimitive {
     ) {
         let (fw, fh) = self.orientation.dims();
         let (tw, th) = self.orientation.tex_size();
-        let is_land = matches!(self.orientation, PhoneOrientation::Landscape);
+        let is_land = self.orientation.is_wide();
         let u = ShaderUniforms {
             inv_r0: [self.inv_face_h[0][0], self.inv_face_h[0][1], self.inv_face_h[0][2], 0.0],
             inv_r1: [self.inv_face_h[1][0], self.inv_face_h[1][1], self.inv_face_h[1][2], 0.0],
@@ -672,14 +685,19 @@ impl Primitive for PhoneScreenPrimitive {
                 if pipeline.is_srgb { 1.0 } else { 0.0 },
                 if is_land { 1.0 } else { 0.0 },
             ],
-            face_dims: [fw, fh, 0.0, 0.0],
+            face_dims: [
+                fw,
+                fh,
+                self.orientation.corner_r() - SCREEN_INSET,
+                if self.orientation == PhoneOrientation::Tablet { 1.0 } else { 0.0 },
+            ],
         };
         queue.write_buffer(&pipeline.uniform_buffer, 0, uniforms_as_bytes(&u));
 
-        let slot = if is_land {
-            &mut pipeline.landscape
-        } else {
-            &mut pipeline.portrait
+        let slot = match self.orientation {
+            PhoneOrientation::Portrait => &mut pipeline.portrait,
+            PhoneOrientation::Landscape => &mut pipeline.landscape,
+            PhoneOrientation::Tablet => &mut pipeline.tablet,
         };
         if slot.uploaded_gen != self.tex_gen && self.pixels.len() == (tw * th * 4) as usize {
             queue.write_texture(
@@ -713,6 +731,7 @@ impl Primitive for PhoneScreenPrimitive {
         let slot = match self.orientation {
             PhoneOrientation::Portrait => &pipeline.portrait,
             PhoneOrientation::Landscape => &pipeline.landscape,
+            PhoneOrientation::Tablet => &pipeline.tablet,
         };
         render_pass.set_pipeline(&pipeline.pipeline);
         render_pass.set_bind_group(0, &slot.bind_group, &[]);
@@ -782,7 +801,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     let center = vec2<f32>(fw * 0.5, fh * 0.5);
     let half_inner = center - vec2<f32>(13.0, 13.0);
-    let d_screen = sd_rounded_box(vec2<f32>(fx, fy) - center, half_inner, 61.0);
+    let inner_r = u.face_dims.z;
+    let is_tablet = u.face_dims.w > 0.5;
+    let d_screen = sd_rounded_box(vec2<f32>(fx, fy) - center, half_inner, inner_r);
     let aa = max(fwidth(d_screen), 0.9);
     let screen_alpha = 1.0 - smoothstep(-aa, aa, d_screen);
     if (screen_alpha <= 0.001) {
@@ -790,7 +811,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     let is_land = u.bounds_flags.w > 0.5;
-    let cam_pos = select(vec2<f32>(327.0, 27.0), vec2<f32>(27.0, 327.0), is_land);
+    let cam_pos = select(vec2<f32>(fw * 0.5, 27.0), vec2<f32>(27.0, fh * 0.5), is_land);
     let cam_dist = length(vec2<f32>(fx, fy) - cam_pos);
     if (cam_dist < 11.2) {
         let bezel_k = 1.0 - smoothstep(9.5, 10.8, cam_dist);
@@ -803,13 +824,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         col = vec4<f32>(mix(col.rgb, cam_col, bezel_k), max(col.a, bezel_k));
     }
 
-    let slit_d = select(
-        sd_rounded_box(vec2<f32>(fx - 327.0, fy - 14.2), vec2<f32>(40.0, 1.2), 1.0),
-        sd_rounded_box(vec2<f32>(fx - 14.2, fy - 327.0), vec2<f32>(1.2, 40.0), 1.0),
-        is_land
-    );
-    let slit_k = (1.0 - smoothstep(-0.7, 0.7, slit_d)) * 0.88;
-    col = vec4<f32>(mix(col.rgb, vec3<f32>(0.04, 0.08, 0.09), slit_k), max(col.a, slit_k));
+    if (!is_tablet) {
+        let slit_d = select(
+            sd_rounded_box(vec2<f32>(fx - fw * 0.5, fy - 14.2), vec2<f32>(40.0, 1.2), 1.0),
+            sd_rounded_box(vec2<f32>(fx - 14.2, fy - fh * 0.5), vec2<f32>(1.2, 40.0), 1.0),
+            is_land
+        );
+        let slit_k = (1.0 - smoothstep(-0.7, 0.7, slit_d)) * 0.88;
+        col = vec4<f32>(mix(col.rgb, vec3<f32>(0.04, 0.08, 0.09), slit_k), max(col.a, slit_k));
+    }
 
     var out_col = col * screen_alpha;
     if (u.bounds_flags.z > 0.5 && out_col.a > 0.0001) {

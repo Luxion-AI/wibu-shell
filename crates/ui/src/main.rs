@@ -5,10 +5,12 @@ mod desktop_info;
 mod hub_screen;
 mod ipc;
 mod launcher;
+mod mc_tablet;
 mod phone_math;
 mod phone_renderer;
 mod phone_screen;
 mod power_screen;
+mod ptero;
 mod sticker_ui;
 mod theme;
 
@@ -24,10 +26,12 @@ use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 use iced_layershell::to_layer_message;
 use ipc::{fetch_all_sync, fetch_apps_sync, rpc, send_ui_ipc};
 use launcher::{LauncherFilter, LauncherState};
+use mc_tablet::{MC_LAYER_SZ, McMsg, McOutcome, McTabletState};
 use phone_math::PhonePose;
 use phone_renderer::PhoneUiEvent;
 use phone_screen::PhoneHit;
 use power_screen::PowerPhoneState;
+use ptero::{Job, JobResult, StreamEvent, run_stream};
 use std::process::Command;
 use std::time::Duration;
 use sticker_ui::{BarPopup, BarViewArgs, OsdState, PowerAction, ViewAction, view_bar, view_osd};
@@ -38,6 +42,7 @@ enum UiMode {
     Hub,
     Launcher,
     PowerMenu,
+    McTablet,
     Bar,
     Osd { title: String, value: Option<u8> },
 }
@@ -52,6 +57,7 @@ fn parse_args() -> UiMode {
             UiMode::Osd { title, value }
         }
         Some("powermenu") => UiMode::PowerMenu,
+        Some("mc" | "mctablet" | "tablet") => UiMode::McTablet,
         Some("bar") => UiMode::Bar,
         _ => UiMode::Hub,
     }
@@ -71,6 +77,11 @@ fn mode_to_request(mode: &UiMode) -> Request {
         },
         UiMode::PowerMenu => Request::UiShow {
             panel: "powermenu".into(),
+            title: None,
+            value: None,
+        },
+        UiMode::McTablet => Request::UiShow {
+            panel: "mc".into(),
             title: None,
             value: None,
         },
@@ -117,6 +128,16 @@ pub fn main() -> Result<(), iced_layershell::Error> {
             margin: (0, 0, 0, 0),
             layer: Layer::Overlay,
             keyboard_interactivity: KeyboardInteractivity::Exclusive,
+            start_mode: StartMode::Active,
+            events_transparent: false,
+        },
+        UiMode::McTablet => LayerShellSettings {
+            size: Some(MC_LAYER_SZ),
+            exclusive_zone: -1,
+            anchor: Anchor::empty(),
+            margin: (0, 0, 0, 0),
+            layer: Layer::Overlay,
+            keyboard_interactivity: KeyboardInteractivity::OnDemand,
             start_mode: StartMode::Active,
             events_transparent: false,
         },
@@ -188,6 +209,7 @@ struct WibuApp {
     launcher: LauncherState,
     hub: HubPhoneState,
     power: PowerPhoneState,
+    mc: McTabletState,
     osd: OsdState,
     cache: canvas::Cache,
     eq_phase: f32,
@@ -209,6 +231,10 @@ enum Message {
     PhoneUi(PhoneUiEvent),
     HubUi(PhoneUiEvent),
     PowerUi(PhoneUiEvent),
+    Mc(McMsg),
+    McStream(StreamEvent),
+    McJobDone(JobResult),
+    McTimerTick,
     IcedEvent(iced::Event),
     Close,
 }
@@ -222,11 +248,13 @@ impl WibuApp {
         let mut launcher = LauncherState::new(Vec::new(), &palette, flat);
         let mut hub = HubPhoneState::new(&palette, &laptop, &niri, &extras, flat);
         let mut power = PowerPhoneState::new(&palette, &laptop, flat);
+        let mut mc = McTabletState::new(flat);
         let mut osd = OsdState::new();
         match &mode {
             UiMode::Launcher => launcher.start_open_animation(&palette, false),
             UiMode::Hub => hub.start_open_animation(&palette, &laptop, &niri, &extras, false),
             UiMode::PowerMenu => power.start_open_animation(&palette, &laptop, false),
+            UiMode::McTablet => mc.start_open_animation(&palette, false),
             UiMode::Osd { title, value } => osd.trigger(title.clone(), *value, false, false),
             UiMode::Bar => {}
         }
@@ -236,6 +264,14 @@ impl WibuApp {
                 Task::perform(tokio::time::sleep(Duration::from_millis(osd_ms)), |_| Message::Close)
             }
             UiMode::Launcher => Task::perform(async { fetch_apps_sync() }, Message::LauncherLoaded),
+            UiMode::McTablet => {
+                let jobs = mc
+                    .initial_jobs()
+                    .into_iter()
+                    .map(Self::spawn_mc_job)
+                    .collect::<Vec<_>>();
+                Task::batch(jobs)
+            }
             UiMode::Bar | UiMode::Hub => Task::perform(
                 async {
                     tokio::task::spawn_blocking(|| {
@@ -261,11 +297,23 @@ impl WibuApp {
                 launcher,
                 hub,
                 power,
+                mc,
                 osd,
                 cache: canvas::Cache::default(),
                 eq_phase: 0.0,
             },
             init_task,
+        )
+    }
+
+    fn spawn_mc_job(job: Job) -> Task<Message> {
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || job.run())
+                    .await
+                    .unwrap_or_else(|e| JobResult::Done(Err(e.to_string()), ptero::Refresh::None))
+            },
+            Message::McJobDone,
         )
     }
 
@@ -299,6 +347,20 @@ impl WibuApp {
                 let mut subs = vec![events, iced::window::open_events().map(|_| Message::WindowOpened)];
                 if self.power.has_active_animation() {
                     subs.push(iced::window::frames().map(Message::AnimTick));
+                }
+                Subscription::batch(subs)
+            }
+            UiMode::McTablet => {
+                let mut subs = vec![
+                    events,
+                    iced::window::open_events().map(|_| Message::WindowOpened),
+                    Subscription::run(mc_ws_standalone),
+                ];
+                if self.mc.has_active_animation() {
+                    subs.push(iced::window::frames().map(Message::AnimTick));
+                }
+                if self.mc.has_pending_timers() {
+                    subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::McTimerTick));
                 }
                 Subscription::batch(subs)
             }
@@ -344,6 +406,7 @@ impl WibuApp {
                     UiMode::Launcher => self.launcher.notify_surface_ready(now),
                     UiMode::Hub => self.hub.notify_surface_ready(now),
                     UiMode::PowerMenu => self.power.notify_surface_ready(now),
+                    UiMode::McTablet => self.mc.notify_surface_ready(now),
                     UiMode::Osd { .. } => self.osd.notify_surface_ready(now),
                     UiMode::Bar => {}
                 }
@@ -378,6 +441,23 @@ impl WibuApp {
                             std::process::exit(0);
                         }
                     }
+                    UiMode::McTablet => {
+                        let was_direct = self.mc.is_direct();
+                        let (changed, finished) = self.mc.step_animations(now, &self.palette);
+                        if changed {
+                            self.cache.clear();
+                        }
+                        if finished {
+                            std::process::exit(0);
+                        }
+                        if was_direct
+                            && self.mc.is_flat_ready()
+                            && self.mc.auto_scroll
+                            && self.mc.tab == mc_tablet::McTab::Console
+                        {
+                            return McTabletState::scroll_console_to_bottom();
+                        }
+                    }
                     UiMode::Osd { .. } => {
                         let (changed, finished) = self.osd.step_animations(now);
                         if changed {
@@ -406,7 +486,7 @@ impl WibuApp {
                         .redraw(&self.palette, &self.laptop, &self.niri, &self.extras),
                     UiMode::PowerMenu => self.power.redraw(&self.palette, &self.laptop),
                     UiMode::Osd { .. } => self.cache.clear(),
-                    UiMode::Bar => {}
+                    UiMode::McTablet | UiMode::Bar => {}
                 }
                 Task::none()
             }
@@ -756,6 +836,31 @@ impl WibuApp {
                     std::process::exit(0)
                 }
             },
+            Message::Mc(msg) => {
+                let out = self.mc.handle_msg(msg, &self.palette);
+                self.cache.clear();
+                match out {
+                    McOutcome::None => Task::none(),
+                    McOutcome::RunJob(j) => Self::spawn_mc_job(j),
+                    McOutcome::RunJobs(js) => Task::batch(js.into_iter().map(Self::spawn_mc_job)),
+                    McOutcome::ScrollConsoleBottom => McTabletState::scroll_console_to_bottom(),
+                }
+            }
+            Message::McStream(ev) => {
+                if self.mc.apply_stream(ev, &self.palette) {
+                    McTabletState::scroll_console_to_bottom()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::McJobDone(res) => {
+                let follow_up = self.mc.apply_job_result(res, &self.palette);
+                Task::batch(follow_up.into_iter().map(Self::spawn_mc_job))
+            }
+            Message::McTimerTick => {
+                self.mc.expire_timers();
+                Task::none()
+            }
             Message::IcedEvent(ev) => {
                 if let iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     key,
@@ -765,6 +870,30 @@ impl WibuApp {
                 }) = ev
                 {
                     match &self.mode {
+                        UiMode::McTablet => match key.as_ref() {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                if !self.mc.is_closing() {
+                                    self.mc.start_close_animation(&self.palette);
+                                    self.cache.clear();
+                                }
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowLeft) if modifiers.alt() => {
+                                self.mc.nudge_pose(-7.0, 0.0, &self.palette);
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowRight) if modifiers.alt() => {
+                                self.mc.nudge_pose(7.0, 0.0, &self.palette);
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowUp) if modifiers.alt() => {
+                                self.mc.nudge_pose(0.0, -4.0, &self.palette);
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowDown) if modifiers.alt() => {
+                                self.mc.nudge_pose(0.0, 4.0, &self.palette);
+                            }
+                            keyboard::Key::Character("0") if modifiers.alt() => {
+                                self.mc.reset_pose();
+                            }
+                            _ => {}
+                        },
                         UiMode::PowerMenu => {
                             if let Some(act) = handle_power_key(
                                 &mut self.power,
@@ -821,6 +950,10 @@ impl WibuApp {
                 .power
                 .view(&self.palette, &self.cache)
                 .map(Message::PowerUi),
+            UiMode::McTablet => self
+                .mc
+                .view(&self.palette, &self.cache)
+                .map(Message::Mc),
             UiMode::Bar => view_bar(
                 BarViewArgs {
                     palette: &self.palette,
@@ -1071,6 +1204,7 @@ fn toggle_existing_instance(mode: &UiMode) -> bool {
         UiMode::Hub => "hub",
         UiMode::Launcher => "launcher",
         UiMode::PowerMenu => "powermenu",
+        UiMode::McTablet => "mc",
         UiMode::Bar => "bar",
         UiMode::Osd { .. } => return false,
     };
@@ -1092,6 +1226,25 @@ fn toggle_existing_instance(mode: &UiMode) -> bool {
     }
     let _ = std::fs::write(&pid_path, std::process::id().to_string());
     false
+}
+
+fn mc_ws_standalone() -> impl iced::futures::Stream<Item = Message> {
+    use iced::futures::SinkExt;
+    iced::stream::channel(
+        64,
+        |tx: iced::futures::channel::mpsc::Sender<Message>| async move {
+            let (sync_tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(128);
+            std::thread::spawn(move || {
+                run_stream(move |ev| sync_tx.blocking_send(ev).is_ok());
+            });
+            let mut tx = tx;
+            while let Some(ev) = rx.recv().await {
+                if tx.send(Message::McStream(ev)).await.is_err() {
+                    break;
+                }
+            }
+        },
+    )
 }
 
 pub(crate) fn run_desktop_cmd(cmd: &str) {

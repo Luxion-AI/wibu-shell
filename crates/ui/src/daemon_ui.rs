@@ -5,9 +5,11 @@ use crate::desktop_info::{DesktopExtras, gather_extras, refresh_weather_cache_if
 use crate::hub_screen::{HubHit, HubPhoneState};
 use crate::ipc::{fetch_all_sync, fetch_apps_sync, rpc};
 use crate::launcher::{LauncherFilter, LauncherState};
+use crate::mc_tablet::{MC_LAYER_SZ, McMsg, McOutcome, McTabletState};
 use crate::phone_renderer::PhoneUiEvent;
 use crate::phone_screen::PhoneHit;
 use crate::power_screen::PowerPhoneState;
+use crate::ptero::{Job, JobResult, StreamEvent, run_stream};
 use crate::sticker_ui::{BarPopup, BarViewArgs, OsdState, ViewAction, view_bar, view_osd};
 use crate::{handle_hub_key, handle_launcher_key, handle_power_key, run_desktop_cmd, run_power_action};
 use iced::futures::SinkExt;
@@ -64,6 +66,10 @@ enum DaemonMsg {
     PhoneUi(PhoneUiEvent),
     HubUi(PhoneUiEvent),
     PowerUi(PhoneUiEvent),
+    Mc(McMsg),
+    McStream(StreamEvent),
+    McJobDone(JobResult),
+    McTimerTick,
     IcedEvent(iced::Event),
     OsdTimeout(u64),
 }
@@ -77,17 +83,20 @@ struct WibuUiDaemon {
     launcher: LauncherState,
     hub: HubPhoneState,
     power: PowerPhoneState,
+    mc: McTabletState,
     osd: OsdState,
     // Persistent pre-warmed layer surface IDs (allocated once at boot -> zero swapchain stall!)
     launcher_id: Id,
     hub_id: Id,
     power_id: Id,
+    mc_id: Id,
     osd_id: Id,
     bar_id: Id,
     ready: HashSet<Id>,
     launcher_vis: bool,
     hub_vis: bool,
     power_vis: bool,
+    mc_vis: bool,
     power_opened_at: Option<Instant>,
     osd_vis: bool,
     bar_vis: bool,
@@ -104,6 +113,7 @@ struct WibuUiDaemon {
     launcher_cache: canvas::Cache,
     hub_cache: canvas::Cache,
     power_cache: canvas::Cache,
+    mc_cache: canvas::Cache,
     osd_cache: canvas::Cache,
 }
 
@@ -184,15 +194,17 @@ impl WibuUiDaemon {
         let launcher = LauncherState::new(apps, &palette, flat);
         let hub = HubPhoneState::new(&palette, &laptop, &niri, &extras, flat);
         let power = PowerPhoneState::new(&palette, &laptop, flat);
+        let mc = McTabletState::new(flat);
         let osd = OsdState::new();
 
         let launcher_id = Id::unique();
         let hub_id = Id::unique();
         let power_id = Id::unique();
+        let mc_id = Id::unique();
         let osd_id = Id::unique();
         let bar_id = Id::unique();
 
-        // Allocate all 5 layer surfaces ONCE on boot (parked on Layer::Background, empty view)
+        // Allocate all 6 layer surfaces ONCE on boot (parked on Layer::Background, empty view)
         let mk_spawn = |id: Id, size: (u32, u32), anchor: Anchor, margin: (i32, i32, i32, i32), events_transparent: bool| {
             Task::done(DaemonMsg::NewLayerShell {
                 settings: NewLayerShellSettings {
@@ -214,6 +226,7 @@ impl WibuUiDaemon {
             mk_spawn(launcher_id, LAUNCHER_SZ, Anchor::Bottom, (0, 0, 0, 0), false),
             mk_spawn(hub_id, HUB_SZ, Anchor::Bottom | Anchor::Right, (0, 12, 0, 0), false),
             mk_spawn(power_id, POWER_SZ, Anchor::empty(), (0, 0, 0, 0), false),
+            mk_spawn(mc_id, MC_LAYER_SZ, Anchor::empty(), (0, 0, 0, 0), false),
             mk_spawn(osd_id, OSD_SZ, Anchor::Top, (0, 0, 0, 0), true),
             mk_spawn(bar_id, BAR_SZ, Anchor::Top | Anchor::Left | Anchor::Right, (BAR_HIDDEN_TOP, 12, 0, 12), false),
             Task::perform(
@@ -240,16 +253,19 @@ impl WibuUiDaemon {
                 launcher,
                 hub,
                 power,
+                mc,
                 osd,
                 launcher_id,
                 hub_id,
                 power_id,
+                mc_id,
                 osd_id,
                 bar_id,
                 ready: HashSet::new(),
                 launcher_vis: false,
                 hub_vis: false,
                 power_vis: false,
+                mc_vis: false,
                 power_opened_at: None,
                 osd_vis: false,
                 bar_vis: false,
@@ -266,6 +282,7 @@ impl WibuUiDaemon {
                 launcher_cache: canvas::Cache::default(),
                 hub_cache: canvas::Cache::default(),
                 power_cache: canvas::Cache::default(),
+                mc_cache: canvas::Cache::default(),
                 osd_cache: canvas::Cache::default(),
             },
             init_tasks,
@@ -280,6 +297,7 @@ impl WibuUiDaemon {
         (id == self.launcher_id && self.launcher_vis)
             || (id == self.hub_id && self.hub_vis)
             || (id == self.power_id && self.power_vis)
+            || (id == self.mc_id && self.mc_vis)
             || (id == self.osd_id && self.osd_vis)
             || (id == self.bar_id && self.bar_vis)
     }
@@ -291,11 +309,12 @@ impl WibuUiDaemon {
             iced::time::every(Duration::from_secs(900)).map(|_| DaemonMsg::RefreshWeather),
         ];
 
-        if self.ready.len() < 5 {
+        if self.ready.len() < 6 {
             subs.push(iced::window::open_events().map(DaemonMsg::WindowOpened));
         }
 
-        let has_interactive = self.launcher_vis || self.hub_vis || self.power_vis || self.bar_vis;
+        let has_interactive =
+            self.launcher_vis || self.hub_vis || self.power_vis || self.mc_vis || self.bar_vis;
         if has_interactive {
             subs.push(iced::event::listen().map(DaemonMsg::IcedEvent));
         }
@@ -303,12 +322,20 @@ impl WibuUiDaemon {
         let any_anim = (self.launcher_vis && self.launcher.has_active_animation())
             || (self.hub_vis && self.hub.has_active_animation())
             || (self.power_vis && self.power.has_active_animation())
+            || (self.mc_vis && self.mc.has_active_animation())
             || (self.osd_vis && self.osd.has_active_animation());
 
         if any_anim {
             subs.push(iced::window::frames().map(DaemonMsg::AnimTick));
         } else if self.launcher_vis {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| DaemonMsg::MetricsTick));
+        }
+
+        if self.mc_vis {
+            subs.push(Subscription::run(mc_ws_stream));
+            if self.mc.has_pending_timers() {
+                subs.push(iced::time::every(Duration::from_secs(1)).map(|_| DaemonMsg::McTimerTick));
+            }
         }
 
         // Use a compositor-independent 16ms timer for Bar open/close so fullscreen windows never stall hiding.
@@ -355,6 +382,33 @@ impl WibuUiDaemon {
         self.power_opened_at = None;
         self.power_cache.clear();
         park_surface(self.power_id, -1, Some((0, 0, 0, 0)), true)
+    }
+
+    fn hide_mc(&mut self) -> Task<DaemonMsg> {
+        self.mc_vis = false;
+        self.mc.ws_connected = false;
+        self.mc_cache.clear();
+        park_surface(self.mc_id, -1, Some((0, 0, 0, 0)), true)
+    }
+
+    fn spawn_mc_job(job: Job) -> Task<DaemonMsg> {
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || job.run())
+                    .await
+                    .unwrap_or_else(|e| JobResult::Done(Err(e.to_string()), crate::ptero::Refresh::None))
+            },
+            DaemonMsg::McJobDone,
+        )
+    }
+
+    fn run_mc_outcome(&mut self, out: McOutcome) -> Task<DaemonMsg> {
+        match out {
+            McOutcome::None => Task::none(),
+            McOutcome::RunJob(j) => Self::spawn_mc_job(j),
+            McOutcome::RunJobs(js) => Task::batch(js.into_iter().map(Self::spawn_mc_job)),
+            McOutcome::ScrollConsoleBottom => McTabletState::scroll_console_to_bottom(),
+        }
     }
 
     fn hide_osd(&mut self) -> Task<DaemonMsg> {
@@ -428,6 +482,10 @@ impl WibuUiDaemon {
                 }
                 if id == self.power_id && self.power_vis {
                     self.power.notify_surface_ready(now);
+                    return Task::none();
+                }
+                if id == self.mc_id && self.mc_vis {
+                    self.mc.notify_surface_ready(now);
                     return Task::none();
                 }
                 if id == self.osd_id && self.osd_vis {
@@ -541,6 +599,37 @@ impl WibuUiDaemon {
                         });
                         Task::batch([show, refresh])
                     }
+                    "mc" | "mctablet" | "tablet" => {
+                        if self.mc_vis {
+                            if !self.mc.is_closing() {
+                                self.mc.start_close_animation(&self.palette);
+                                self.mc_cache.clear();
+                            }
+                            return Task::none();
+                        }
+                        self.mc_vis = true;
+                        let ready = self.ready.contains(&self.mc_id);
+                        self.mc.start_open_animation(&self.palette, ready);
+                        self.mc_cache.clear();
+                        let show = show_surface(
+                            self.mc_id,
+                            Layer::Overlay,
+                            KeyboardInteractivity::OnDemand,
+                            MC_LAYER_SZ,
+                            -1,
+                            (0, 0, 0, 0),
+                            true,
+                        );
+                        let jobs: Vec<Task<DaemonMsg>> = self
+                            .mc
+                            .initial_jobs()
+                            .into_iter()
+                            .map(Self::spawn_mc_job)
+                            .collect();
+                        let mut all = vec![show];
+                        all.extend(jobs);
+                        Task::batch(all)
+                    }
                     "bar" => {
                         if self.bar_vis && self.bar_close_started.is_none() {
                             self.bar_open_started = None;
@@ -607,12 +696,14 @@ impl WibuUiDaemon {
                             if self.launcher_vis { tasks.push(self.hide_launcher()); }
                             if self.hub_vis { tasks.push(self.hide_hub()); }
                             if self.power_vis { tasks.push(self.hide_power()); }
+                            if self.mc_vis { tasks.push(self.hide_mc()); }
                             if self.osd_vis { tasks.push(self.hide_osd()); }
                             if self.bar_vis { tasks.push(self.hide_bar()); }
                         }
                         Some("launcher") if self.launcher_vis => tasks.push(self.hide_launcher()),
                         Some("control" | "hub" | "phone") if self.hub_vis => tasks.push(self.hide_hub()),
                         Some("powermenu") if self.power_vis => tasks.push(self.hide_power()),
+                        Some("mc" | "mctablet" | "tablet") if self.mc_vis => tasks.push(self.hide_mc()),
                         Some("bar") if self.bar_vis => tasks.push(self.hide_bar()),
                         Some("osd") if self.osd_vis => tasks.push(self.hide_osd()),
                         _ => {}
@@ -655,6 +746,22 @@ impl WibuUiDaemon {
                     }
                     if finished {
                         tasks.push(self.hide_power());
+                    }
+                }
+                if self.mc_vis {
+                    let was_direct = self.mc.is_direct();
+                    let (changed, finished) = self.mc.step_animations(now, &self.palette);
+                    if changed {
+                        self.mc_cache.clear();
+                    }
+                    if finished {
+                        tasks.push(self.hide_mc());
+                    } else if was_direct
+                        && self.mc.is_flat_ready()
+                        && self.mc.auto_scroll
+                        && self.mc.tab == crate::mc_tablet::McTab::Console
+                    {
+                        tasks.push(McTabletState::scroll_console_to_bottom());
                     }
                 }
                 if self.osd_vis {
@@ -960,6 +1067,38 @@ impl WibuUiDaemon {
                     }
                 }
             }
+            DaemonMsg::Mc(msg) => {
+                if !self.mc_vis {
+                    return Task::none();
+                }
+                let out = self.mc.handle_msg(msg, &self.palette);
+                self.mc_cache.clear();
+                self.run_mc_outcome(out)
+            }
+            DaemonMsg::McStream(ev) => {
+                if !self.mc_vis {
+                    return Task::none();
+                }
+                let need_scroll = self.mc.apply_stream(ev, &self.palette);
+                if need_scroll {
+                    McTabletState::scroll_console_to_bottom()
+                } else {
+                    Task::none()
+                }
+            }
+            DaemonMsg::McJobDone(res) => {
+                if !self.mc_vis {
+                    return Task::none();
+                }
+                let follow_up = self.mc.apply_job_result(res, &self.palette);
+                Task::batch(follow_up.into_iter().map(Self::spawn_mc_job))
+            }
+            DaemonMsg::McTimerTick => {
+                if self.mc_vis {
+                    self.mc.expire_timers();
+                }
+                Task::none()
+            }
             DaemonMsg::IcedEvent(ev) => {
                 if let iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     key,
@@ -968,6 +1107,33 @@ impl WibuUiDaemon {
                     ..
                 }) = ev
                 {
+                    if self.mc_vis {
+                        match key.as_ref() {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                if !self.mc.is_closing() {
+                                    self.mc.start_close_animation(&self.palette);
+                                    self.mc_cache.clear();
+                                }
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowLeft) if modifiers.alt() => {
+                                self.mc.nudge_pose(-7.0, 0.0, &self.palette);
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowRight) if modifiers.alt() => {
+                                self.mc.nudge_pose(7.0, 0.0, &self.palette);
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowUp) if modifiers.alt() => {
+                                self.mc.nudge_pose(0.0, -4.0, &self.palette);
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowDown) if modifiers.alt() => {
+                                self.mc.nudge_pose(0.0, 4.0, &self.palette);
+                            }
+                            keyboard::Key::Character("0") if modifiers.alt() => {
+                                self.mc.reset_pose();
+                            }
+                            _ => {}
+                        }
+                        return Task::none();
+                    }
                     if self.power_vis {
                         if let Some(act) = handle_power_key(
                             &mut self.power,
@@ -1276,6 +1442,10 @@ impl WibuUiDaemon {
             self.power
                 .view(&self.palette, &self.power_cache)
                 .map(DaemonMsg::PowerUi)
+        } else if id == self.mc_id && self.mc_vis {
+            self.mc
+                .view(&self.palette, &self.mc_cache)
+                .map(DaemonMsg::Mc)
         } else if id == self.osd_id && self.osd_vis {
             view_osd(&self.palette, &self.osd, &self.osd_cache)
         } else if id == self.bar_id && self.bar_vis {
@@ -1296,6 +1466,24 @@ impl WibuUiDaemon {
             Space::new().into()
         }
     }
+}
+
+fn mc_ws_stream() -> impl iced::futures::Stream<Item = DaemonMsg> {
+    iced::stream::channel(
+        64,
+        |tx: iced::futures::channel::mpsc::Sender<DaemonMsg>| async move {
+            let (sync_tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(128);
+            std::thread::spawn(move || {
+                run_stream(move |ev| sync_tx.blocking_send(ev).is_ok());
+            });
+            let mut tx = tx;
+            while let Some(ev) = rx.recv().await {
+                if tx.send(DaemonMsg::McStream(ev)).await.is_err() {
+                    break;
+                }
+            }
+        },
+    )
 }
 
 fn find_niri_socket() -> Option<String> {

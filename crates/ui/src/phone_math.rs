@@ -15,11 +15,15 @@ pub const VOLUME_H: f32 = 168.0;
 pub const POWER_Y: f32 = 500.0;
 pub const POWER_H: f32 = 102.0;
 pub const BUTTON_STICK: f32 = 10.0;
+/// MC Tablet face (landscape 16:10-ish tablet, rendered 1:1 at rest for razor-sharp text).
+pub const TAB_W: f32 = 1480.0;
+pub const TAB_H: f32 = 900.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhoneOrientation {
     Portrait,
     Landscape,
+    Tablet,
 }
 
 impl PhoneOrientation {
@@ -27,13 +31,24 @@ impl PhoneOrientation {
         match self {
             Self::Portrait => (FACE_W, FACE_H),
             Self::Landscape => (FACE_H, FACE_W),
+            Self::Tablet => (TAB_W, TAB_H),
         }
     }
 
     pub const fn tex_size(self) -> (u32, u32) {
+        let (w, h) = self.dims();
+        (w as u32, h as u32)
+    }
+
+    /// Landscape-style hardware layout (camera on the left edge, buttons on top).
+    pub const fn is_wide(self) -> bool {
+        matches!(self, Self::Landscape | Self::Tablet)
+    }
+
+    pub const fn corner_r(self) -> f32 {
         match self {
-            Self::Portrait => (FACE_W as u32, FACE_H as u32),
-            Self::Landscape => (FACE_H as u32, FACE_W as u32),
+            Self::Tablet => 44.0,
+            Self::Portrait | Self::Landscape => CORNER_R,
         }
     }
 }
@@ -240,9 +255,14 @@ pub fn build_projection_oriented(
             pitch: 11.0,
             roll: 0.0,
         },
+        PhoneOrientation::Tablet => PhonePose {
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+        },
     };
     let rest_c = core_matrix(fw, fh, rest_pose);
-    let outline = rounded_rect_points(0.0, 0.0, fw, fh, CORNER_R, 8);
+    let outline = rounded_rect_points(0.0, 0.0, fw, fh, vt.orientation.corner_r(), 8);
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
@@ -268,7 +288,7 @@ pub fn build_projection_oriented(
                 max_y = max_y.max(py);
             }
         }
-        PhoneOrientation::Landscape => {
+        PhoneOrientation::Landscape | PhoneOrientation::Tablet => {
             for x in [VOLUME_Y, POWER_Y + POWER_H] {
                 let (px, py) = bounds_c.apply(x, -BUTTON_STICK - 4.0, -THICKNESS * 0.5);
                 min_x = min_x.min(px);
@@ -292,7 +312,12 @@ pub fn build_projection_oriented(
     } else {
         (view_h - vt.pad).max(64.0)
     };
-    let scale = (avail_w / raw_w).min(avail_h / (raw_h * peek));
+    let scale = if vt.orientation == PhoneOrientation::Tablet {
+        // Exactly 1 texel = 1 screen pixel at the flat rest pose (face sits at z = +THICKNESS/2).
+        1.0 - (THICKNESS * 0.5) / PERSPECTIVE
+    } else {
+        (avail_w / raw_w).min(avail_h / (raw_h * peek))
+    };
 
     let scaled_w = raw_w * scale;
     let tx = if center_vertical {
@@ -477,5 +502,38 @@ mod tests {
             PhonePose { yaw: 0.0, pitch: 0.0, roll: 0.0 },
             true,
         );
+        assert_roundtrip(
+            PhoneOrientation::Tablet,
+            PhonePose { yaw: 0.0, pitch: 0.0, roll: 0.0 },
+            true,
+        );
+        assert_roundtrip(
+            PhoneOrientation::Tablet,
+            PhonePose { yaw: -14.0, pitch: 8.0, roll: 0.0 },
+            true,
+        );
+    }
+
+    #[test]
+    fn tablet_flat_rest_is_exact_1_to_1_pixels() {
+        let proj = build_projection_oriented(
+            PhoneViewTransform {
+                orientation: PhoneOrientation::Tablet,
+                pose: PhonePose { yaw: 0.0, pitch: 0.0, roll: 0.0 },
+                peek_fraction: 1.0,
+                x_shift: 0.0,
+                y_lift: 0.0,
+                pad: 16.0,
+            },
+            1600.0,
+            980.0,
+            true,
+        );
+        let (x0, y0) = proj.project(0.0, 0.0, 0.0);
+        let (x1, y1) = proj.project(TAB_W, TAB_H, 0.0);
+        assert!((x0 - 60.0).abs() < 0.01, "x0={x0}");
+        assert!((y0 - 40.0).abs() < 0.01, "y0={y0}");
+        assert!((x1 - 1540.0).abs() < 0.01, "x1={x1}");
+        assert!((y1 - 940.0).abs() < 0.01, "y1={y1}");
     }
 }
