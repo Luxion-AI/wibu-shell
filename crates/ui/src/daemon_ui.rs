@@ -361,7 +361,7 @@ impl WibuUiDaemon {
                 0,
                 false,
             ),
-            mk_spawn(notify_id, NOTIFY_SZ, Anchor::Top | Anchor::Right, (64, 14, 0, 0), Layer::Background, -1, false),
+            mk_spawn(notify_id, (1, 1), Anchor::Top | Anchor::Right, (64, 14, 0, 0), Layer::Background, -1, false),
             mk_spawn(polkit_id, (1, 1), Anchor::empty(), (0, 0, 0, 0), Layer::Background, -1, false),
             mk_spawn(
                 shot_id,
@@ -381,7 +381,7 @@ impl WibuUiDaemon {
                 -1,
                 false,
             ),
-            mk_spawn(osd_id, OSD_SZ, Anchor::Top, (0, 0, 0, 0), Layer::Background, -1, true),
+            mk_spawn(osd_id, (1, 1), Anchor::Top, (0, 0, 0, 0), Layer::Background, -1, true),
             mk_spawn(
                 bar_id,
                 BAR_SZ,
@@ -597,14 +597,25 @@ impl WibuUiDaemon {
         }
 
         if self.hub_vis || self.bar_vis || self.dock_vis {
-            subs.push(iced::time::every(Duration::from_secs(4)).map(|_| DaemonMsg::RefreshHub));
-            subs.push(iced::time::every(Duration::from_millis(2500)).map(|_| DaemonMsg::RefreshExtras));
+            let hub_secs = if self.hub_vis { 3 } else { 10 };
+            subs.push(iced::time::every(Duration::from_secs(hub_secs)).map(|_| DaemonMsg::RefreshHub));
+            let extras_ms = if self.extras.recording {
+                1000
+            } else if self.hub_vis || self.bar_popup_anim.is_active() {
+                2500
+            } else {
+                4000
+            };
+            subs.push(
+                iced::time::every(Duration::from_millis(extras_ms))
+                    .map(|_| DaemonMsg::RefreshExtras),
+            );
         }
         if self.hub_vis && self.hub.tab == HubTab::Net && self.sysctl.bt_scanning {
             subs.push(iced::time::every(Duration::from_millis(1600)).map(|_| DaemonMsg::RefreshSysCtl));
         }
-        if (self.bar_vis || self.dock_vis) && self.extras.media_playing {
-            subs.push(iced::time::every(Duration::from_millis(125)).map(|_| DaemonMsg::EqTick));
+        if (self.bar_vis || (self.dock_vis && !self.dock.hidden)) && self.extras.media_playing {
+            subs.push(iced::time::every(Duration::from_millis(200)).map(|_| DaemonMsg::EqTick));
         }
 
         Subscription::batch(subs)
@@ -797,6 +808,7 @@ impl WibuUiDaemon {
 
     fn hide_launcher(&mut self) -> Task<DaemonMsg> {
         self.launcher_vis = false;
+        self.launcher.frame_pixels = std::sync::Arc::new(Vec::new());
         self.launcher_cache.clear();
         Task::batch([
             Task::done(DaemonMsg::SizeChange {
@@ -810,6 +822,7 @@ impl WibuUiDaemon {
 
     fn hide_hub(&mut self) -> Task<DaemonMsg> {
         self.hub_vis = false;
+        self.hub.frame_pixels = std::sync::Arc::new(Vec::new());
         self.hub_cache.clear();
         Task::batch([
             Task::done(DaemonMsg::SizeChange {
@@ -824,6 +837,7 @@ impl WibuUiDaemon {
     fn hide_power(&mut self) -> Task<DaemonMsg> {
         self.power_vis = false;
         self.power_opened_at = None;
+        self.power.frame_pixels = std::sync::Arc::new(Vec::new());
         self.power_cache.clear();
         Task::batch([
             Task::done(DaemonMsg::SizeChange {
@@ -911,25 +925,49 @@ impl WibuUiDaemon {
     fn hide_notify(&mut self) -> Task<DaemonMsg> {
         self.notify_vis = false;
         self.notify_region_h = 0;
-        park_surface(self.notify_id, -1, Some((64, 14, 0, 0)), true)
+        Task::batch([
+            Task::done(DaemonMsg::SizeChange {
+                id: self.notify_id,
+                size: (1, 1),
+            }),
+            park_surface(self.notify_id, -1, Some((64, 14, 0, 0)), true),
+        ])
     }
 
     fn hide_polkit(&mut self) -> Task<DaemonMsg> {
         self.polkit_vis = false;
         self.polkit.set_prompt(None);
-        park_surface(self.polkit_id, -1, Some((0, 0, 0, 0)), true)
+        Task::batch([
+            Task::done(DaemonMsg::SizeChange {
+                id: self.polkit_id,
+                size: (1, 1),
+            }),
+            park_surface(self.polkit_id, -1, Some((0, 0, 0, 0)), true),
+        ])
     }
 
     fn hide_shot(&mut self) -> Task<DaemonMsg> {
         self.shot_vis = false;
         self.shot.clear();
-        park_surface(self.shot_id, -1, Some((0, 0, 0, 0)), true)
+        Task::batch([
+            Task::done(DaemonMsg::SizeChange {
+                id: self.shot_id,
+                size: (1, 1),
+            }),
+            park_surface(self.shot_id, -1, Some((0, 0, 0, 0)), true),
+        ])
     }
 
     fn hide_shot_preview(&mut self) -> Task<DaemonMsg> {
         self.shot_preview_vis = false;
         self.shot_preview.hide_instant();
-        park_surface(self.shot_preview_id, -1, Some((0, 18, 18, 0)), true)
+        Task::batch([
+            Task::done(DaemonMsg::SizeChange {
+                id: self.shot_preview_id,
+                size: (1, 1),
+            }),
+            park_surface(self.shot_preview_id, -1, Some((0, 18, 18, 0)), true),
+        ])
     }
 
     fn run_shot_action(&mut self, action: ShotAction) -> Task<DaemonMsg> {
@@ -1009,7 +1047,13 @@ impl WibuUiDaemon {
     fn hide_osd(&mut self) -> Task<DaemonMsg> {
         self.osd_vis = false;
         self.osd_cache.clear();
-        park_surface(self.osd_id, -1, Some((0, 0, 0, 0)), false)
+        Task::batch([
+            Task::done(DaemonMsg::SizeChange {
+                id: self.osd_id,
+                size: (1, 1),
+            }),
+            park_surface(self.osd_id, -1, Some((0, 0, 0, 0)), false),
+        ])
     }
 
     fn refresh_active_icon(&mut self) {
@@ -1412,7 +1456,7 @@ impl WibuUiDaemon {
                             self.refresh_active_icon();
                             tasks.push(show_surface(
                                 self.bar_id,
-                                Layer::Top,
+                                Layer::Overlay,
                                 KeyboardInteractivity::OnDemand,
                                 (BAR_SZ.0, BAR_POPUP_H),
                                 52,
@@ -1494,7 +1538,9 @@ impl WibuUiDaemon {
                             if self.shot_vis { tasks.push(self.hide_shot()); }
                             if self.shot_preview_vis { tasks.push(self.hide_shot_preview()); }
                             if self.osd_vis { tasks.push(self.hide_osd()); }
-                            if self.bar_vis { tasks.push(self.hide_bar()); }
+                            if self.bar_popup_anim.is_active() {
+                                tasks.push(self.handle_view_action(ViewAction::CloseBarPopup));
+                            }
                         }
                         Some("launcher") if self.launcher_vis => tasks.push(self.hide_launcher()),
                         Some("control" | "hub" | "phone") if self.hub_vis => tasks.push(self.hide_hub()),
@@ -3515,6 +3561,94 @@ impl WibuUiDaemon {
                 title: None,
                 value: None,
             })),
+            ViewAction::OpenHubNet => self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                panel: "control".into(),
+                title: Some("net".into()),
+                value: None,
+            })),
+            ViewAction::AdjustVolume(delta) => {
+                let next = (self.extras.volume_pct as i16 + i16::from(delta)).clamp(0, 150) as u8;
+                self.extras.volume_pct = next;
+                self.extras.volume_muted = next == 0;
+                let pct_str = format!("{next}%");
+                let osd = self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                    panel: "osd".into(),
+                    title: Some("Volume".into()),
+                    value: Some(next),
+                }));
+                let set = Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let _ = Command::new("wpctl")
+                                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
+                                .status();
+                            let _ = Command::new("wpctl")
+                                .args(["set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", &pct_str])
+                                .status();
+                            gather_extras()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::ExtrasLoaded,
+                );
+                Task::batch([osd, set])
+            }
+            ViewAction::ToggleSpeakerMute => {
+                let next_muted = !self.extras.volume_muted;
+                self.extras.volume_muted = next_muted;
+                let osd = self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                    panel: "osd".into(),
+                    title: Some(if next_muted { "Mute".into() } else { "Volume".into() }),
+                    value: Some(if next_muted { 0 } else { self.extras.volume_pct }),
+                }));
+                let set = Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| {
+                            let _ = Command::new("wpctl")
+                                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+                                .status();
+                            gather_extras()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::ExtrasLoaded,
+                );
+                Task::batch([osd, set])
+            }
+            ViewAction::AdjustBrightness(delta) => {
+                let next = (self.laptop.backlight.percent + i64::from(delta)).clamp(5, 100) as u8;
+                self.laptop.backlight.percent = i64::from(next);
+                let osd = self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                    panel: "osd".into(),
+                    title: Some("Brightness".into()),
+                    value: Some(next),
+                }));
+                let set = Task::perform(
+                    async move {
+                        let _ = rpc(&Request::LaptopSetBrightness { percent: next });
+                        fetch_all_sync()
+                    },
+                    |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
+                );
+                Task::batch([osd, set])
+            }
+            ViewAction::StepWorkspace(delta) => {
+                if self.niri.workspaces.is_empty() {
+                    return Task::none();
+                }
+                let cur = self
+                    .niri
+                    .workspaces
+                    .iter()
+                    .position(|w| w.is_focused || w.is_active)
+                    .unwrap_or(0);
+                let len = self.niri.workspaces.len() as isize;
+                let next_idx = ((cur as isize + isize::from(delta)).rem_euclid(len)) as usize;
+                let target_id = self.niri.workspaces[next_idx].id;
+                self.handle_view_action(ViewAction::FocusWorkspace(target_id))
+            }
             ViewAction::OpenPowerMenu => {
                 self.update(DaemonMsg::IpcRequest(Request::UiShow {
                     panel: "powermenu".into(),
@@ -3624,6 +3758,8 @@ impl WibuUiDaemon {
                     popup_y: pop_y,
                     popup_progress: pop_prog,
                     audio: &self.audio,
+                    caffeine_on: self.extras.caffeine_on,
+                    night_light_on: self.extras.night_light_on,
                     media_eq_open: self.media_eq_open,
                     media_eq_tab: self.media_eq_tab,
                     media_preset_query: &self.media_preset_query,
@@ -3687,19 +3823,11 @@ fn theme_watch_stream() -> impl iced::futures::Stream<Item = DaemonMsg> {
                     std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
                         .join(".cache")
                 });
-            let paths = [
-                cache.join("wibu-shell/matugen/colors.json"),
-                cache.join("sekaipop/matugen/colors.json"),
-            ];
-            let sample = || -> [Option<std::time::SystemTime>; 2] {
-                [
-                    std::fs::metadata(&paths[0]).ok().and_then(|m| m.modified().ok()),
-                    std::fs::metadata(&paths[1]).ok().and_then(|m| m.modified().ok()),
-                ]
-            };
+            let path = cache.join("wibu-shell/matugen/colors.json");
+            let sample = || std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
             let mut last = sample();
             loop {
-                tokio::time::sleep(Duration::from_millis(650)).await;
+                tokio::time::sleep(Duration::from_millis(1000)).await;
                 let now = sample();
                 if now != last {
                     last = now;

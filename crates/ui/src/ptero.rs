@@ -82,22 +82,12 @@ pub fn config_path() -> PathBuf {
     config_dir().join("wibu-shell").join("pterodactyl.json")
 }
 
-fn legacy_config_path() -> PathBuf {
-    config_dir().join("sekaipop").join("pterodactyl.json")
-}
-
-/// Loads `~/.config/wibu-shell/pterodactyl.json`, migrating the legacy SekaiPop file once.
+/// Loads `~/.config/wibu-shell/pterodactyl.json`.
 pub fn load_config() -> PteroConfig {
     let path = config_path();
     if let Ok(raw) = std::fs::read_to_string(&path)
         && let Ok(cfg) = serde_json::from_str::<PteroConfig>(&raw)
     {
-        return cfg;
-    }
-    if let Ok(raw) = std::fs::read_to_string(legacy_config_path())
-        && let Ok(cfg) = serde_json::from_str::<PteroConfig>(&raw)
-    {
-        let _ = save_config(&cfg);
         return cfg;
     }
     PteroConfig::default()

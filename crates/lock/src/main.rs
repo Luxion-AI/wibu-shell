@@ -5,7 +5,7 @@ use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::widget::{Space, button, column, container, image, row, stack, text};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Point, Radians,
-    Rectangle, Shadow, Subscription, Task, Vector, mouse,
+    Rectangle, Shadow, Size, Subscription, Task, Vector, mouse,
 };
 use iced_sessionlock::application;
 use iced_sessionlock::settings::Settings;
@@ -375,32 +375,7 @@ impl LockApp {
     }
 
     fn view(&self, _window: iced::window::Id) -> Element<'_, Message> {
-        let p = &self.palette;
-        let primary = hex_color(&p.primary);
-        let secondary = hex_color(&p.secondary);
-        let tertiary = hex_color(&p.tertiary);
-        let bg = hex_color(&p.bg);
-        let surface = hex_color(&p.surface);
-        let surface_hi = hex_color(&p.surface_high);
-        let on_primary = hex_color(&p.on_primary);
-        let on_bg = hex_color(&p.fg);
-
-        let panel_bg = Color {
-            a: 0.90,
-            ..mix_color(surface, bg, 0.35)
-        };
-        let panel_edge = Color {
-            a: 0.50,
-            ..mix_color(primary, Color::WHITE, 0.45)
-        };
-        let cap_bg = Color {
-            a: 0.80,
-            ..mix_color(bg, surface, 0.25)
-        };
-        let paper = mix_color(Color::from_rgb8(249, 251, 253), primary, 0.06);
-        let ink_dark = mix_color(bg, Color::from_rgb8(18, 22, 32), 0.55);
-        let well_bg = mix_color(bg, surface_hi, 0.20);
-        let err_rose = Color::from_rgb8(242, 92, 128);
+        let c = LockPalette::from_theme(&self.palette);
 
         // 1. Background layer (wallpaper or rich adaptive gradient)
         let backdrop: Element<'_, Message> = if let Some(handle) = &self.wallpaper {
@@ -416,9 +391,9 @@ impl LockApp {
                 .style(move |_| container::Style {
                     background: Some(Background::Gradient(Gradient::Linear(
                         iced::gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_4))
-                            .add_stop(0.0, mix_color(bg, primary, 0.24))
-                            .add_stop(0.6, bg)
-                            .add_stop(1.0, mix_color(bg, tertiary, 0.20)),
+                            .add_stop(0.0, mix_color(c.surface, c.accent_cyan, 0.24))
+                            .add_stop(0.6, c.surface)
+                            .add_stop(1.0, mix_color(c.surface, c.accent_alt, 0.22)),
                     ))),
                     ..Default::default()
                 })
@@ -427,33 +402,33 @@ impl LockApp {
 
         // 2. Scrim + soft drifting 4-pointed sparkles canvas
         let scrim_canvas: Element<'_, Message> = Canvas::new(LockAtmosphere {
-            primary,
-            tertiary,
+            primary: c.accent_mint,
+            tertiary: c.accent_alt,
             phase: self.sparkle_t,
         })
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
 
-        // 3. Left Enamel Side Panel (User tab with halftone + Now Playing + Lock-safe power)
-        let avatar_badge: Element<'_, Message> = if let Some(handle) = &self.avatar {
+        // 3. Left Dark-Enamel Side Panel (SekaiPlate User Card + Glossy Now Playing + Power Deck)
+        let avatar_inner: Element<'_, Message> = if let Some(handle) = &self.avatar {
             container(
                 image(handle.clone())
-                    .width(52)
-                    .height(52)
+                    .width(50)
+                    .height(50)
                     .content_fit(ContentFit::Cover),
             )
-            .width(56)
-            .height(56)
+            .width(54)
+            .height(54)
             .align_x(Alignment::Center)
             .align_y(Alignment::Center)
             .clip(true)
             .style(move |_| container::Style {
-                background: Some(Background::Color(Color::WHITE)),
+                background: Some(Background::Color(c.chip_fill)),
                 border: Border {
-                    color: Color::WHITE,
-                    width: 2.5,
-                    radius: 28.0.into(),
+                    color: c.ring_white,
+                    width: 2.2,
+                    radius: 27.0.into(),
                 },
                 ..Default::default()
             })
@@ -462,49 +437,77 @@ impl LockApp {
             container(
                 text("\u{E7FD}")
                     .font(MS_FONT)
-                    .size(30)
-                    .color(ink_dark),
+                    .size(28)
+                    .color(c.accent_mint),
             )
-            .width(56)
-            .height(56)
+            .width(54)
+            .height(54)
             .align_x(Alignment::Center)
             .align_y(Alignment::Center)
             .style(move |_| container::Style {
-                background: Some(Background::Color(Color::WHITE)),
+                background: Some(Background::Color(c.chip_fill)),
                 border: Border {
-                    color: Color::WHITE,
-                    width: 2.0,
-                    radius: 28.0.into(),
+                    color: c.ring_white,
+                    width: 2.2,
+                    radius: 27.0.into(),
                 },
                 ..Default::default()
             })
             .into()
         };
 
-        let user_tab = container(stack![
-            Canvas::new(HalftoneCanvas {
-                dot_color: Color {
-                    a: 0.24,
-                    ..mix_color(primary, ink_dark, 0.50)
+        let avatar_badge = container(avatar_inner)
+            .padding(1.8)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.line)),
+                border: Border {
+                    color: c.line,
+                    width: 1.4,
+                    radius: 29.0.into(),
                 },
-            })
-            .width(Length::Fill)
-            .height(Length::Fill),
+                shadow: Shadow {
+                    color: c.line_shadow,
+                    offset: Vector::new(0.0, 2.5),
+                    blur_radius: 0.0,
+                },
+                ..Default::default()
+            });
+
+        let session_tag = container(
+            row![
+                diamond_badge(7.0, c.accent_mint, c.line),
+                text("LOCKED")
+                    .font(BOLD_FONT)
+                    .size(10)
+                    .color(c.ink),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([3, 9])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c.chip_fill)),
+            border: Border {
+                color: c.ring_white,
+                width: 1.2,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        });
+
+        let user_tab = sekai_plate(
             container(
                 row![
                     Space::new().width(Length::Fill),
                     column![
                         text(&self.username)
                             .font(BOLD_FONT)
-                            .size(24)
-                            .color(on_primary),
-                        text("Screen locked")
-                            .font(MED_FONT)
-                            .size(13)
-                            .color(Color { a: 0.80, ..on_primary }),
+                            .size(23)
+                            .color(c.on_accent),
+                        session_tag,
                     ]
                     .align_x(Alignment::End)
-                    .spacing(2),
+                    .spacing(4),
                     avatar_badge,
                 ]
                 .align_y(Alignment::Center)
@@ -512,35 +515,28 @@ impl LockApp {
             )
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding([12, 16])
-            .align_y(Alignment::Center),
-        ])
-        .width(Length::Fill)
-        .height(92)
-        .clip(true)
-        .style(move |_| container::Style {
-            background: Some(Background::Gradient(Gradient::Linear(
-                iced::gradient::Linear::new(Radians(0.4))
-                    .add_stop(0.0, mix_color(primary, Color::WHITE, 0.14))
-                    .add_stop(1.0, primary),
-            ))),
-            border: Border {
-                color: Color { a: 0.45, ..Color::WHITE },
-                width: 1.5,
-                radius: 18.0.into(),
-            },
-            ..Default::default()
-        });
+            .padding([8, 14])
+            .align_y(Alignment::Center)
+            .into(),
+            96.0,
+            c.accent_mint,
+            c.accent_cyan,
+            18.0,
+            c,
+        );
 
         let mut side_col = column![user_tab].spacing(12);
 
         if self.media.present {
-            side_col = side_col.push(dotted_rule(panel_edge));
+            side_col = side_col.push(dotted_rule(Color {
+                a: 0.45,
+                ..c.surface_divider
+            }));
             let play_glyph = if self.media.playing { "\u{E034}" } else { "\u{E037}" };
-            let media_btn = button(
-                container(text(play_glyph).font(MS_FONT).size(20).color(on_primary))
-                    .width(38)
-                    .height(38)
+            let media_btn_inner = button(
+                container(text(play_glyph).font(MS_FONT).size(20).color(c.on_accent))
+                    .width(36)
+                    .height(36)
                     .align_x(Alignment::Center)
                     .align_y(Alignment::Center),
             )
@@ -550,18 +546,35 @@ impl LockApp {
                 let hover = matches!(status, button::Status::Hovered);
                 button::Style {
                     background: Some(Background::Color(if hover {
-                        mix_color(primary, Color::WHITE, 0.18)
+                        mix_color(c.accent_mint, Color::WHITE, 0.16)
                     } else {
-                        primary
+                        c.accent_mint
                     })),
                     border: Border {
-                        color: Color { a: 0.35, ..Color::WHITE },
-                        width: 1.0,
-                        radius: 19.0.into(),
+                        color: c.ring_white,
+                        width: 1.8,
+                        radius: 18.0.into(),
                     },
                     ..Default::default()
                 }
             });
+
+            let media_btn = container(media_btn_inner)
+                .padding(1.6)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.line)),
+                    border: Border {
+                        color: c.line,
+                        width: 1.2,
+                        radius: 20.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: c.line_shadow,
+                        offset: Vector::new(0.0, 2.0),
+                        blur_radius: 0.0,
+                    },
+                    ..Default::default()
+                });
 
             let artist_str = if self.media.artist.is_empty() {
                 "Now playing".to_string()
@@ -570,27 +583,42 @@ impl LockApp {
             };
             let title_str = truncate_chars(&self.media.title, 24);
 
-            side_col = side_col.push(
+            let media_tile = container(
                 row![
                     media_btn,
                     column![
-                        text(title_str).font(BOLD_FONT).size(15).color(on_bg),
+                        text(title_str).font(BOLD_FONT).size(14).color(c.ink),
                         text(artist_str)
                             .font(MED_FONT)
                             .size(12)
-                            .color(Color { a: 0.72, ..on_bg }),
+                            .color(c.ink_sub),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
                 ]
                 .align_y(Alignment::Center)
-                .spacing(12)
-                .padding([2, 6]),
-            );
+                .spacing(12),
+            )
+            .width(Length::Fill)
+            .padding([10, 12])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.surface_tile)),
+                border: Border {
+                    color: c.surface_divider,
+                    width: 1.2,
+                    radius: 14.0.into(),
+                },
+                ..Default::default()
+            });
+
+            side_col = side_col.push(media_tile);
         }
 
         // Lock-safe power row inside side panel
-        side_col = side_col.push(dotted_rule(panel_edge));
+        side_col = side_col.push(dotted_rule(Color {
+            a: 0.45,
+            ..c.surface_divider
+        }));
         let confirm_reboot = matches!(
             &self.confirm_power,
             Some((PowerConfirm::Reboot, at)) if at.elapsed() <= Duration::from_secs(4)
@@ -604,27 +632,21 @@ impl LockApp {
             "\u{E51C}",
             "Sleep",
             false,
-            surface_hi,
-            err_rose,
-            on_bg,
+            c,
             Message::PowerSleep,
         );
         let reboot_btn = lock_power_btn(
             "\u{E5D5}",
             if confirm_reboot { "Confirm" } else { "Reboot" },
             confirm_reboot,
-            surface_hi,
-            err_rose,
-            on_bg,
+            c,
             Message::PowerClick(PowerConfirm::Reboot),
         );
         let off_btn = lock_power_btn(
             "\u{E8AC}",
             if confirm_poweroff { "Confirm" } else { "Power" },
             confirm_poweroff,
-            surface_hi,
-            err_rose,
-            on_bg,
+            c,
             Message::PowerClick(PowerConfirm::Poweroff),
         );
 
@@ -638,96 +660,97 @@ impl LockApp {
             .width(Length::Fill)
             .padding(14)
             .style(move |_| container::Style {
-                background: Some(Background::Color(panel_bg)),
+                background: Some(Background::Color(Color {
+                    a: 0.94,
+                    ..c.surface
+                })),
                 border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.88),
+                    color: c.ring_white,
                     width: 2.2,
-                    radius: 24.0.into(),
+                    radius: 22.0.into(),
                 },
                 ..Default::default()
             });
 
         let sidebar = container(sidebar_inner)
-            .width(338)
-            .padding(2.4)
+            .width(346)
+            .padding(2.2)
             .style(move |_| container::Style {
-                background: Some(Background::Color(ink_dark)),
+                background: Some(Background::Color(c.line)),
                 border: Border {
-                    color: ink_dark,
-                    width: 2.0,
-                    radius: 26.0.into(),
+                    color: c.line,
+                    width: 1.8,
+                    radius: 24.0.into(),
                 },
                 shadow: Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+                    color: c.line_shadow,
                     offset: Vector::new(0.0, 6.0),
                     blur_radius: 0.0,
                 },
                 ..Default::default()
             });
 
-        // 4. Title Block (Date Band + Weather Pill + Huge Outlined Clock)
-        let date_band = container(
-            text(&self.clock.date_long)
-                .font(BOLD_FONT)
-                .size(26)
-                .color(Color::WHITE),
-        )
-        .padding([10, 26])
-        .style(move |_| container::Style {
-            background: Some(Background::Gradient(Gradient::Linear(
-                iced::gradient::Linear::new(Radians(std::f32::consts::FRAC_PI_2))
-                    .add_stop(0.0, Color { a: 0.78, ..mix_color(bg, primary, 0.30) })
-                    .add_stop(0.75, Color { a: 0.62, ..mix_color(bg, primary, 0.20) })
-                    .add_stop(1.0, Color { a: 0.0, ..bg }),
-            ))),
-            border: Border {
-                color: Color { a: 0.25, ..primary },
-                width: 1.0,
-                radius: 14.0.into(),
+        // 4. Title Block (Double-Outlined Date Pill + Weather Pill + StickerText Clock)
+        let date_band = enamel_pill(
+            row![
+                diamond_badge(10.0, c.accent_mint, c.line),
+                text(&self.clock.date_long)
+                    .font(BOLD_FONT)
+                    .size(21)
+                    .color(c.ink),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+            Color {
+                a: 0.92,
+                ..c.chip_fill
             },
-            ..Default::default()
-        });
+            [9, 20],
+            c,
+        );
 
         let mut date_row = row![date_band].spacing(12).align_y(Alignment::Center);
         if let Some(w) = &self.weather {
             let icon = weather_glyph(&w.kind);
-            let weather_pill = container(
+            let weather_pill = enamel_pill(
                 row![
-                    text(icon).font(MS_FONT).size(20).color(primary),
+                    text(icon).font(MS_FONT).size(20).color(c.accent_mint),
                     text(format!("{}  ·  {}", w.temp, w.label))
                         .font(BOLD_FONT)
                         .size(16)
-                        .color(Color::WHITE),
+                        .color(c.ink),
                 ]
                 .spacing(8)
-                .align_y(Alignment::Center),
-            )
-            .padding([10, 18])
-            .style(move |_| container::Style {
-                background: Some(Background::Color(cap_bg)),
-                border: Border {
-                    color: panel_edge,
-                    width: 1.5,
-                    radius: 22.0.into(),
+                .align_y(Alignment::Center)
+                .into(),
+                Color {
+                    a: 0.92,
+                    ..c.chip_fill
                 },
-                ..Default::default()
-            });
+                [9, 18],
+                c,
+            );
             date_row = date_row.push(weather_pill);
         }
 
-        let clock_glow_color = mix_color(primary, tertiary, 0.52);
         let clock_block: Element<'_, Message> = Canvas::new(OutlinedClockCanvas {
             value: self.clock.hhmm.clone(),
-            outline_col: clock_glow_color,
-            shadow_col: Color::from_rgba(0.03, 0.05, 0.09, 0.58),
+            fill_col: mix_color(c.number_fill, c.accent_cyan, 0.12),
+            ring_col: c.ring_white,
+            outline_col: c.line,
+            shadow_col: Color {
+                a: 0.88,
+                ..c.line_shadow
+            },
         })
-        .width(520.0)
-        .height(186.0)
+        .width(540.0)
+        .height(190.0)
         .into();
 
-        let title_col = column![date_row, clock_block].spacing(4);
+        let title_col = column![date_row, clock_block].spacing(6);
 
-        // 5. Top-Right Battery Capsule
+        // 5. Top-Right Double-Outlined Battery Capsule
         let top_right: Element<'_, Message> = if let Some((pct, charging)) = self.battery {
             let icon = if charging {
                 "\u{E1A3}"
@@ -739,68 +762,61 @@ impl LockApp {
                 "\u{E19C}"
             };
             let bat_col = if pct <= 20 && !charging {
-                err_rose
+                c.coral
             } else if charging {
-                primary
+                c.accent_mint
             } else {
-                Color::WHITE
+                c.ink
             };
-            container(
+            enamel_pill(
                 row![
-                    text(icon).font(MS_FONT).size(22).color(bat_col),
+                    text(icon).font(MS_FONT).size(21).color(bat_col),
                     text(format!("{pct}%"))
                         .font(BOLD_FONT)
-                        .size(19)
-                        .color(Color::WHITE),
+                        .size(18)
+                        .color(c.ink),
                 ]
                 .spacing(8)
-                .align_y(Alignment::Center),
-            )
-            .padding([10, 20])
-            .style(move |_| container::Style {
-                background: Some(Background::Color(cap_bg)),
-                border: Border {
-                    color: panel_edge,
-                    width: 1.5,
-                    radius: 24.0.into(),
+                .align_y(Alignment::Center)
+                .into(),
+                Color {
+                    a: 0.92,
+                    ..c.chip_fill
                 },
-                ..Default::default()
-            })
-            .into()
+                [9, 18],
+                c,
+            )
         } else {
             Space::new().width(0).height(0).into()
         };
 
-        // 6. Bottom-Left Locked Since Capsule
-        let locked_pill = container(
+        // 6. Bottom-Left Double-Outlined Locked Since Capsule
+        let locked_pill = enamel_pill(
             row![
-                text("\u{E897}").font(MS_FONT).size(18).color(primary),
+                text("\u{E897}").font(MS_FONT).size(18).color(c.accent_mint),
                 text(format!("Locked since {}", self.locked_since))
                     .font(BOLD_FONT)
-                    .size(16)
-                    .color(Color::WHITE),
+                    .size(15)
+                    .color(c.ink),
             ]
             .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .padding([11, 20])
-        .style(move |_| container::Style {
-            background: Some(Background::Color(cap_bg)),
-            border: Border {
-                color: panel_edge,
-                width: 1.5,
-                radius: 24.0.into(),
+            .align_y(Alignment::Center)
+            .into(),
+            Color {
+                a: 0.92,
+                ..c.chip_fill
             },
-            ..Default::default()
-        });
+            [10, 18],
+            c,
+        );
 
-        // 7. Bottom-Right Password & Unlock Pull-Buttons
+        // 7. Bottom-Right Dark-Enamel Password Deck & SekaiPlate Unlock Button
         let dot_colors = [
-            primary,
-            mix_color(secondary, Color::WHITE, 0.25),
-            mix_color(tertiary, Color::WHITE, 0.20),
-            mix_color(primary, Color::from_rgb8(255, 224, 130), 0.45),
-            mix_color(primary, Color::from_rgb8(255, 130, 178), 0.42),
+            c.accent_mint,
+            c.accent_cyan,
+            c.accent_alt,
+            c.pink,
+            c.yellow,
         ];
 
         let char_count = self.password.chars().count();
@@ -817,18 +833,18 @@ impl LockApp {
         if shown == 0 {
             dots_row = dots_row.push(
                 text(if self.checking {
-                    "Authenticating…"
+                    "Authenticating..."
                 } else {
-                    "Type password…"
+                    "Type password..."
                 })
                 .font(MED_FONT)
                 .size(14)
-                .color(Color { a: 0.48, ..Color::WHITE }),
+                .color(c.ink_sub),
             );
         } else {
             for idx in 0..shown {
                 let color_idx = (char_count - shown + idx) % dot_colors.len();
-                let c = dot_colors[color_idx];
+                let dc = dot_colors[color_idx];
                 let d_size = if idx + 1 == shown {
                     (16.0 * newest_pop).min(21.0)
                 } else {
@@ -838,11 +854,19 @@ impl LockApp {
                 dots_row = dots_row.push(
                     container(Space::new().width(d_size).height(d_size)).style(move |_| {
                         container::Style {
-                            background: Some(Background::Color(Color { a: dot_alpha, ..c })),
+                            background: Some(Background::Color(Color { a: dot_alpha, ..dc })),
                             border: Border {
-                                color: Color::from_rgba(1.0, 1.0, 1.0, 0.55 * dot_alpha),
-                                width: 1.5,
+                                color: Color {
+                                    a: 0.85 * dot_alpha,
+                                    ..c.ring_white
+                                },
+                                width: 1.6,
                                 radius: (d_size / 2.0).into(),
+                            },
+                            shadow: Shadow {
+                                color: c.line_shadow,
+                                offset: Vector::new(0.0, 1.5),
+                                blur_radius: 0.0,
                             },
                             ..Default::default()
                         }
@@ -860,9 +884,12 @@ impl LockApp {
             .style(move |_| {
                 if self.all_selected && shown > 0 {
                     container::Style {
-                        background: Some(Background::Color(Color { a: 0.35, ..primary })),
+                        background: Some(Background::Color(Color {
+                            a: 0.32,
+                            ..c.accent_cyan
+                        })),
                         border: Border {
-                            color: Color::from_rgba(1.0, 1.0, 1.0, 0.78),
+                            color: c.ring_white,
                             width: 1.5,
                             radius: 16.0.into(),
                         },
@@ -875,54 +902,79 @@ impl LockApp {
 
         let pw_well = container(dots_wrap)
             .width(Length::Fill)
-            .height(42)
+            .height(44)
             .align_x(Alignment::Center)
             .align_y(Alignment::Center)
             .style(move |_| container::Style {
-                background: Some(Background::Color(well_bg)),
+                background: Some(Background::Color(c.chip_fill)),
                 border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
-                    width: 1.0,
-                    radius: 21.0.into(),
+                    color: c.surface_divider,
+                    width: 1.3,
+                    radius: 22.0.into(),
                 },
                 ..Default::default()
             });
 
         let failed = self.failure.is_some();
-        let pw_pill = container(
-            column![
-                text(if self.checking { "Checking…" } else { "Password" })
-                    .font(BOLD_FONT)
-                    .size(22)
-                    .color(if failed { err_rose } else { ink_dark }),
-                pw_well,
-            ]
-            .spacing(8)
-            .align_x(Alignment::Center),
-        )
-        .width(440)
-        .height(104)
-        .padding([12, 22])
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(paper)),
-            border: Border {
-                color: if failed {
-                    err_rose
-                } else {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.90)
+        let pw_header = row![
+            diamond_badge(
+                9.0,
+                if failed { c.coral } else { c.accent_mint },
+                c.line,
+            ),
+            text(if self.checking {
+                "CHECKING..."
+            } else {
+                "PASSWORD"
+            })
+            .font(BOLD_FONT)
+            .size(14)
+            .color(if failed { c.coral } else { c.ink }),
+            Space::new().width(Length::Fill),
+            text(if shown > 0 { "ESC clear" } else { "PAM lock" })
+                .font(MED_FONT)
+                .size(11)
+                .color(c.ink_sub),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let pw_inner = container(column![pw_header, pw_well].spacing(9))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding([12, 18])
+            .align_y(Alignment::Center)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.95,
+                    ..c.surface
+                })),
+                border: Border {
+                    color: if failed { c.coral } else { c.ring_white },
+                    width: if failed { 2.8 } else { 2.2 },
+                    radius: 24.0.into(),
                 },
-                width: if failed { 3.5 } else { 2.0 },
-                radius: 40.0.into(),
-            },
-            shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
-                offset: Vector::new(0.0, 8.0),
-                blur_radius: 18.0,
-            },
-            ..Default::default()
-        });
+                ..Default::default()
+            });
+
+        let pw_pill = container(pw_inner)
+            .width(446)
+            .height(104)
+            .padding(2.2)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.line)),
+                border: Border {
+                    color: c.line,
+                    width: 1.8,
+                    radius: 26.0.into(),
+                },
+                shadow: Shadow {
+                    color: c.line_shadow,
+                    offset: Vector::new(0.0, 5.5),
+                    blur_radius: 0.0,
+                },
+                ..Default::default()
+            });
 
         let shake_x = self.shake_offset_x();
         let pw_shifted = container(pw_pill).padding(iced::Padding {
@@ -934,47 +986,58 @@ impl LockApp {
 
         let mut pw_stack = column![].spacing(10).align_x(Alignment::Start);
         if let Some(err) = &self.failure {
-            let bubble = container(
+            let bubble_inner = container(
                 row![
-                    text("\u{E002}").font(MS_FONT).size(18).color(Color::WHITE),
-                    text(err).font(BOLD_FONT).size(15).color(Color::WHITE),
+                    text("\u{E002}").font(MS_FONT).size(17).color(Color::WHITE),
+                    text(err).font(BOLD_FONT).size(14).color(Color::WHITE),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .padding([9, 18])
+            .padding([7, 15])
             .style(move |_| container::Style {
-                background: Some(Background::Color(err_rose)),
+                background: Some(Background::Color(c.coral)),
                 border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.55),
-                    width: 1.5,
+                    color: c.ring_white,
+                    width: 1.8,
                     radius: 14.0.into(),
-                },
-                shadow: Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
-                    offset: Vector::new(0.0, 4.0),
-                    blur_radius: 12.0,
                 },
                 ..Default::default()
             });
+            let bubble = container(bubble_inner)
+                .padding(1.8)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.line)),
+                    border: Border {
+                        color: c.line,
+                        width: 1.4,
+                        radius: 16.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: c.line_shadow,
+                        offset: Vector::new(0.0, 3.5),
+                        blur_radius: 0.0,
+                    },
+                    ..Default::default()
+                });
             pw_stack = pw_stack.push(container(bubble).padding(iced::Padding {
                 top: 0.0,
                 right: 0.0,
                 bottom: 0.0,
-                left: 24.0,
+                left: 16.0,
             }));
         }
         pw_stack = pw_stack.push(pw_shifted);
 
-        // Unlock pill
-        let enter_tag = container(text("Enter").font(BOLD_FONT).size(12).color(Color::WHITE))
-            .padding([3, 10])
+        // Unlock SekaiPlate button
+        let enter_tag = container(text("ENTER").font(BOLD_FONT).size(11).color(c.ink))
+            .padding([3, 9])
             .style(move |_| container::Style {
-                background: Some(Background::Color(err_rose)),
+                background: Some(Background::Color(c.chip_fill)),
                 border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 10.0.into(),
+                    color: c.ring_white,
+                    width: 1.3,
+                    radius: 9.0.into(),
                 },
                 ..Default::default()
             });
@@ -983,64 +1046,87 @@ impl LockApp {
             text(if self.checking { "\u{E9D0}" } else { "\u{E5C8}" })
                 .font(MS_FONT)
                 .size(24)
-                .color(primary),
+                .color(c.accent_mint),
         )
         .width(Length::Fill)
         .height(42)
         .align_x(Alignment::Center)
         .align_y(Alignment::Center)
         .style(move |_| container::Style {
-            background: Some(Background::Color(well_bg)),
+            background: Some(Background::Color(c.chip_fill)),
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
-                width: 1.0,
+                color: c.ring_white,
+                width: 1.5,
                 radius: 21.0.into(),
             },
             ..Default::default()
         });
 
-        let unlock_btn = button(
+        let unlock_inner = button(
             column![
                 row![
                     enter_tag,
-                    text("Unlock").font(BOLD_FONT).size(22).color(on_primary),
+                    text("Unlock").font(BOLD_FONT).size(21).color(c.on_accent),
                 ]
-                .spacing(10)
+                .spacing(9)
                 .align_y(Alignment::Center),
                 unlock_well,
             ]
             .spacing(8)
             .align_x(Alignment::Center),
         )
-        .width(248)
-        .height(104)
-        .padding([12, 20])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding([11, 18])
         .on_press(Message::Submit)
         .style(move |_, status| {
             let hover = matches!(status, button::Status::Hovered);
-            let bg_c = if hover {
-                mix_color(primary, Color::WHITE, 0.12)
+            let top = if hover {
+                mix_color(c.accent_mint, Color::WHITE, 0.14)
             } else {
-                primary
+                c.accent_mint
+            };
+            let bot = if hover {
+                mix_color(c.accent_cyan, Color::WHITE, 0.12)
+            } else {
+                c.accent_cyan
             };
             button::Style {
-                background: Some(Background::Color(bg_c)),
+                background: Some(Background::Gradient(Gradient::Linear(
+                    iced::gradient::Linear::new(Radians(std::f32::consts::PI))
+                        .add_stop(0.0, top)
+                        .add_stop(1.0, bot),
+                ))),
                 border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.65),
-                    width: 2.0,
-                    radius: 40.0.into(),
-                },
-                shadow: Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
-                    offset: Vector::new(0.0, 8.0),
-                    blur_radius: 18.0,
+                    color: c.ring_white,
+                    width: 2.2,
+                    radius: 24.0.into(),
                 },
                 ..Default::default()
             }
         });
 
+        let unlock_btn = container(unlock_inner)
+            .width(248)
+            .height(104)
+            .padding(2.2)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.line)),
+                border: Border {
+                    color: c.line,
+                    width: 1.8,
+                    radius: 26.0.into(),
+                },
+                shadow: Shadow {
+                    color: c.line_shadow,
+                    offset: Vector::new(0.0, 5.5),
+                    blur_radius: 0.0,
+                },
+                ..Default::default()
+            });
+
         let controls_row = row![pw_stack, unlock_btn]
-            .spacing(18)
+            .spacing(16)
             .align_y(Alignment::End);
 
         // Full foreground composition
@@ -1083,25 +1169,304 @@ impl LockApp {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct LockPalette {
+    surface: Color,
+    surface_tile: Color,
+    surface_divider: Color,
+    line: Color,
+    line_shadow: Color,
+    ring_white: Color,
+    chip_fill: Color,
+    accent_mint: Color,
+    accent_cyan: Color,
+    accent_alt: Color,
+    ink: Color,
+    ink_sub: Color,
+    number_fill: Color,
+    on_accent: Color,
+    pink: Color,
+    yellow: Color,
+    coral: Color,
+}
+
+impl LockPalette {
+    fn from_theme(p: &ThemePalette) -> Self {
+        let deep = hex_color(&p.deep);
+        let col_border = hex_color(&p.sticker_border);
+        let primary = hex_color(&p.primary);
+        let primary_cont = hex_color(&p.primary_cont);
+        let light_accent = hex_color(&p.light_accent);
+        let tertiary = hex_color(&p.tertiary);
+        let fg = hex_color(&p.fg);
+        let white = hex_color(&p.light_surface);
+
+        let surface = mix_color(deep, primary_cont, 0.20);
+        let surface_tile = mix_color(surface, primary_cont, 0.30);
+        let surface_divider = mix_color(surface, light_accent, 0.28);
+        let line_shadow = mix_color(deep, Color::BLACK, 0.48);
+        let ring_white = mix_color(white, col_border, 0.04);
+        let number_fill = mix_color(deep, Color::BLACK, 0.36);
+
+        Self {
+            surface,
+            surface_tile,
+            surface_divider,
+            line: col_border,
+            line_shadow,
+            ring_white,
+            chip_fill: mix_color(deep, col_border, 0.48),
+            accent_mint: light_accent,
+            accent_cyan: primary,
+            accent_alt: tertiary,
+            ink: fg,
+            ink_sub: Color { a: 0.68, ..fg },
+            number_fill,
+            on_accent: mix_color(deep, col_border, 0.35),
+            pink: Color::from_rgb8(255, 146, 192),
+            yellow: Color::from_rgb8(255, 224, 102),
+            coral: Color::from_rgb8(244, 108, 138),
+        }
+    }
+}
+
+fn enamel_pill<'a>(
+    content: Element<'a, Message>,
+    fill: Color,
+    pad: [u16; 2],
+    c: LockPalette,
+) -> Element<'a, Message> {
+    let inner = container(content).padding(pad).style(move |_| container::Style {
+        background: Some(Background::Color(fill)),
+        border: Border {
+            color: c.ring_white,
+            width: 1.8,
+            radius: 22.0.into(),
+        },
+        ..Default::default()
+    });
+    container(inner)
+        .padding(1.8)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c.line)),
+            border: Border {
+                color: c.line,
+                width: 1.5,
+                radius: 24.0.into(),
+            },
+            shadow: Shadow {
+                color: c.line_shadow,
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 0.0,
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn diamond_badge<'a>(size: f32, fill: Color, outline: Color) -> Element<'a, Message> {
+    Canvas::new(DiamondBadgeCanvas { fill, outline })
+        .width(size)
+        .height(size)
+        .into()
+}
+
+struct DiamondBadgeCanvas {
+    fill: Color,
+    outline: Color,
+}
+
+impl canvas::Program<Message> for DiamondBadgeCanvas {
+    type State = ();
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let cx = bounds.width * 0.5;
+        let cy = bounds.height * 0.5;
+        let r = (bounds.width.min(bounds.height) * 0.5 - 1.0).max(1.5);
+        let p = Path::new(|b| {
+            b.move_to(Point::new(cx, cy - r));
+            b.line_to(Point::new(cx + r, cy));
+            b.line_to(Point::new(cx, cy + r));
+            b.line_to(Point::new(cx - r, cy));
+            b.close();
+        });
+        frame.fill(&p, self.fill);
+        frame.stroke(&p, Stroke::default().with_width(1.2).with_color(self.outline));
+        vec![frame.into_geometry()]
+    }
+}
+
+fn sekai_plate<'a>(
+    content: Element<'a, Message>,
+    height: f32,
+    color_top: Color,
+    color_bot: Color,
+    corner_r: f32,
+    c: LockPalette,
+) -> Element<'a, Message> {
+    let bg_canvas: Element<'_, Message> = Canvas::new(SekaiPlateCanvas {
+        color_top,
+        color_bot,
+        corner_r,
+        dot_color: Color {
+            a: 0.16,
+            ..c.line
+        },
+        band_color: Color::from_rgba(1.0, 1.0, 1.0, 0.22),
+        line: c.line,
+        ring_white: c.ring_white,
+        shadow: c.line_shadow,
+    })
+    .width(Length::Fill)
+    .height(height)
+    .into();
+
+    let fg = container(content)
+        .width(Length::Fill)
+        .height(height)
+        .padding(iced::Padding {
+            top: 4.0,
+            right: 4.0,
+            bottom: 8.0,
+            left: 4.0,
+        });
+
+    stack![bg_canvas, fg]
+        .width(Length::Fill)
+        .height(height)
+        .into()
+}
+
+struct SekaiPlateCanvas {
+    color_top: Color,
+    color_bot: Color,
+    corner_r: f32,
+    dot_color: Color,
+    band_color: Color,
+    line: Color,
+    ring_white: Color,
+    shadow: Color,
+}
+
+impl canvas::Program<Message> for SekaiPlateCanvas {
+    type State = ();
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let w = bounds.width;
+        let h = (bounds.height - 4.0).max(12.0);
+        let r = self.corner_r.min(h * 0.45);
+
+        frame.fill(
+            &Path::rounded_rectangle(Point::new(0.0, 4.0), Size::new(w, h), r.into()),
+            self.shadow,
+        );
+        frame.fill(
+            &Path::rounded_rectangle(Point::ORIGIN, Size::new(w, h), r.into()),
+            self.line,
+        );
+        let i1 = 2.0;
+        let r1 = (r - i1).max(2.0);
+        frame.fill(
+            &Path::rounded_rectangle(
+                Point::new(i1, i1),
+                Size::new((w - i1 * 2.0).max(1.0), (h - i1 * 2.0).max(1.0)),
+                r1.into(),
+            ),
+            self.ring_white,
+        );
+        let i2 = 4.2;
+        let fw = (w - i2 * 2.0).max(1.0);
+        let fh = (h - i2 * 2.0).max(1.0);
+        let r2 = (r - i2).max(2.0);
+        let grad = canvas::Gradient::Linear(
+            canvas::gradient::Linear::new(Point::new(0.0, i2), Point::new(0.0, i2 + fh))
+                .add_stop(0.0, self.color_top)
+                .add_stop(1.0, self.color_bot),
+        );
+        frame.fill(
+            &Path::rounded_rectangle(Point::new(i2, i2), Size::new(fw, fh), r2.into()),
+            grad,
+        );
+
+        // Hexagonal halftone DotField fading from top-left
+        let spacing = 12.5;
+        let diag = (fw * fw + fh * fh).sqrt() * 0.90;
+        let mut row_i = 0usize;
+        let mut y = i2 + spacing * 0.5;
+        while y < i2 + fh - 2.0 {
+            let off = if row_i % 2 == 1 { spacing * 0.5 } else { 0.0 };
+            row_i += 1;
+            let mut x = i2 + spacing * 0.5 + off;
+            while x < i2 + fw - 2.0 {
+                let dx = x - i2;
+                let dy = y - i2;
+                let t = 1.0 - (dx * dx + dy * dy).sqrt() / diag;
+                if t > 0.08 {
+                    let rad = 3.0 * t;
+                    if rad >= 0.65 {
+                        frame.fill(&Path::circle(Point::new(x, y), rad), self.dot_color);
+                    }
+                }
+                x += spacing;
+            }
+            y += spacing * 0.866;
+        }
+
+        // Signature two slanted stage-light glossy bands
+        let skew = fh * 0.22;
+        let max_x = i2 + fw - 3.0;
+        for (bx, bw) in [(i2 + fw * 0.44, 38.0_f32), (i2 + fw * 0.44 + 48.0, 16.0_f32)] {
+            let x_tl = (bx + skew).min(max_x);
+            let x_tr = (bx + bw + skew).min(max_x);
+            let x_br = (bx + bw).min(max_x);
+            let x_bl = bx.min(max_x);
+            if x_tr > x_tl + 1.0 && x_br > x_bl + 1.0 {
+                let band = Path::new(|b| {
+                    b.move_to(Point::new(x_tl, i2));
+                    b.line_to(Point::new(x_tr, i2));
+                    b.line_to(Point::new(x_br, i2 + fh));
+                    b.line_to(Point::new(x_bl, i2 + fh));
+                    b.close();
+                });
+                frame.fill(&band, self.band_color);
+            }
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
 fn lock_power_btn<'a>(
     glyph: &'a str,
     label: &'a str,
     armed: bool,
-    surface_hi: Color,
-    err_rose: Color,
-    on_bg: Color,
+    c: LockPalette,
     msg: Message,
 ) -> Element<'a, Message> {
-    button(
+    let inner = button(
         row![
             text(glyph)
                 .font(MS_FONT)
                 .size(16)
-                .color(if armed { Color::WHITE } else { on_bg }),
+                .color(if armed { Color::WHITE } else { c.accent_mint }),
             text(label)
                 .font(BOLD_FONT)
                 .size(12)
-                .color(if armed { Color::WHITE } else { on_bg }),
+                .color(if armed { Color::WHITE } else { c.ink }),
         ]
         .spacing(5)
         .align_y(Alignment::Center),
@@ -1112,26 +1477,48 @@ fn lock_power_btn<'a>(
     .style(move |_, status| {
         let hover = matches!(status, button::Status::Hovered);
         let fill = if armed {
-            err_rose
+            c.coral
         } else if hover {
-            mix_color(surface_hi, Color::WHITE, 0.14)
+            mix_color(c.chip_fill, c.accent_cyan, 0.22)
         } else {
-            Color {
-                a: 0.78,
-                ..surface_hi
-            }
+            c.chip_fill
         };
         button::Style {
             background: Some(Background::Color(fill)),
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, if armed { 0.55 } else { 0.16 }),
-                width: 1.0,
+                color: if armed || hover {
+                    c.ring_white
+                } else {
+                    Color {
+                        a: 0.45,
+                        ..c.ring_white
+                    }
+                },
+                width: 1.5,
                 radius: 13.0.into(),
             },
             ..Default::default()
         }
-    })
-    .into()
+    });
+
+    container(inner)
+        .width(Length::Fill)
+        .padding(1.4)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c.line)),
+            border: Border {
+                color: c.line,
+                width: 1.2,
+                radius: 14.5.into(),
+            },
+            shadow: Shadow {
+                color: c.line_shadow,
+                offset: Vector::new(0.0, 2.5),
+                blur_radius: 0.0,
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 fn dotted_rule<'a>(color: Color) -> Element<'a, Message> {
@@ -1166,55 +1553,10 @@ impl canvas::Program<Message> for DottedRuleCanvas {
     }
 }
 
-struct HalftoneCanvas {
-    dot_color: Color,
-}
-
-impl canvas::Program<Message> for HalftoneCanvas {
-    type State = ();
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &iced::Renderer,
-        _theme: &iced::Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let cols = 8;
-        let rows = 7;
-        let cell = 11.0;
-        for r in 0..rows {
-            for c in 0..cols {
-                let k = 1.0 - (c as f32 + r as f32 * 0.55) / cols as f32;
-                if k > 0.14 {
-                    let rad = cell * k * 0.44;
-                    let cx = 8.0 + c as f32 * cell + ((r % 2) as f32) * cell * 0.5;
-                    let cy = 6.0 + r as f32 * cell;
-                    frame.fill(&Path::circle(Point::new(cx, cy), rad), self.dot_color);
-                }
-            }
-        }
-        // Signature two slanted stage-light glossy bands
-        let band_col = Color::from_rgba(1.0, 1.0, 1.0, 0.20);
-        let h = bounds.height;
-        let skew = h * 0.22;
-        for (bx, bw) in [(bounds.width * 0.44, 38.0_f32), (bounds.width * 0.44 + 48.0, 16.0_f32)] {
-            let p = Path::new(|b| {
-                b.move_to(Point::new(bx + skew, 0.0));
-                b.line_to(Point::new(bx + bw + skew, 0.0));
-                b.line_to(Point::new(bx + bw, h));
-                b.line_to(Point::new(bx, h));
-                b.close();
-            });
-            frame.fill(&p, band_col);
-        }
-        vec![frame.into_geometry()]
-    }
-}
-
 struct OutlinedClockCanvas {
     value: String,
+    fill_col: Color,
+    ring_col: Color,
     outline_col: Color,
     shadow_col: Color,
 }
@@ -1230,44 +1572,39 @@ impl canvas::Program<Message> for OutlinedClockCanvas {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let base_x = 12.0;
-        let base_y = bounds.height * 0.5;
-        let sz = 162.0;
-        let outline_r = 6.5;
+        let base_x = 14.0;
+        let base_y = bounds.height * 0.5 - 3.0;
+        let sz = 156.0;
+        let ring_r = 4.5;
+        let outline_r = 9.2;
 
-        // 1. Soft drop shadow
-        frame.fill_text(canvas::Text {
-            content: self.value.clone(),
-            position: Point::new(base_x + 6.0, base_y + 9.0),
-            color: self.shadow_col,
-            size: sz.into(),
-            font: BOLD_FONT,
-            align_x: iced::alignment::Horizontal::Left.into(),
-            align_y: iced::alignment::Vertical::Center,
-            ..Default::default()
-        });
+        let stamp = |frame: &mut canvas::Frame, cx: f32, cy: f32, rad: f32, steps: usize, col: Color| {
+            for i in 0..steps {
+                let a = (i as f32) * std::f32::consts::TAU / (steps as f32);
+                frame.fill_text(canvas::Text {
+                    content: self.value.clone(),
+                    position: Point::new(cx + a.cos() * rad, cy + a.sin() * rad),
+                    color: col,
+                    size: sz.into(),
+                    font: BOLD_FONT,
+                    align_x: iced::alignment::Horizontal::Left.into(),
+                    align_y: iced::alignment::Vertical::Center,
+                    ..Default::default()
+                });
+            }
+        };
 
-        // 2. 14-point crisp SekaiPop glowing halo outline
-        let steps = 14usize;
-        for i in 0..steps {
-            let a = (i as f32) * std::f32::consts::TAU / (steps as f32);
-            frame.fill_text(canvas::Text {
-                content: self.value.clone(),
-                position: Point::new(base_x + a.cos() * outline_r, base_y + a.sin() * outline_r),
-                color: self.outline_col,
-                size: sz.into(),
-                font: BOLD_FONT,
-                align_x: iced::alignment::Horizontal::Left.into(),
-                align_y: iced::alignment::Vertical::Center,
-                ..Default::default()
-            });
-        }
-
-        // 3. Pure white foreground face
+        // 1. Hard diagonal SekaiPop offset drop shadow
+        stamp(&mut frame, base_x + 5.5, base_y + 8.5, outline_r, 10, self.shadow_col);
+        // 2. Thick outer dark enamel rim
+        stamp(&mut frame, base_x, base_y, outline_r, 16, self.outline_col);
+        // 3. Crisp white inner sticker ring
+        stamp(&mut frame, base_x, base_y, ring_r, 12, self.ring_col);
+        // 4. Bold dark enamel sticker face
         frame.fill_text(canvas::Text {
             content: self.value.clone(),
             position: Point::new(base_x, base_y),
-            color: Color::WHITE,
+            color: self.fill_col,
             size: sz.into(),
             font: BOLD_FONT,
             align_x: iced::alignment::Horizontal::Left.into(),
@@ -1408,36 +1745,31 @@ fn send_rpc(req: &Request) -> Option<Response> {
 
 fn load_palette_fallback() -> ThemePalette {
     let home = std::env::var("HOME").unwrap_or_default();
-    for rel in [
-        ".cache/wibu-shell/matugen/colors.json",
-        ".cache/sekaipop/matugen/colors.json",
-    ] {
-        let p = PathBuf::from(&home).join(rel);
-        if let Ok(raw) = std::fs::read_to_string(&p)
-            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
-        {
-            let get = |k: &str, d: &str| {
-                v.get("colors")
-                    .and_then(|c| c.get(k))
-                    .and_then(|x| x.get("dark").or(Some(x)))
-                    .and_then(|x| x.as_str())
-                    .unwrap_or(d)
-                    .to_string()
-            };
-            let def = ThemePalette::default();
-            return ThemePalette {
-                primary: get("primary", &def.primary),
-                on_primary: get("on_primary", &def.on_primary),
-                primary_cont: get("primary_container", &def.primary_cont),
-                secondary: get("secondary", &def.secondary),
-                tertiary: get("tertiary", &def.tertiary),
-                bg: get("background", &def.bg),
-                surface: get("surface", &def.surface),
-                surface_high: get("surface_container_high", &def.surface_high),
-                fg: get("on_background", &def.fg),
-                ..def
-            };
-        }
+    let p = PathBuf::from(&home).join(".cache/wibu-shell/matugen/colors.json");
+    if let Ok(raw) = std::fs::read_to_string(&p)
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        let get = |k: &str, d: &str| {
+            v.get("colors")
+                .and_then(|c| c.get(k))
+                .and_then(|x| x.get("dark").or(Some(x)))
+                .and_then(|x| x.as_str())
+                .unwrap_or(d)
+                .to_string()
+        };
+        let def = ThemePalette::default();
+        return ThemePalette {
+            primary: get("primary", &def.primary),
+            on_primary: get("on_primary", &def.on_primary),
+            primary_cont: get("primary_container", &def.primary_cont),
+            secondary: get("secondary", &def.secondary),
+            tertiary: get("tertiary", &def.tertiary),
+            bg: get("background", &def.bg),
+            surface: get("surface", &def.surface),
+            surface_high: get("surface_container_high", &def.surface_high),
+            fg: get("on_background", &def.fg),
+            ..def
+        };
     }
     ThemePalette::default()
 }
@@ -1464,18 +1796,14 @@ fn detect_wallpaper_path() -> Option<PathBuf> {
 
 fn detect_avatar_path() -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var("HOME").ok()?);
-    for dir in [
-        home.join(".local/share/wibu-shell"),
-        home.join(".local/share/sekaipop"),
-    ] {
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for ent in rd.flatten() {
-                let name = ent.file_name().to_string_lossy().to_string();
-                if name.starts_with("avatar")
-                    && (name.ends_with(".jpg") || name.ends_with(".png") || name.ends_with(".webp"))
-                {
-                    return Some(ent.path());
-                }
+    let dir = home.join(".local/share/wibu-shell");
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for ent in rd.flatten() {
+            let name = ent.file_name().to_string_lossy().to_string();
+            if name.starts_with("avatar")
+                && (name.ends_with(".jpg") || name.ends_with(".png") || name.ends_with(".webp"))
+            {
+                return Some(ent.path());
             }
         }
     }
@@ -1596,17 +1924,53 @@ fn mix_color(a: Color, b: Color, t: f32) -> Color {
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     let mut out = String::new();
-    for (i, ch) in s.chars().enumerate() {
-        if i >= max_chars {
+    let mut count = 0usize;
+    for ch in s.chars() {
+        let cp = ch as u32;
+        if (0xFE00..=0xFE0F).contains(&cp)
+            || cp == 0x200D
+            || (0x2600..=0x27BF).contains(&cp)
+            || (0x1F000..=0x1FFFF).contains(&cp)
+        {
+            continue;
+        }
+        if count >= max_chars {
             out.push('…');
             break;
         }
         out.push(ch);
+        count += 1;
     }
-    out
+    out.trim().to_string()
 }
 
 fn main() -> Result<(), iced_sessionlock::Error> {
+    // Keep Optimus dGPU asleep & cut ~115 MB NVIDIA Vulkan RAM overhead on hybrid laptops.
+    if std::env::var_os("WGPU_POWER_PREF").is_none() {
+        unsafe {
+            std::env::set_var("WGPU_POWER_PREF", "low");
+        }
+    }
+    if std::env::var_os("VK_DRIVER_FILES").is_none()
+        && std::env::var_os("VK_ICD_FILENAMES").is_none()
+        && std::path::Path::new("/usr/share/vulkan/icd.d/intel_icd.json").exists()
+        && std::path::Path::new("/usr/share/vulkan/icd.d/nvidia_icd.json").exists()
+    {
+        unsafe {
+            std::env::set_var("VK_DRIVER_FILES", "/usr/share/vulkan/icd.d/intel_icd.json");
+        }
+    }
+    if std::env::var_os("__EGL_VENDOR_LIBRARY_FILENAMES").is_none()
+        && std::path::Path::new("/usr/share/glvnd/egl_vendor.d/50_mesa.json").exists()
+        && std::path::Path::new("/usr/share/glvnd/egl_vendor.d/10_nvidia.json").exists()
+    {
+        unsafe {
+            std::env::set_var(
+                "__EGL_VENDOR_LIBRARY_FILENAMES",
+                "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
+            );
+        }
+    }
     let mut args = std::env::args().skip(1);
     if let Some(arg) = args.next() {
         match arg.as_str() {

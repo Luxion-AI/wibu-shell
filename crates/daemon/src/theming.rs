@@ -153,7 +153,7 @@ pub fn load_palette_from(path: &Path) -> ThemePalette {
     let dark_flag = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state"))
-        .join("sekaipop/dark");
+        .join("wibu-shell/dark");
     let is_dark = fs::read_to_string(dark_flag)
         .map(|s| s.trim().eq_ignore_ascii_case("on"))
         .unwrap_or(true);
@@ -190,11 +190,7 @@ pub fn load_palette_from(path: &Path) -> ThemePalette {
 }
 
 pub fn load_palette() -> ThemePalette {
-    let wibu_colors = cache_dir().join("wibu-shell/matugen/colors.json");
-    if wibu_colors.is_file() {
-        return load_palette_from(&wibu_colors);
-    }
-    load_palette_from(&cache_dir().join("sekaipop/matugen/colors.json"))
+    load_palette_from(&cache_dir().join("wibu-shell/matugen/colors.json"))
 }
 
 fn atomic_write(path: &Path, text: &str) -> Result<()> {

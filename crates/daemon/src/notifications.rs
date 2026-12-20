@@ -246,7 +246,7 @@ impl FdoNotifications {
 }
 
 /// Serves `org.freedesktop.Notifications` on Session D-Bus.
-/// Politely retries name acquisition if another shell (e.g. `qs -c sekaipop`) owns it right now.
+/// Politely retries name acquisition if another notification daemon owns it right now.
 pub async fn run_dbus_service(store: Arc<RwLock<NotifyStore>>) {
     let Ok(conn) = zbus::Connection::session().await else {
         return;

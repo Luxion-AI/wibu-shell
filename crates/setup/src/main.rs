@@ -410,9 +410,9 @@ mod tests {
 
     #[test]
     fn roundtrips_home_templates() {
-        let orig = "import = [\"/home/luxion/.config/alacritty/sekaipop-colors.toml\"]";
+        let orig = "import = [\"/home/luxion/.config/alacritty/wibu-colors.toml\"]";
         let tpl = unrender_template(orig, "/home/luxion");
-        assert_eq!(tpl, "import = [\"{{HOME}}/.config/alacritty/sekaipop-colors.toml\"]");
-        assert_eq!(render_template(&tpl, "/home/alice"), "import = [\"/home/alice/.config/alacritty/sekaipop-colors.toml\"]");
+        assert_eq!(tpl, "import = [\"{{HOME}}/.config/alacritty/wibu-colors.toml\"]");
+        assert_eq!(render_template(&tpl, "/home/alice"), "import = [\"/home/alice/.config/alacritty/wibu-colors.toml\"]");
     }
 }

@@ -34,6 +34,9 @@ pub struct DesktopExtras {
     pub volume_muted: bool,
     pub mic_muted: bool,
     pub recording: bool,
+    pub recording_secs: u64,
+    pub caffeine_on: bool,
+    pub night_light_on: bool,
     pub wifi_on: bool,
     pub wifi_ssid: String,
     pub wifi_signal: u8,
@@ -111,22 +114,61 @@ fn run_cmd(bin: &str, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn is_wf_recorder_running() -> bool {
+fn detect_runtime_procs() -> (bool, u64, bool, bool) {
     let Ok(entries) = std::fs::read_dir("/proc") else {
-        return false;
+        return (false, 0, false, false);
     };
+    let mut rec_on = false;
+    let mut rec_secs = 0u64;
+    let mut night_light = false;
+    let mut caffeine = false;
     for ent in entries.flatten() {
         let name = ent.file_name();
         if !name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
             continue;
         }
-        if let Ok(comm) = std::fs::read_to_string(ent.path().join("comm"))
-            && comm.trim() == "wf-recorder"
-        {
-            return true;
+        let Ok(comm) = std::fs::read_to_string(ent.path().join("comm")) else {
+            continue;
+        };
+        match comm.trim() {
+            "wf-recorder" if !rec_on => {
+                rec_on = true;
+                if let (Ok(stat), Ok(up)) = (
+                    std::fs::read_to_string(ent.path().join("stat")),
+                    std::fs::read_to_string("/proc/uptime"),
+                ) && let Some(after_comm) = stat.rsplit_once(')')
+                {
+                    let fields: Vec<&str> = after_comm.1.split_whitespace().collect();
+                    // Field 22 (1-based) = starttime in clock ticks -> index 19 after ')'.
+                    if let (Some(st_s), Some(up_s)) = (fields.get(19), up.split_whitespace().next())
+                        && let (Ok(start_ticks), Ok(up_secs)) =
+                            (st_s.parse::<u64>(), up_s.parse::<f64>())
+                    {
+                        // SAFETY: sysconf(_SC_CLK_TCK) is a pure read-only POSIX query.
+                        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
+                        let start_secs = (start_ticks as f64) / hz;
+                        rec_secs = (up_secs - start_secs).max(0.0).floor() as u64;
+                    }
+                }
+            }
+            "wlsunset" => {
+                night_light = true;
+            }
+            "systemd-inhibit" if !caffeine => {
+                if let Ok(raw) = std::fs::read(ent.path().join("cmdline")) {
+                    let s = String::from_utf8_lossy(&raw);
+                    if s.contains("Wibu-Shell") || s.contains("Caffeine") {
+                        caffeine = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        if rec_on && night_light && caffeine {
+            break;
         }
     }
-    false
+    (rec_on, rec_secs, caffeine, night_light)
 }
 
 fn cache_album_art(url: &str) -> Option<String> {
@@ -543,26 +585,56 @@ pub fn gather_extras_for_player(preferred_player: Option<&str>) -> DesktopExtras
         ex.mic_muted = mic.contains("[MUTED]");
     }
 
-    ex.recording = is_wf_recorder_running();
+    let (rec_on, rec_secs, caff_on, nl_on) = detect_runtime_procs();
+    ex.recording = rec_on;
+    ex.recording_secs = rec_secs;
+    ex.caffeine_on = caff_on;
+    ex.night_light_on = nl_on;
 
-    // Wi-Fi via nmcli
-    if let Some(wifi) = run_cmd("nmcli", &["-t", "-f", "ACTIVE,SSID,SIGNAL", "dev", "wifi"]) {
-        for line in wifi.lines() {
-            if let Some(rest) = line.strip_prefix("yes:") {
-                let mut it = rest.rsplitn(2, ':');
-                let sig = it.next().and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
-                let ssid = it.next().unwrap_or("").to_string();
-                ex.wifi_on = true;
-                ex.wifi_ssid = ssid;
-                ex.wifi_signal = sig;
-                break;
+    // Cache Wi-Fi & Bluetooth CLI probes for 10s so background refreshes stay ultra-light (<1% CPU).
+    type NetCacheSlot = (std::time::Instant, bool, String, u8, bool);
+    static NET_CACHE: std::sync::Mutex<Option<NetCacheSlot>> = std::sync::Mutex::new(None);
+    let now_inst = std::time::Instant::now();
+    let cached_net = NET_CACHE.lock().ok().and_then(|g| {
+        g.as_ref().and_then(|(ts, w, ssid, sig, bt)| {
+            if now_inst.saturating_duration_since(*ts) < std::time::Duration::from_secs(10) {
+                Some((*w, ssid.clone(), *sig, *bt))
+            } else {
+                None
+            }
+        })
+    });
+    if let Some((w, ssid, sig, bt)) = cached_net {
+        ex.wifi_on = w;
+        ex.wifi_ssid = ssid;
+        ex.wifi_signal = sig;
+        ex.bt_on = bt;
+    } else {
+        if let Some(wifi) = run_cmd("nmcli", &["-t", "-f", "ACTIVE,SSID,SIGNAL", "dev", "wifi"]) {
+            for line in wifi.lines() {
+                if let Some(rest) = line.strip_prefix("yes:") {
+                    let mut it = rest.rsplitn(2, ':');
+                    let sig = it.next().and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+                    let ssid = it.next().unwrap_or("").to_string();
+                    ex.wifi_on = true;
+                    ex.wifi_ssid = ssid;
+                    ex.wifi_signal = sig;
+                    break;
+                }
             }
         }
-    }
-
-    // Bluetooth power via bluetoothctl
-    if let Some(bt) = run_cmd("bluetoothctl", &["show"]) {
-        ex.bt_on = bt.lines().any(|l| l.trim() == "Powered: yes");
+        if let Some(bt) = run_cmd("bluetoothctl", &["show"]) {
+            ex.bt_on = bt.lines().any(|l| l.trim() == "Powered: yes");
+        }
+        if let Ok(mut g) = NET_CACHE.lock() {
+            *g = Some((
+                now_inst,
+                ex.wifi_on,
+                ex.wifi_ssid.clone(),
+                ex.wifi_signal,
+                ex.bt_on,
+            ));
+        }
     }
 
     read_cached_weather(&mut ex);

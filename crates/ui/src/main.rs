@@ -116,6 +116,35 @@ fn mode_to_request(mode: &UiMode) -> Request {
 }
 
 pub fn main() -> Result<(), iced_layershell::Error> {
+    // Prefer integrated GPU on dual-GPU Optimus laptops so the desktop shell never wakes
+    // the discrete NVIDIA GPU or maps ~120 MB of NVIDIA Vulkan driver libraries into RAM.
+    if std::env::var_os("WGPU_POWER_PREF").is_none() {
+        // SAFETY: Called at startup before any threads or wgpu instances are spawned.
+        unsafe { std::env::set_var("WGPU_POWER_PREF", "low") };
+    }
+    if std::env::var_os("VK_DRIVER_FILES").is_none()
+        && std::env::var_os("VK_ICD_FILENAMES").is_none()
+        && std::path::Path::new("/usr/share/vulkan/icd.d/intel_icd.json").is_file()
+        && std::path::Path::new("/usr/share/vulkan/icd.d/nvidia_icd.json").is_file()
+    {
+        // SAFETY: Called at startup before any threads or wgpu instances are spawned.
+        unsafe {
+            std::env::set_var("VK_DRIVER_FILES", "/usr/share/vulkan/icd.d/intel_icd.json");
+        }
+    }
+    if std::env::var_os("__EGL_VENDOR_LIBRARY_FILENAMES").is_none()
+        && std::path::Path::new("/usr/share/glvnd/egl_vendor.d/50_mesa.json").is_file()
+        && std::path::Path::new("/usr/share/glvnd/egl_vendor.d/10_nvidia.json").is_file()
+    {
+        // SAFETY: Called at startup before any threads or EGL loaders are initialized.
+        unsafe {
+            std::env::set_var(
+                "__EGL_VENDOR_LIBRARY_FILENAMES",
+                "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
+            );
+        }
+    }
+
     if std::env::args().nth(1).as_deref() == Some("serve") {
         return daemon_ui::run_serve();
     }
@@ -927,6 +956,11 @@ impl WibuApp {
                     let _ = Command::new("wibu-ui").spawn();
                     Task::none()
                 }
+                ViewAction::OpenHubNet
+                | ViewAction::AdjustVolume(_)
+                | ViewAction::ToggleSpeakerMute
+                | ViewAction::AdjustBrightness(_)
+                | ViewAction::StepWorkspace(_) => Task::none(),
                 ViewAction::OpenPowerMenu => {
                     let _ = Command::new("wibu-ui").arg("powermenu").spawn();
                     Task::none()
@@ -1093,6 +1127,8 @@ impl WibuApp {
                     popup_y: 0.0,
                     popup_progress: if self.bar_popup != BarPopup::None { 1.0 } else { 0.0 },
                     audio: &self.audio,
+                    caffeine_on: self.extras.caffeine_on,
+                    night_light_on: self.extras.night_light_on,
                     media_eq_open: false,
                     media_eq_tab: 0,
                     media_preset_query: "",

@@ -5,6 +5,7 @@ After=graphical-session.target wibud.service
 
 [Service]
 Type=simple
+Environment=WGPU_POWER_PREF=low
 ExecStart=/usr/bin/wibu-ui serve
 Restart=on-failure
 RestartSec=2

@@ -68,7 +68,6 @@ pub(crate) fn init_font_system() -> FontSystem {
         .unwrap_or_default();
     let fast_fonts = [
         home.join(".local/share/fonts/wibu-google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf"),
-        home.join(".local/share/fonts/sekaipop-google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf"),
         std::path::PathBuf::from("/usr/share/fonts/TTF/MaterialSymbolsRounded[FILL,GRAD,opsz,wght].ttf"),
         std::path::PathBuf::from("/usr/share/fonts/noto/NotoSans-Regular.ttf"),
         std::path::PathBuf::from("/usr/share/fonts/TTF/DejaVuSans.ttf"),

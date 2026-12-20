@@ -81,7 +81,12 @@ pub enum ViewAction {
     RunCommand(&'static str),
     OpenLauncher,
     OpenHub,
+    OpenHubNet,
     OpenPowerMenu,
+    AdjustVolume(i8),
+    ToggleSpeakerMute,
+    AdjustBrightness(i8),
+    StepWorkspace(i8),
     NotifyToggleDnd,
     NotifyClear,
     NotifyDismiss(u32),
@@ -864,6 +869,8 @@ pub struct BarViewArgs<'a> {
     /// Normalized animation progress (`0.0..=1.0`, clamped for subtle dim backdrop).
     pub popup_progress: f32,
     pub audio: &'a AudioSnapshot,
+    pub caffeine_on: bool,
+    pub night_light_on: bool,
     pub media_eq_open: bool,
     pub media_eq_tab: u8,
     pub media_preset_query: &'a str,
@@ -2962,6 +2969,8 @@ where
         popup_highlighted: popup,
         popup_y,
         popup_progress,
+        caffeine_on,
+        night_light_on,
         ..
     } = &args;
     let dark = hex_color(&palette.sticker_border);
@@ -3163,7 +3172,57 @@ where
         )
     };
 
-    let left_zone = row![active_pill, media_pill].spacing(7).align_y(Alignment::Center);
+    let media_pill = mouse_area(media_pill)
+        .on_middle_press(map_msg(ViewAction::MediaToggle))
+        .on_scroll(move |delta| {
+            let y = match delta {
+                mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => y,
+            };
+            if y > 0.0 {
+                map_msg(ViewAction::AdjustVolume(5))
+            } else if y < 0.0 {
+                map_msg(ViewAction::AdjustVolume(-5))
+            } else {
+                map_msg(ViewAction::Noop)
+            }
+        });
+
+    let mut left_zone = row![active_pill, media_pill].spacing(7).align_y(Alignment::Center);
+    if extras.recording {
+        let pulse_bright = (extras.recording_secs % 2) == 0;
+        let rec_dot = container(Space::new().width(8).height(8)).style(move |_| container::Style {
+            background: Some(Background::Color(if pulse_bright {
+                white
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.35)
+            })),
+            border: Border {
+                radius: 999.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let rec_pill = sekai_pill(
+            row![
+                rec_dot,
+                text(format!("REC {}", fmt_mmss(extras.recording_secs)))
+                    .font(BOLD_FONT)
+                    .size(11.2)
+                    .color(white),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+            grad_ps(
+                mix_col(coral, white, 0.14),
+                coral,
+                10,
+                2.4,
+            ),
+            Some(map_msg(ViewAction::RunCommand("record"))),
+        );
+        left_zone = left_zone.push(rec_pill);
+    }
 
     // ---------------- CENTER: Status, Weather*, Workspaces, Clock*, Date* ----------------
     let wifi_cp = if extras.wifi_on { "\u{E63E}" } else { "\u{E648}" };
@@ -3174,18 +3233,39 @@ where
         "\u{E050}"
     };
 
-    let status_pill = sekai_pill(
-        row![
-            ms_icon(wifi_cp, 17.5, if extras.wifi_on { white } else { dim_white }),
-            ms_icon(bt_cp, 17.5, if extras.bt_on { white } else { dim_white }),
-            ms_icon(spk_cp, 17.5, if extras.volume_muted { rose } else { white }),
-        ]
-        .spacing(7)
-        .align_y(Alignment::Center)
-        .into(),
+    let mut status_icons = row![
+        ms_icon(wifi_cp, 17.5, if extras.wifi_on { white } else { dim_white }),
+        ms_icon(bt_cp, 17.5, if extras.bt_on { white } else { dim_white }),
+        ms_icon(spk_cp, 17.5, if extras.volume_muted { rose } else { white }),
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center);
+    if *night_light_on {
+        status_icons = status_icons.push(ms_icon("\u{EF44}", 16.0, amber));
+    }
+    if *caffeine_on {
+        status_icons = status_icons.push(ms_icon("\u{E541}", 16.0, mint));
+    }
+
+    let status_pill = mouse_area(sekai_pill(
+        status_icons.into(),
         chip_ps(dark, 10),
         Some(map_msg(ViewAction::OpenHub)),
-    );
+    ))
+    .on_right_press(map_msg(ViewAction::OpenHubNet))
+    .on_middle_press(map_msg(ViewAction::ToggleSpeakerMute))
+    .on_scroll(move |delta| {
+        let y = match delta {
+            mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => y,
+        };
+        if y > 0.0 {
+            map_msg(ViewAction::AdjustVolume(5))
+        } else if y < 0.0 {
+            map_msg(ViewAction::AdjustVolume(-5))
+        } else {
+            map_msg(ViewAction::Noop)
+        }
+    });
 
     let weather_cp = match extras.weather_kind.as_str() {
         "sun" => "\u{E81A}",
@@ -3268,6 +3348,18 @@ where
         .on_press(map_msg(ViewAction::FocusWorkspace(ws.id)));
         ws_row = ws_row.push(ws_btn);
     }
+    let ws_strip = mouse_area(ws_row).on_scroll(move |delta| {
+        let y = match delta {
+            mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => y,
+        };
+        if y > 0.0 {
+            map_msg(ViewAction::StepWorkspace(-1))
+        } else if y < 0.0 {
+            map_msg(ViewAction::StepWorkspace(1))
+        } else {
+            map_msg(ViewAction::Noop)
+        }
+    });
 
     let cal_active = *popup == BarPopup::Calendar;
     let clock_pill = sekai_pill(
@@ -3315,6 +3407,59 @@ where
     let rec_cp = if extras.recording { "\u{E047}" } else { "\u{F679}" };
     let rec_lit = extras.recording.then_some(Color::from_rgba(coral.r, coral.g, coral.b, 0.45));
 
+    let unread_n = notifications.items.iter().filter(|n| !n.read).count();
+    let notif_active = *popup == BarPopup::Notifications;
+    let notif_btn: Element<'a, M> = if unread_n > 0 && !notifications.dnd {
+        button(
+            row![
+                ms_icon_box("\u{e7f4}", 16.5, amber, 18.0, 22.0),
+                text(format!("{}", unread_n.min(99)))
+                    .font(BOLD_FONT)
+                    .size(10.0)
+                    .color(amber),
+            ]
+            .spacing(1)
+            .align_y(Alignment::Center),
+        )
+        .height(24)
+        .padding([0, 4])
+        .style(move |_, status| {
+            let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let bg = if notif_active {
+                Some(Background::Color(Color::from_rgba(mint.r, mint.g, mint.b, 0.30)))
+            } else if hov {
+                Some(Background::Color(tool_hover))
+            } else {
+                None
+            };
+            button::Style {
+                background: bg,
+                border: Border {
+                    radius: 7.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        })
+        .on_press(map_msg(ViewAction::ToggleBarPopup(BarPopup::Notifications)))
+        .into()
+    } else {
+        util_key(
+            if notifications.dnd { "\u{e7f6}" } else { "\u{e7f4}" },
+            if notifications.dnd {
+                rose
+            } else if !notifications.items.is_empty() {
+                amber
+            } else {
+                white
+            },
+            (*popup == BarPopup::Notifications)
+                .then_some(Color::from_rgba(mint.r, mint.g, mint.b, 0.30)),
+            tool_hover,
+            map_msg(ViewAction::ToggleBarPopup(BarPopup::Notifications)),
+        )
+    };
+
     let utils_pill = sekai_pill(
         row![
             util_key("\u{F7D2}", white, None, tool_hover, map_msg(ViewAction::RunCommand("screenshot"))),
@@ -3324,20 +3469,7 @@ where
             util_key(rec_cp, if extras.recording { coral } else { white }, rec_lit, tool_hover, map_msg(ViewAction::RunCommand("record"))),
             util_key("\u{E1BC}", white, None, tool_hover, map_msg(ViewAction::RunCommand("wallpapers"))),
             util_key("\u{E9B0}", white, None, tool_hover, map_msg(ViewAction::RunCommand("overview"))),
-            util_key(
-                if notifications.dnd { "\u{e7f6}" } else { "\u{e7f4}" },
-                if notifications.dnd {
-                    rose
-                } else if !notifications.items.is_empty() {
-                    amber
-                } else {
-                    white
-                },
-                (*popup == BarPopup::Notifications)
-                    .then_some(Color::from_rgba(mint.r, mint.g, mint.b, 0.30)),
-                tool_hover,
-                map_msg(ViewAction::ToggleBarPopup(BarPopup::Notifications)),
-            ),
+            notif_btn,
             util_key("\u{E5C3}", mint, None, tool_hover, map_msg(ViewAction::OpenLauncher)),
             util_key("\u{E429}", mint, None, tool_hover, map_msg(ViewAction::OpenHub)),
             util_key("\u{F8C7}", rose, None, Color::from_rgba(rose.r, rose.g, rose.b, 0.22), map_msg(ViewAction::OpenPowerMenu)),
@@ -3352,7 +3484,7 @@ where
     let cap = laptop.power_supply.battery_capacity.clamp(0, 100) as u8;
     let ac = laptop.power_supply.ac_online;
     let bat_col = if cap <= 15 && !ac { coral } else { white };
-    let bat_pill = sekai_pill(
+    let bat_pill = mouse_area(sekai_pill(
         row![
             ms_icon(battery_icon_cp(cap, ac), 18.5, bat_col),
             text(format!("{cap}%")).size(12.0).color(white),
@@ -3362,14 +3494,26 @@ where
         .into(),
         chip_ps(if *popup == BarPopup::Battery { mix_col(dark, cyan, 0.25) } else { dark }, 10),
         Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Battery))),
-    );
+    ))
+    .on_scroll(move |delta| {
+        let y = match delta {
+            mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => y,
+        };
+        if y > 0.0 {
+            map_msg(ViewAction::AdjustBrightness(5))
+        } else if y < 0.0 {
+            map_msg(ViewAction::AdjustBrightness(-5))
+        } else {
+            map_msg(ViewAction::Noop)
+        }
+    });
 
     let bar_row = container(
         row![
             container(left_zone)
                 .width(Length::FillPortion(3))
                 .align_x(Alignment::Start),
-            row![status_pill, weather_pill, ws_row, clock_pill, date_pill]
+            row![status_pill, weather_pill, ws_strip, clock_pill, date_pill]
                 .spacing(6)
                 .align_y(Alignment::Center),
             container(

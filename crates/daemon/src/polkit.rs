@@ -330,7 +330,7 @@ impl PolkitAgent {
 }
 
 /// Exports the Polkit AuthenticationAgent on System D-Bus and registers for the active session.
-/// Politely retries if another agent (like `qs -c sekaipop`) currently owns the session.
+/// Politely retries if another polkit agent currently owns the session.
 pub async fn run_polkit_agent(store: Arc<RwLock<PolkitStore>>) {
     let Ok(conn) = zbus::Connection::system().await else {
         return;
