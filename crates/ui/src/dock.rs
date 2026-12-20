@@ -483,12 +483,19 @@ impl DockState {
             };
 
             let lifted: Element<'a, DockMsg> = if hovered {
-                float(tile_col).translate(|_, _| Vector::new(0.0, -7.0)).into()
+                float(tile_col).translate(|_, _| Vector::new(0.0, -5.0)).into()
             } else {
                 tile_col.into()
             };
 
-            let wrapped = mouse_area(lifted)
+            // Fixed stationary hitbox wrapping the lifted icon so hover lift never triggers on_exit jitter!
+            let slot = container(lifted)
+                .width(44.0)
+                .height(60.0)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Bottom);
+
+            let wrapped = mouse_area(slot)
                 .on_enter(DockMsg::HoverKey(Some(key_clone)))
                 .on_exit(DockMsg::HoverKey(None));
 
@@ -523,7 +530,7 @@ impl DockState {
 
         // Authentic SekaiPop floating Dock pill: thick white ring + 2.8px sticker_border + 4px hard shadow!
         let pill_body = container(bar_row)
-            .padding([8, 16])
+            .padding([4, 16])
             .style(move |_| container::Style {
                 background: Some(v_grad(white, mix(light_var, white, 0.52))),
                 border: Border {
@@ -628,11 +635,16 @@ impl DockState {
             .spacing(3)
             .align_x(Alignment::Center);
         let lifted: Element<'a, DockMsg> = if hovered {
-            float(col).translate(|_, _| Vector::new(0.0, -7.0)).into()
+            float(col).translate(|_, _| Vector::new(0.0, -5.0)).into()
         } else {
             col.into()
         };
-        mouse_area(lifted)
+        let slot = container(lifted)
+            .width(44.0)
+            .height(60.0)
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Bottom);
+        mouse_area(slot)
             .on_enter(DockMsg::HoverKey(Some(id.to_string())))
             .on_exit(DockMsg::HoverKey(None))
             .into()
