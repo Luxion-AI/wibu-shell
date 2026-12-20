@@ -15,9 +15,9 @@ pub const VOLUME_H: f32 = 168.0;
 pub const POWER_Y: f32 = 500.0;
 pub const POWER_H: f32 = 102.0;
 pub const BUTTON_STICK: f32 = 10.0;
-/// MC Tablet face (landscape 16:10-ish tablet, rendered 1:1 at rest for razor-sharp text).
-pub const TAB_W: f32 = 1480.0;
-pub const TAB_H: f32 = 900.0;
+/// MC Tablet face (sleek landscape tablet, rendered 1:1 at rest for razor-sharp text).
+pub const TAB_W: f32 = 1220.0;
+pub const TAB_H: f32 = 720.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhoneOrientation {
@@ -47,7 +47,7 @@ impl PhoneOrientation {
 
     pub const fn corner_r(self) -> f32 {
         match self {
-            Self::Tablet => 44.0,
+            Self::Tablet => 40.0,
             Self::Portrait | Self::Landscape => CORNER_R,
         }
     }
@@ -522,18 +522,18 @@ mod tests {
                 pose: PhonePose { yaw: 0.0, pitch: 0.0, roll: 0.0 },
                 peek_fraction: 1.0,
                 x_shift: 0.0,
-                y_lift: 0.0,
+                y_lift: 28.0,
                 pad: 16.0,
             },
-            1600.0,
-            980.0,
+            1460.0,
+            1080.0,
             true,
         );
         let (x0, y0) = proj.project(0.0, 0.0, 0.0);
         let (x1, y1) = proj.project(TAB_W, TAB_H, 0.0);
-        assert!((x0 - 60.0).abs() < 0.01, "x0={x0}");
-        assert!((y0 - 40.0).abs() < 0.01, "y0={y0}");
-        assert!((x1 - 1540.0).abs() < 0.01, "x1={x1}");
-        assert!((y1 - 940.0).abs() < 0.01, "y1={y1}");
+        assert!((x0 - 120.0).abs() < 0.01, "x0={x0}");
+        assert!((y0 - 208.0).abs() < 0.01, "y0={y0}");
+        assert!((x1 - 1340.0).abs() < 0.01, "x1={x1}");
+        assert!((y1 - 928.0).abs() < 0.01, "y1={y1}");
     }
 }

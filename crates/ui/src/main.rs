@@ -134,7 +134,7 @@ pub fn main() -> Result<(), iced_layershell::Error> {
         UiMode::McTablet => LayerShellSettings {
             size: Some(MC_LAYER_SZ),
             exclusive_zone: -1,
-            anchor: Anchor::empty(),
+            anchor: Anchor::Bottom,
             margin: (0, 0, 0, 0),
             layer: Layer::Overlay,
             keyboard_interactivity: KeyboardInteractivity::OnDemand,

@@ -226,7 +226,7 @@ impl WibuUiDaemon {
             mk_spawn(launcher_id, LAUNCHER_SZ, Anchor::Bottom, (0, 0, 0, 0), false),
             mk_spawn(hub_id, HUB_SZ, Anchor::Bottom | Anchor::Right, (0, 12, 0, 0), false),
             mk_spawn(power_id, POWER_SZ, Anchor::empty(), (0, 0, 0, 0), false),
-            mk_spawn(mc_id, MC_LAYER_SZ, Anchor::empty(), (0, 0, 0, 0), false),
+            mk_spawn(mc_id, MC_LAYER_SZ, Anchor::Bottom, (0, 0, 0, 0), false),
             mk_spawn(osd_id, OSD_SZ, Anchor::Top, (0, 0, 0, 0), true),
             mk_spawn(bar_id, BAR_SZ, Anchor::Top | Anchor::Left | Anchor::Right, (BAR_HIDDEN_TOP, 12, 0, 12), false),
             Task::perform(
@@ -341,6 +341,11 @@ impl WibuUiDaemon {
         // Use a compositor-independent 16ms timer for Bar open/close so fullscreen windows never stall hiding.
         if self.bar_open_started.is_some() || self.bar_close_started.is_some() {
             subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::BarTick));
+        }
+
+        // Also drive MC Tablet slide ticks independently so mapping latency never skips the entrance animation.
+        if self.mc_vis && self.mc.has_active_animation() {
+            subs.push(iced::time::every(Duration::from_millis(8)).map(|_| DaemonMsg::AnimTick(Instant::now())));
         }
 
         if self.hub_vis || self.bar_vis {
