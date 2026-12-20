@@ -3,9 +3,10 @@
 use crate::config::local_hm_and_date;
 use crate::phone_math::{PhoneOrientation, PhonePose};
 use crate::phone_renderer::{PhoneChassisCanvas, PhoneScreenShader, PhoneUiEvent};
-use crate::phone_screen::{
-    color_from_hex, draw_text_into, fill_rounded_rect, init_font_system, stroke_rounded_rect,
-    text_color_from_hex,
+use crate::phone_screen::{draw_text_into, fill_rounded_rect, init_font_system, stroke_rounded_rect};
+use crate::sekai::skia::{
+    SkiaSekai, draw_diamond, draw_sekai_bg, draw_sekai_card, draw_sekai_pill, draw_sekai_plate,
+    draw_sticker_text, mix as skia_mix,
 };
 use crate::sticker_ui::PowerAction;
 use cosmic_text::{Align, FontSystem, SwashCache};
@@ -259,33 +260,55 @@ impl PowerPhoneState {
 
     pub fn redraw(&mut self, palette: &ThemePalette, laptop: &LaptopStatus) {
         let mut pm = Pixmap::new(LAND_W, LAND_H).expect("1214x654 pixmap");
-        let surf = color_from_hex(&palette.light_surface, (245, 250, 248), 255);
-        let surf_var = color_from_hex(&palette.light_surface_var, (226, 240, 237), 255);
-        let border = color_from_hex(&palette.sticker_border, (0, 80, 79), 255);
-        let shadow = color_from_hex(&palette.sticker_shadow, (0, 62, 61), 255);
-        let mint = color_from_hex(&palette.primary, (128, 213, 211), 255);
-        let ink = text_color_from_hex(&palette.sticker_border, (0, 80, 79), 255);
-        let muted = text_color_from_hex(&palette.sticker_border, (0, 80, 79), 170);
+        let c = SkiaSekai::from_theme(palette);
 
-        pm.fill(surf);
+        // Rich SekaiPop dark-enamel background + subtle halftone dot field
+        draw_sekai_bg(&mut pm, c);
 
-        // Top header bar (clears left selfie punch-hole camera)
+        // Top header bar: Halftone SekaiPlate title + Dark glossy telemetry pill
         let (hm, date) = local_hm_and_date();
-        fill_rounded_rect(&mut pm, 67.0, 35.0, 340.0, 56.0, 28.0, shadow);
-        fill_rounded_rect(&mut pm, 64.0, 32.0, 340.0, 56.0, 28.0, mint);
-        stroke_rounded_rect(&mut pm, 64.0, 32.0, 340.0, 56.0, 28.0, 3.0, border);
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "POWER & SESSION DECK", 86.0, 47.0, 300.0, 28.0, 19.5, 24.0, true, Align::Left, ink);
+        draw_sekai_plate(&mut pm, 64.0, 28.0, 356.0, 62.0, 26.0, c.accent_mint, c.accent_cyan, c);
+        draw_diamond(&mut pm, 88.0, 59.0, 7.0, c.line, Some(c.ring_white));
+        draw_sticker_text(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &mut pm,
+            "POWER DECK",
+            106.0,
+            42.0,
+            300.0,
+            30.0,
+            23.0,
+            28.0,
+            Align::Left,
+            c.number_fill_text,
+            c.white_text,
+            c.line_text,
+        );
 
         let info = format!(
             "{hm} · {date}   •   BAT {}% ({})",
             laptop.power_supply.battery_capacity,
             if laptop.power_supply.ac_online { "AC" } else { "BAT" }
         );
-        fill_rounded_rect(&mut pm, 424.0, 32.0, 738.0, 56.0, 28.0, Color::WHITE);
-        stroke_rounded_rect(&mut pm, 424.0, 32.0, 738.0, 56.0, 28.0, 2.5, border);
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, &info, 444.0, 47.0, 698.0, 28.0, 18.0, 24.0, true, Align::Right, ink);
+        draw_sekai_card(&mut pm, 436.0, 28.0, 726.0, 62.0, 26.0, c);
+        draw_text_into(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &mut pm,
+            &info,
+            456.0,
+            47.0,
+            686.0,
+            28.0,
+            18.5,
+            24.0,
+            true,
+            Align::Right,
+            c.ink_text,
+        );
 
-        // 4 x 2 grid of rich Power Cards
+        // 4 x 2 grid of rich SekaiPop Power Cards (dark enamel glossy card when idle, full halftone SekaiPlate when selected/armed!)
         for (i, def) in POWER_DEFS.iter().enumerate() {
             let col = i % 4;
             let row = i / 4;
@@ -297,61 +320,82 @@ impl PowerPhoneState {
             let armed = self.armed_idx == Some(i);
             let lit = self.hover_idx == Some(i) || self.selected_idx == i;
             let accent = Color::from_rgba8(def.rgb.0, def.rgb.1, def.rgb.2, 255);
+            let lift_y = if armed { -5.0 } else if lit { -3.0 } else { 0.0 };
 
-            // Hard offset sticker shadow (grows when lit/armed)
-            let sdx = if armed { 7.0 } else if lit { 6.0 } else { 3.0 };
-            let sdy = if armed { 9.0 } else if lit { 7.0 } else { 4.0 };
-            let lift_y = if armed { -4.0 } else if lit { -2.0 } else { 0.0 };
-            fill_rounded_rect(&mut pm, x + sdx, y + lift_y + sdy, w, h, 28.0, shadow);
+            if armed || lit {
+                let top = skia_mix(accent, Color::WHITE, if armed { 0.14 } else { 0.28 });
+                draw_sekai_plate(&mut pm, x, y + lift_y, w, h, 26.0, top, accent, c);
+            } else {
+                draw_sekai_card(&mut pm, x, y + lift_y, w, h, 26.0, c);
+            }
 
-            let card_bg = if armed || lit { accent } else { Color::WHITE };
-            fill_rounded_rect(&mut pm, x, y + lift_y, w, h, 28.0, card_bg);
-            stroke_rounded_rect(&mut pm, x, y + lift_y, w, h, 28.0, if armed { 4.0 } else if lit { 3.4 } else { 2.4 }, border);
-
-            // Icon plate
+            // Double-outlined icon keycap badge
             let ix = x + 22.0;
             let iy = y + lift_y + 22.0;
-            fill_rounded_rect(&mut pm, ix + 2.0, iy + 3.0, 68.0, 68.0, 20.0, shadow);
-            fill_rounded_rect(&mut pm, ix, iy, 68.0, 68.0, 20.0, if lit || armed { Color::WHITE } else { accent });
-            stroke_rounded_rect(&mut pm, ix, iy, 68.0, 68.0, 20.0, 2.5, border);
-            draw_power_icon(&mut pm, def.action, ix + 34.0, iy + 34.0, 20.0, border);
+            if lit || armed {
+                draw_sekai_pill(&mut pm, ix, iy, 68.0, 68.0, 20.0, false, false, c.chip_fill, c);
+                draw_power_icon(&mut pm, def.action, ix + 34.0, iy + 34.0, 20.0, accent);
+            } else {
+                draw_sekai_pill(&mut pm, ix, iy, 68.0, 68.0, 20.0, true, false, accent, c);
+                draw_power_icon(&mut pm, def.action, ix + 34.0, iy + 34.0, 20.0, c.line);
+            }
 
-            // Keycap badge top-right
-            fill_rounded_rect(&mut pm, x + w - 54.0, y + lift_y + 22.0, 34.0, 34.0, 17.0, if lit { Color::WHITE } else { surf_var });
-            stroke_rounded_rect(&mut pm, x + w - 54.0, y + lift_y + 22.0, 34.0, 34.0, 17.0, 2.0, border);
-            draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, def.key, x + w - 54.0, y + lift_y + 29.0, 34.0, 22.0, 16.0, 20.0, true, Align::Center, ink);
+            // Keycap shortcut number badge top-right
+            fill_rounded_rect(&mut pm, x + w - 54.0, y + lift_y + 22.0, 34.0, 34.0, 17.0, if lit || armed { c.chip_fill } else { c.surface_hover });
+            stroke_rounded_rect(&mut pm, x + w - 54.0, y + lift_y + 22.0, 34.0, 34.0, 17.0, 2.0, if lit || armed { c.ring_white } else { c.surface_divider });
+            draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, def.key, x + w - 54.0, y + lift_y + 29.0, 34.0, 22.0, 16.0, 20.0, true, Align::Center, c.white_text);
 
             // Title & subtitle
-            draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, def.title, x + 22.0, y + lift_y + 114.0, w - 44.0, 32.0, 24.0, 28.0, true, Align::Left, ink);
+            if lit || armed {
+                draw_sticker_text(
+                    &mut self.font_system,
+                    &mut self.swash_cache,
+                    &mut pm,
+                    def.title,
+                    x + 22.0,
+                    y + lift_y + 112.0,
+                    w - 44.0,
+                    32.0,
+                    24.0,
+                    28.0,
+                    Align::Left,
+                    c.number_fill_text,
+                    c.white_text,
+                    c.line_text,
+                );
+            } else {
+                draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, def.title, x + 22.0, y + lift_y + 114.0, w - 44.0, 32.0, 23.5, 28.0, true, Align::Left, c.ink_text);
+            }
             let sub = if armed {
                 "KLIK LAGI / ENTER!"
             } else {
                 def.sub
             };
-            draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, sub, x + 22.0, y + lift_y + 152.0, w - 44.0, 26.0, 15.5, 20.0, armed, Align::Left, if armed { ink } else { muted });
+            let sub_col = if lit || armed { c.on_accent_text } else { c.ink_sub_text };
+            draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, sub, x + 22.0, y + lift_y + 152.0, w - 44.0, 26.0, 15.0, 20.0, armed || lit, Align::Left, sub_col);
+
             if armed {
-                fill_rounded_rect(&mut pm, x + w - 122.0, y + lift_y + 24.0, 62.0, 30.0, 15.0, border);
-                draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "Yakin?", x + w - 122.0, y + lift_y + 30.0, 62.0, 20.0, 13.0, 16.0, true, Align::Center, text_color_from_hex("#ffffff", (255, 255, 255), 255));
+                draw_sekai_pill(&mut pm, x + w - 134.0, y + lift_y + 22.0, 74.0, 34.0, 14.0, false, false, c.chip_fill, c);
+                draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "YAKIN?", x + w - 134.0, y + lift_y + 31.0, 74.0, 20.0, 12.5, 16.0, true, Align::Center, c.white_text);
             }
         }
 
-        // Bottom hint pill
-        fill_rounded_rect(&mut pm, 282.0, 580.0, 650.0, 40.0, 20.0, surf_var);
-        stroke_rounded_rect(&mut pm, 282.0, 580.0, 650.0, 40.0, 20.0, 2.0, border);
+        // Bottom hint capsule
+        draw_sekai_card(&mut pm, 272.0, 576.0, 670.0, 44.0, 22.0, c);
         draw_text_into(
             &mut self.font_system,
             &mut self.swash_cache,
             &mut pm,
             "1–8 pilih  •  ←→↑↓ navigasi  •  Enter eksekusi  •  Alt+Arrows tilt  •  Esc batal",
-            290.0,
-            591.0,
-            634.0,
+            284.0,
+            589.0,
+            646.0,
             22.0,
             14.5,
             18.0,
             true,
             Align::Center,
-            ink,
+            c.ink_text,
         );
 
         self.frame_pixels = Arc::new(pm.take());

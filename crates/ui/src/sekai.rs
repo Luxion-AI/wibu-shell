@@ -1303,3 +1303,474 @@ impl<M> canvas::Program<M> for SlantedStripCanvas {
         vec![frame.into_geometry()]
     }
 }
+
+/// Shared `tiny_skia` SekaiPop drawing primitives for the 2.5D perspective-mapped screens
+/// (`hub_screen.rs`, `power_screen.rs`) so they match the Iced `SekaiPlate` / `Pill` system 1:1.
+pub mod skia {
+    use crate::phone_screen::{draw_text_into, fill_rounded_rect, stroke_rounded_rect};
+    use crate::theme::hex_rgb;
+    use cosmic_text::{Align, Color as TextColor, FontSystem, SwashCache};
+    use tiny_skia::{
+        Color, FillRule, GradientStop, LinearGradient, Mask, Paint, PathBuilder, Pixmap, Point,
+        SpreadMode, Stroke, Transform,
+    };
+    use wibu_proto::ThemePalette;
+
+    #[derive(Clone, Copy)]
+    pub struct SkiaSekai {
+        pub surface: Color,
+        pub surface_hover: Color,
+        pub surface_tile: Color,
+        pub surface_divider: Color,
+        pub line: Color,
+        pub line_shadow: Color,
+        pub ring_white: Color,
+        pub chip_fill: Color,
+        pub accent_mint: Color,
+        pub accent_cyan: Color,
+        pub accent_alt: Color,
+        pub pink: Color,
+        pub yellow: Color,
+        pub green: Color,
+        pub coral: Color,
+        pub lavender: Color,
+        pub ink_text: TextColor,
+        pub ink_sub_text: TextColor,
+        pub on_accent_text: TextColor,
+        pub number_fill_text: TextColor,
+        pub line_text: TextColor,
+        pub white_text: TextColor,
+    }
+
+    fn rgb(t: (u8, u8, u8), a: u8) -> Color {
+        Color::from_rgba8(t.0, t.1, t.2, a)
+    }
+
+    pub fn mix(a: Color, b: Color, t: f32) -> Color {
+        let k = t.clamp(0.0, 1.0);
+        Color::from_rgba(
+            a.red() + (b.red() - a.red()) * k,
+            a.green() + (b.green() - a.green()) * k,
+            a.blue() + (b.blue() - a.blue()) * k,
+            a.alpha() + (b.alpha() - a.alpha()) * k,
+        )
+        .unwrap_or(a)
+    }
+
+    pub fn to_text(c: Color) -> TextColor {
+        TextColor::rgba(
+            (c.red() * 255.0).round() as u8,
+            (c.green() * 255.0).round() as u8,
+            (c.blue() * 255.0).round() as u8,
+            (c.alpha() * 255.0).round() as u8,
+        )
+    }
+
+    impl SkiaSekai {
+        pub fn from_theme(p: &ThemePalette) -> Self {
+            let deep = rgb(hex_rgb(&p.deep), 255);
+            let col_border = rgb(hex_rgb(&p.sticker_border), 255);
+            let primary = rgb(hex_rgb(&p.primary), 255);
+            let primary_cont = rgb(hex_rgb(&p.primary_cont), 255);
+            let light_accent = rgb(hex_rgb(&p.light_accent), 255);
+            let tertiary = rgb(hex_rgb(&p.tertiary), 255);
+            let fg = rgb(hex_rgb(&p.fg), 255);
+            let white = Color::WHITE;
+
+            let surface = mix(deep, primary_cont, 0.20);
+            let surface_hover = mix(surface, primary_cont, 0.42);
+            let surface_tile = mix(surface, primary_cont, 0.30);
+            let surface_divider = mix(surface, light_accent, 0.30);
+            let line_shadow = mix(deep, Color::BLACK, 0.50);
+            let ring_white = mix(white, col_border, 0.04);
+            let chip_fill = mix(deep, col_border, 0.46);
+            let on_accent = mix(deep, col_border, 0.35);
+            let number_fill = mix(deep, Color::BLACK, 0.38);
+
+            Self {
+                surface,
+                surface_hover,
+                surface_tile,
+                surface_divider,
+                line: col_border,
+                line_shadow,
+                ring_white,
+                chip_fill,
+                accent_mint: light_accent,
+                accent_cyan: primary,
+                accent_alt: tertiary,
+                pink: Color::from_rgba8(255, 146, 192, 255),
+                yellow: Color::from_rgba8(255, 224, 102, 255),
+                green: rgb(hex_rgb(&p.green), 255),
+                coral: Color::from_rgba8(244, 108, 138, 255),
+                lavender: Color::from_rgba8(184, 160, 232, 255),
+                ink_text: to_text(fg),
+                ink_sub_text: to_text(Color::from_rgba(fg.red(), fg.green(), fg.blue(), 0.70).unwrap_or(fg)),
+                on_accent_text: to_text(on_accent),
+                number_fill_text: to_text(number_fill),
+                line_text: to_text(col_border),
+                white_text: TextColor::rgba(255, 255, 255, 255),
+            }
+        }
+    }
+
+    fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+        let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+        let k = r * 0.552_284_8;
+        let mut pb = PathBuilder::new();
+        pb.move_to(x + r, y);
+        pb.line_to(x + w - r, y);
+        pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+        pb.line_to(x + w, y + h - r);
+        pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+        pb.line_to(x + r, y + h);
+        pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+        pb.line_to(x, y + r);
+        pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+        pb.close();
+        pb.finish()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_vgrad_rounded_rect(
+        pm: &mut Pixmap,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        top: Color,
+        bot: Color,
+    ) {
+        let Some(path) = rounded_rect_path(x, y, w, h, r) else {
+            return;
+        };
+        let Some(shader) = LinearGradient::new(
+            Point::from_xy(x, y),
+            Point::from_xy(x, y + h),
+            vec![GradientStop::new(0.0, top), GradientStop::new(1.0, bot)],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) else {
+            fill_rounded_rect(pm, x, y, w, h, r, top);
+            return;
+        };
+        let paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Default::default()
+        };
+        pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+
+    /// Rich dark-enamel screen background with subtle corner halftone dot texture.
+    pub fn draw_sekai_bg(pm: &mut Pixmap, c: SkiaSekai) {
+        let w = pm.width() as f32;
+        let h = pm.height() as f32;
+        pm.fill(c.surface);
+        // Subtle hexagonal halftone field fading from top-right corner
+        let dot_col = Color::from_rgba(
+            c.accent_mint.red(),
+            c.accent_mint.green(),
+            c.accent_mint.blue(),
+            0.06,
+        )
+        .unwrap_or(c.surface_hover);
+        let mut paint = Paint::default();
+        paint.set_color(dot_col);
+        paint.anti_alias = true;
+        let spacing = 22.0_f32;
+        let diag = (w * w + h * h).sqrt() * 0.65;
+        let mut row_i = 0usize;
+        let mut y = 12.0;
+        while y < h {
+            let off = if row_i % 2 == 1 { spacing * 0.5 } else { 0.0 };
+            row_i += 1;
+            let mut x = 12.0 + off;
+            while x < w {
+                let t = 1.0 - (x - w).hypot(y) / diag;
+                if t > 0.08 {
+                    let rad = 3.8 * t;
+                    if let Some(circ) = PathBuilder::from_circle(x, y, rad) {
+                        pm.fill_path(&circ, &paint, FillRule::Winding, Transform::identity(), None);
+                    }
+                }
+                x += spacing;
+            }
+            y += spacing * 0.866;
+        }
+    }
+
+    /// Signature `SekaiPlate` hero banner on `tiny_skia::Pixmap`:
+    /// Hard drop shadow + dark outer rim + crisp white inner ring + vertical gradient
+    /// + hexagonal halftone DotField + 2 slanted glossy stage-light bands!
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_sekai_plate(
+        pm: &mut Pixmap,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        top: Color,
+        bot: Color,
+        c: SkiaSekai,
+    ) {
+        // 1. Hard shadow + outer rim + crisp white inner ring
+        fill_rounded_rect(pm, x, y + 5.0, w, h, r, c.line_shadow);
+        fill_rounded_rect(pm, x, y, w, h, r, c.line);
+        fill_rounded_rect(pm, x + 2.5, y + 2.5, w - 5.0, h - 5.0, (r - 2.5).max(4.0), c.ring_white);
+
+        let fx = x + 5.2;
+        let fy = y + 5.2;
+        let fw = (w - 10.4).max(8.0);
+        let fh = (h - 10.4).max(8.0);
+        let fr = (r - 5.2).max(3.0);
+
+        fill_vgrad_rounded_rect(pm, fx, fy, fw, fh, fr, top, bot);
+
+        // Clip mask to plate interior so halftone & slanted bands never spill past rounded corners
+        let mut mask = Mask::new(pm.width(), pm.height());
+        if let (Some(m), Some(clip_path)) = (mask.as_mut(), rounded_rect_path(fx, fy, fw, fh, fr)) {
+            m.fill_path(&clip_path, FillRule::Winding, true, Transform::identity());
+        }
+        let mask_ref = mask.as_ref();
+
+        // 2. Hexagonal halftone DotField fading from top-right
+        let dot_col = Color::from_rgba(c.line.red(), c.line.green(), c.line.blue(), 0.16).unwrap_or(c.line);
+        let mut dot_paint = Paint::default();
+        dot_paint.set_color(dot_col);
+        dot_paint.anti_alias = true;
+        let spacing = 14.5_f32;
+        let diag = (fw * fw + fh * fh).sqrt() * 0.95;
+        let mut row_i = 0usize;
+        let mut dy = fy + 6.0;
+        while dy < fy + fh {
+            let off = if row_i % 2 == 1 { spacing * 0.5 } else { 0.0 };
+            row_i += 1;
+            let mut dx = fx + 6.0 + off;
+            while dx < fx + fw {
+                let t = 1.0 - (dx - (fx + fw)).hypot(dy - fy) / diag;
+                if t > 0.08 {
+                    let rad = 3.2 * t;
+                    if rad >= 0.7
+                        && let Some(circ) = PathBuilder::from_circle(dx, dy, rad)
+                    {
+                        pm.fill_path(&circ, &dot_paint, FillRule::Winding, Transform::identity(), mask_ref);
+                    }
+                }
+                dx += spacing;
+            }
+            dy += spacing * 0.866;
+        }
+
+        // 3. Two slanted stage-light glossy bands
+        let mut band_paint = Paint::default();
+        band_paint.set_color(Color::from_rgba(1.0, 1.0, 1.0, 0.22).unwrap_or(Color::WHITE));
+        band_paint.anti_alias = true;
+        let skew = fh * 0.24;
+        for (bx_off, bw) in [(fw * 0.54, 48.0_f32), (fw * 0.54 + 60.0, 20.0_f32)] {
+            let bx = fx + bx_off;
+            let mut pb = PathBuilder::new();
+            pb.move_to(bx + skew, fy - 4.0);
+            pb.line_to(bx + bw + skew, fy - 4.0);
+            pb.line_to(bx + bw, fy + fh + 4.0);
+            pb.line_to(bx, fy + fh + 4.0);
+            pb.close();
+            if let Some(p) = pb.finish() {
+                pm.fill_path(&p, &band_paint, FillRule::Winding, Transform::identity(), mask_ref);
+            }
+        }
+    }
+
+    /// Glossy dark-enamel SekaiPop card container with subtle top specular hairline + inner glass rim.
+    pub fn draw_sekai_card(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: SkiaSekai) {
+        fill_rounded_rect(pm, x, y + 4.5, w, h, r, c.line_shadow);
+        fill_rounded_rect(pm, x, y, w, h, r, c.line);
+        fill_rounded_rect(pm, x + 2.2, y + 2.2, w - 4.4, h - 4.4, (r - 2.2).max(4.0), c.ring_white);
+        fill_vgrad_rounded_rect(
+            pm,
+            x + 4.4,
+            y + 4.4,
+            w - 8.8,
+            h - 8.8,
+            (r - 4.4).max(3.0),
+            mix(c.surface_tile, c.accent_cyan, 0.12),
+            c.surface_tile,
+        );
+        // Subtle top specular highlight hairline
+        let shine = Color::from_rgba(
+            c.accent_mint.red(),
+            c.accent_mint.green(),
+            c.accent_mint.blue(),
+            0.24,
+        )
+        .unwrap_or(c.accent_mint);
+        fill_rounded_rect(pm, x + 16.0, y + 6.0, (w - 32.0).max(8.0), 2.0, 1.0, shine);
+    }
+
+    /// Tactile double-outlined SekaiPop Pill button (`dark outer rim -> white inner ring -> dark enamel OR bright accent fill`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_sekai_pill(
+        pm: &mut Pixmap,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        active: bool,
+        hovered: bool,
+        accent: Color,
+        c: SkiaSekai,
+    ) {
+        let dy = if active { 1.5 } else { 0.0 };
+        let sh = if active { 2.0 } else { 4.5 };
+        fill_rounded_rect(pm, x, y + sh, w, h, r, c.line_shadow);
+        fill_rounded_rect(pm, x, y + dy, w, h, r, c.line);
+        let ring = if active || hovered {
+            c.ring_white
+        } else {
+            mix(c.ring_white, c.surface_divider, 0.25)
+        };
+        fill_rounded_rect(pm, x + 2.2, y + dy + 2.2, w - 4.4, h - 4.4, (r - 2.2).max(4.0), ring);
+
+        let (top, bot) = if active {
+            (mix(accent, Color::WHITE, 0.24), accent)
+        } else if hovered {
+            (mix(c.surface_hover, accent, 0.30), c.surface_hover)
+        } else {
+            (mix(c.surface_hover, c.chip_fill, 0.35), c.chip_fill)
+        };
+        fill_vgrad_rounded_rect(
+            pm,
+            x + 4.4,
+            y + dy + 4.4,
+            w - 8.8,
+            h - 8.8,
+            (r - 4.4).max(3.0),
+            top,
+            bot,
+        );
+    }
+
+    /// Crisp 45° rotated rhythm diamond (`◆`).
+    pub fn draw_diamond(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, fill: Color, stroke: Option<Color>) {
+        let mut pb = PathBuilder::new();
+        pb.move_to(cx, cy - r);
+        pb.line_to(cx + r, cy);
+        pb.line_to(cx, cy + r);
+        pb.line_to(cx - r, cy);
+        pb.close();
+        let Some(p) = pb.finish() else {
+            return;
+        };
+        let mut paint = Paint::default();
+        paint.set_color(fill);
+        paint.anti_alias = true;
+        pm.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
+        if let Some(sc) = stroke {
+            paint.set_color(sc);
+            let st = Stroke {
+                width: 1.6,
+                ..Default::default()
+            };
+            pm.stroke_path(&p, &paint, &st, Transform::identity(), None);
+        }
+    }
+
+    /// 10 slanted parallelogram segments for Brightness / Volume sliders in Control Hub.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_slanted_gauge(
+        pm: &mut Pixmap,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        frac: f32,
+        lit_col: Color,
+        c: SkiaSekai,
+    ) {
+        let count = 10usize;
+        let gap = 5.5_f32;
+        let skew = (h * 0.28).clamp(4.0, 8.0);
+        let seg_w = ((w - skew) - gap * (count as f32 - 1.0)) / (count as f32);
+        let pct = (frac.clamp(0.0, 1.0)) * 100.0;
+
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        let st = Stroke {
+            width: 1.6,
+            ..Default::default()
+        };
+
+        for i in 0..count {
+            let sx = x + (i as f32) * (seg_w + gap);
+            let mk_poly = |pw: f32| {
+                let mut pb = PathBuilder::new();
+                pb.move_to(sx + skew, y);
+                pb.line_to(sx + pw + skew, y);
+                pb.line_to(sx + pw, y + h);
+                pb.line_to(sx, y + h);
+                pb.close();
+                pb.finish()
+            };
+            if let Some(slot) = mk_poly(seg_w) {
+                paint.set_color(c.chip_fill);
+                pm.fill_path(&slot, &paint, FillRule::Winding, Transform::identity(), None);
+                paint.set_color(Color::from_rgba(c.surface_divider.red(), c.surface_divider.green(), c.surface_divider.blue(), 0.35).unwrap_or(c.line));
+                pm.stroke_path(&slot, &paint, &st, Transform::identity(), None);
+            }
+            let f = ((pct - (i as f32) * 10.0) / 10.0).clamp(0.0, 1.0);
+            if f > 0.02
+                && let Some(lit) = mk_poly(seg_w * f)
+            {
+                paint.set_color(lit_col);
+                pm.fill_path(&lit, &paint, FillRule::Winding, Transform::identity(), None);
+                paint.set_color(c.line);
+                pm.stroke_path(&lit, &paint, &st, Transform::identity(), None);
+            }
+        }
+        // Keep `stroke_rounded_rect` imported for callers if needed
+        let _ = stroke_rounded_rect;
+    }
+
+    /// Chunky multi-ring `StickerText` rendered onto `tiny_skia::Pixmap`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_sticker_text(
+        fs: &mut FontSystem,
+        sc: &mut SwashCache,
+        pm: &mut Pixmap,
+        text: &str,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        size: f32,
+        line_h: f32,
+        align: Align,
+        fill: TextColor,
+        ring: TextColor,
+        outline: TextColor,
+    ) {
+        let ring_r = (size * 0.075).clamp(1.8, 3.0);
+        let out_r = ring_r + (size * 0.085).clamp(2.0, 3.6);
+        // 1. Hard shadow + outer dark outline
+        for i in 0..8 {
+            let a = (i as f32) * std::f32::consts::TAU / 8.0;
+            draw_text_into(fs, sc, pm, text, x + 2.0 + a.cos() * out_r, y + 3.0 + a.sin() * out_r, w, h, size, line_h, true, align, outline);
+        }
+        for i in 0..8 {
+            let a = (i as f32) * std::f32::consts::TAU / 8.0;
+            draw_text_into(fs, sc, pm, text, x + a.cos() * out_r, y + a.sin() * out_r, w, h, size, line_h, true, align, outline);
+        }
+        // 2. Crisp white inner ring
+        for i in 0..8 {
+            let a = (i as f32) * std::f32::consts::TAU / 8.0;
+            draw_text_into(fs, sc, pm, text, x + a.cos() * ring_r, y + a.sin() * ring_r, w, h, size, line_h, true, align, ring);
+        }
+        // 3. Bold center fill
+        draw_text_into(fs, sc, pm, text, x, y, w, h, size, line_h, true, align, fill);
+    }
+}

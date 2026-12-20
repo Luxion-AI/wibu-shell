@@ -125,6 +125,7 @@ struct WibuUiDaemon {
     power_vis: bool,
     mc_vis: bool,
     dock_vis: bool,
+    dock_input_full: bool,
     notify_vis: bool,
     notify_region_h: i32,
     polkit_vis: bool,
@@ -339,6 +340,7 @@ impl WibuUiDaemon {
                 power_vis: false,
                 mc_vis: false,
                 dock_vis: false,
+                dock_input_full: false,
                 notify_vis: false,
                 notify_region_h: 0,
                 polkit_vis: false,
@@ -517,6 +519,7 @@ impl WibuUiDaemon {
 
     fn hide_dock(&mut self) -> Task<DaemonMsg> {
         self.dock_vis = false;
+        self.dock_input_full = false;
         self.dock.close_popup();
         Task::batch([
             Task::done(DaemonMsg::SizeChange {
@@ -853,6 +856,7 @@ impl WibuUiDaemon {
                             return self.hide_dock();
                         }
                         self.dock_vis = true;
+                        self.dock_input_full = true;
                         self.dock.rebuild_items(&self.launcher.apps, &self.niri);
                         self.dock.start_reveal();
                         let show = show_surface(
@@ -878,6 +882,7 @@ impl WibuUiDaemon {
                         let mut tasks = Vec::new();
                         if !self.dock_vis {
                             self.dock_vis = true;
+                            self.dock_input_full = true;
                             self.dock.rebuild_items(&self.launcher.apps, &self.niri);
                             self.dock.set_popup(target);
                             tasks.push(show_surface(
@@ -1128,7 +1133,8 @@ impl WibuUiDaemon {
                 Task::batch(tasks)
             }
             DaemonMsg::DockTick => {
-                if self.dock_vis && self.dock.step_animation(Instant::now()) {
+                if self.dock_vis && self.dock.step_animation(Instant::now()) && self.dock_input_full {
+                    self.dock_input_full = false;
                     let sz = self.dock.surface_size();
                     return Task::done(DaemonMsg::SetInputRegion {
                         id: self.dock_id,
@@ -1160,11 +1166,14 @@ impl WibuUiDaemon {
                 match msg {
                     DockMsg::PointerEnter => {
                         self.dock.on_pointer_enter();
-                        let sz = self.dock.surface_size();
-                        return Task::done(DaemonMsg::SetInputRegion {
-                            id: self.dock_id,
-                            callback: full_region(sz.0 as i32, sz.1 as i32),
-                        });
+                        if !self.dock_input_full {
+                            self.dock_input_full = true;
+                            let sz = self.dock.surface_size();
+                            return Task::done(DaemonMsg::SetInputRegion {
+                                id: self.dock_id,
+                                callback: full_region(sz.0 as i32, sz.1 as i32),
+                            });
+                        }
                     }
                     DockMsg::PointerExit => {
                         self.dock.on_pointer_exit();
@@ -1303,11 +1312,14 @@ impl WibuUiDaemon {
                     }
                     DockMsg::TogglePin => {
                         self.dock.toggle_pin();
-                        let sz = self.dock.surface_size();
-                        return Task::done(DaemonMsg::SetInputRegion {
-                            id: self.dock_id,
-                            callback: full_region(sz.0 as i32, sz.1 as i32),
-                        });
+                        if !self.dock_input_full {
+                            self.dock_input_full = true;
+                            let sz = self.dock.surface_size();
+                            return Task::done(DaemonMsg::SetInputRegion {
+                                id: self.dock_id,
+                                callback: full_region(sz.0 as i32, sz.1 as i32),
+                            });
+                        }
                     }
                     DockMsg::MediaToggle => {
                         return self.handle_view_action(ViewAction::MediaToggle);

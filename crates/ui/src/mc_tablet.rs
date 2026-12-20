@@ -3,7 +3,9 @@ use crate::ptero::{
     Backup, FileEntry, Job, JobResult, McTelemetry, PteroConfig, Refresh, Resources, Schedule,
     ServerInfo, Startup, StreamEvent, fmt_bytes, fmt_iso, fmt_uptime, load_config,
 };
-use crate::sekai::sekai_diamond;
+use crate::sekai::{
+    SekaiPalette, sekai_diamond, sekai_glossy_tile, sekai_slanted_gauge,
+};
 use crate::theme::hex_color;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::widget::operation::snap_to;
@@ -64,20 +66,25 @@ const MONO_FONT: iced::Font = iced::Font {
     style: iced::font::Style::Normal,
 };
 
-/// Theme tokens derived strictly from the live Wibu-Shell `ThemePalette`.
+/// Theme tokens derived strictly from the live Wibu-Shell `ThemePalette` via `SekaiPalette`.
 #[derive(Clone, Copy)]
 struct McTheme {
+    sekai: SekaiPalette,
     rim: Color,
     shadow: Color,
     deep: Color,
+    surface: Color,
+    surface_tile: Color,
+    surface_hover: Color,
+    divider: Color,
     primary: Color,
-    on_primary: Color,
+    on_accent: Color,
     accent_hi: Color,
-    light: Color,
-    screen_bg: Color,
+    ring: Color,
+    ink: Color,
+    ink_sub: Color,
     term_bg: Color,
     term_fg: Color,
-    muted: Color,
     ok: Color,
     warn: Color,
     danger: Color,
@@ -86,27 +93,30 @@ struct McTheme {
 
 impl McTheme {
     fn from_palette(p: &ThemePalette) -> Self {
-        let light = hex_color(&p.light_surface);
-        let light_var = hex_color(&p.light_surface_var);
+        let s = SekaiPalette::from_theme(p);
         let bg = hex_color(&p.bg);
         let deep = hex_color(&p.deep);
-        let rim = hex_color(&p.sticker_border);
         Self {
-            rim,
-            shadow: hex_color(&p.sticker_shadow),
-            deep,
-            primary: hex_color(&p.primary),
-            on_primary: hex_color(&p.on_primary),
-            accent_hi: hex_color(&p.light_accent),
-            light,
-            screen_bg: mix(light_var, light, 0.42),
-            term_bg: mix(bg, deep, 0.28),
-            term_fg: mix(hex_color(&p.fg), light, 0.25),
-            muted: mix(rim, light, 0.42),
-            ok: hex_color(&p.green),
-            warn: hex_color(&p.yellow),
-            danger: hex_color(&p.red),
-            info: hex_color(&p.tertiary),
+            sekai: s,
+            rim: s.line,
+            shadow: s.line_shadow,
+            deep: s.chip_fill,
+            surface: s.surface,
+            surface_tile: s.surface_tile,
+            surface_hover: s.surface_hover,
+            divider: s.surface_divider,
+            primary: s.accent_cyan,
+            on_accent: s.on_accent,
+            accent_hi: s.accent_mint,
+            ring: s.ring_white,
+            ink: s.ink,
+            ink_sub: s.ink_sub,
+            term_bg: mix(bg, deep, 0.34),
+            term_fg: s.ink,
+            ok: s.green,
+            warn: s.yellow,
+            danger: s.coral,
+            info: s.accent_alt,
         }
     }
 }
@@ -1006,7 +1016,7 @@ impl McTabletState {
             "running" => t.ok,
             "starting" | "stopping" => t.warn,
             "offline" => t.danger,
-            _ => t.muted,
+            _ => t.ink_sub,
         }
     }
 
@@ -1041,15 +1051,15 @@ impl McTabletState {
         .width(Length::Fill)
         .height(Length::Fill);
 
-        // Exact 1:1 native tablet face moving via GPU `float` translation in lockstep with chassis.
+        // Exact 1:1 native SekaiPop dark-enamel tablet face with crisp white inner ring.
         let inner = container(self.view_screen_content(t))
             .width(TAB_W - 60.0) // 44 left camera bezel + 16 right bezel
             .height(TAB_H - 32.0) // 16 top + 16 bottom bezel
             .padding([12, 14])
             .style(move |_| container::Style {
-                background: Some(v_grad(mix(t.primary, t.light, 0.78), t.screen_bg)),
+                background: Some(v_grad(mix(t.surface, t.surface_hover, 0.34), t.surface)),
                 border: Border {
-                    color: t.rim,
+                    color: t.ring,
                     width: 2.2,
                     radius: 26.0.into(),
                 },
@@ -1146,31 +1156,27 @@ impl McTabletState {
             McTab::Setup => self.view_setup(t),
         };
         let tab_dy = self.tab_offset_y;
-        let body_wrap = if tab_dy.abs() > 0.1 {
-            container(
-                float(container(body).width(Length::Fill).height(Length::Fill))
-                    .translate(move |_, _| Vector::new(0.0, tab_dy)),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .clip(true)
-        } else {
-            container(body).width(Length::Fill).height(Length::Fill)
-        };
+        let body_wrap = container(
+            float(container(body).width(Length::Fill).height(Length::Fill))
+                .translate(move |_, _| Vector::new(0.0, tab_dy)),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .clip(true);
         col = col.push(body_wrap);
 
         if let Some((msg, is_err, _)) = &self.toast {
             let bg = if *is_err { t.danger } else { t.ok };
             let toast_pill = sticker_wrap(
-                text(msg.as_str()).size(12.0).font(BOLD_FONT).color(t.deep),
-                v_grad(mix(bg, t.light, 0.35), bg),
+                text(msg.as_str()).size(12.0).font(BOLD_FONT).color(t.on_accent),
+                v_grad(mix(bg, t.ring, 0.28), bg),
                 t.rim,
                 t.shadow,
-                t.light,
+                t.ring,
                 2.0,
-                12,
-                4,
-                2.0,
+                14,
+                5,
+                2.5,
             );
             let overlay = container(toast_pill)
                 .width(Length::Fill)
@@ -1198,16 +1204,16 @@ impl McTabletState {
         // Authentic SekaiPop hero badge with thick white ring + sticker border + hard shadow
         let title_badge = sticker_wrap(
             row![
-                ms("\u{e875}", 16.0, t.on_primary),
-                text("MC TABLET").size(13.5).font(BOLD_FONT).color(t.on_primary),
+                ms("\u{e875}", 16.0, t.on_accent),
+                text("MC TABLET").size(13.5).font(BOLD_FONT).color(t.on_accent),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
             v_grad(t.accent_hi, t.primary),
             t.rim,
             t.shadow,
-            t.light,
-            2.4,
+            t.ring,
+            2.2,
             12,
             4,
             3.0,
@@ -1217,15 +1223,15 @@ impl McTabletState {
         let st_text = format!("{} • {}", compact(&self.display_name(), 22), self.state_label());
         let status_pill = sticker_wrap(
             row![
-                sekai_diamond(9.5, st_col, t.light),
-                text(st_text).size(11.5).font(BOLD_FONT).color(t.light),
+                sekai_diamond(9.5, st_col, t.ring),
+                text(st_text).size(11.5).font(BOLD_FONT).color(t.ink),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
             Background::Color(t.deep),
             t.rim,
             t.shadow,
-            t.light,
+            t.ring,
             2.0,
             11,
             5,
@@ -1238,15 +1244,15 @@ impl McTabletState {
                 text(self.display_address())
                     .size(11.0)
                     .font(MED_FONT)
-                    .color(t.light),
+                    .color(t.ink),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
             t.deep,
-            mix(t.deep, t.primary, 0.35),
+            mix(t.deep, t.primary, 0.32),
             t.rim,
             t.shadow,
-            t.light,
+            t.ring,
             2.0,
             10,
             5,
@@ -1262,7 +1268,7 @@ impl McTabletState {
                 text(tab.label())
                     .size(11.5)
                     .font(BOLD_FONT)
-                    .color(if active { t.on_primary } else { mix(t.light, t.primary, 0.25) }),
+                    .color(if active { t.on_accent } else { t.ink_sub }),
             )
             .padding([4, 10])
             .on_press(McMsg::SetTab(tab))
@@ -1277,11 +1283,11 @@ impl McTabletState {
                 button::Style {
                     background: Some(bg),
                     border: Border {
-                        color: if active { t.light } else { Color::TRANSPARENT },
+                        color: if active { t.ring } else { Color::TRANSPARENT },
                         width: if active { 1.4 } else { 0.0 },
                         radius: 999.0.into(),
                     },
-                    text_color: t.light,
+                    text_color: t.ink,
                     ..Default::default()
                 }
             });
@@ -1292,7 +1298,7 @@ impl McTabletState {
             Background::Color(t.deep),
             t.rim,
             t.shadow,
-            t.light,
+            t.ring,
             2.2,
             4,
             2,
@@ -1303,13 +1309,13 @@ impl McTabletState {
             text("HUD")
                 .size(11.0)
                 .font(BOLD_FONT)
-                .color(if self.game_hud { t.on_primary } else { t.rim }),
-            if self.game_hud { t.primary } else { t.light },
-            if self.game_hud { t.accent_hi } else { mix(t.primary, t.light, 0.72) },
+                .color(if self.game_hud { t.on_accent } else { t.ink }),
+            if self.game_hud { t.primary } else { t.deep },
+            if self.game_hud { t.accent_hi } else { t.surface_hover },
             t.rim,
             t.shadow,
-            t.light,
-            if self.game_hud { 1.8 } else { 0.0 },
+            t.ring,
+            1.8,
             10,
             4,
             2.5,
@@ -1320,13 +1326,13 @@ impl McTabletState {
             text("3D")
                 .size(11.0)
                 .font(BOLD_FONT)
-                .color(if self.tilt_3d { t.on_primary } else { t.rim }),
-            if self.tilt_3d { t.primary } else { t.light },
-            if self.tilt_3d { t.accent_hi } else { mix(t.primary, t.light, 0.72) },
+                .color(if self.tilt_3d { t.on_accent } else { t.ink }),
+            if self.tilt_3d { t.primary } else { t.deep },
+            if self.tilt_3d { t.accent_hi } else { t.surface_hover },
             t.rim,
             t.shadow,
-            t.light,
-            if self.tilt_3d { 1.8 } else { 0.0 },
+            t.ring,
+            1.8,
             10,
             4,
             2.5,
@@ -1334,13 +1340,13 @@ impl McTabletState {
         );
 
         let close_btn = sticker_btn(
-            ms("\u{e5cd}", 15.0, t.on_primary),
-            t.light,
-            mix(t.danger, t.light, 0.45),
+            ms("\u{e5cd}", 15.0, t.danger),
+            t.deep,
+            mix(t.danger, t.deep, 0.65),
             t.rim,
             t.shadow,
-            t.light,
-            0.0,
+            t.ring,
+            1.8,
             7,
             5,
             2.5,
@@ -1385,12 +1391,12 @@ impl McTabletState {
 
         let metrics_pill = container(
             row![
-                dot(ws_col, 8.0),
-                text(ws_txt).size(11.0).font(BOLD_FONT).color(t.on_primary),
+                sekai_diamond(8.5, ws_col, t.ring),
+                text(ws_txt).size(11.0).font(BOLD_FONT).color(ws_col),
                 text(format!("CPU {:.1}% / {}%", self.res.cpu, cpu_limit))
                     .size(11.2)
                     .font(MONO_FONT)
-                    .color(t.on_primary),
+                    .color(t.ink),
                 text(format!(
                     "RAM {} / {}",
                     fmt_bytes(self.res.memory_bytes),
@@ -1398,15 +1404,15 @@ impl McTabletState {
                 ))
                 .size(11.2)
                 .font(MONO_FONT)
-                .color(t.on_primary),
+                .color(t.ink),
                 text(format!("{}/{} ply", self.telemetry.online, self.telemetry.max))
                     .size(11.2)
                     .font(MONO_FONT)
-                    .color(t.rim),
+                    .color(t.accent_hi),
                 text(format!("UP {}", fmt_uptime(self.res.uptime_ms)))
                     .size(11.2)
                     .font(MONO_FONT)
-                    .color(t.on_primary),
+                    .color(t.ink),
                 Space::new().width(Length::Fill),
                 text(if self.server.node.is_empty() {
                     "-".into()
@@ -1415,27 +1421,27 @@ impl McTabletState {
                 })
                 .size(11.0)
                 .font(MED_FONT)
-                .color(t.muted),
+                .color(t.ink_sub),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
         )
         .padding([7, 14])
         .width(Length::Fill)
-        .style(move |_| card_style(t.light, t.rim, t.shadow, 999.0, 2.0));
+        .style(move |_| dark_card_style(t, 999.0, 2.0));
 
         let kill_armed = self.confirm_kill.is_some();
-        let start_btn = power_pill("Start", t.light, t.on_primary, t, "start");
-        let restart_btn = power_pill("Restart", t.primary, t.on_primary, t, "restart");
-        let stop_btn = power_pill("Stop", t.warn, t.deep, t, "stop");
+        let start_btn = power_pill("Start", t.ok, t.on_accent, t, "start");
+        let restart_btn = power_pill("Restart", t.primary, t.on_accent, t, "restart");
+        let stop_btn = power_pill("Stop", t.warn, t.on_accent, t, "stop");
         let kill_btn = power_pill(
             if kill_armed { "Yakin?" } else { "Kill" },
             if kill_armed {
-                mix(t.danger, Color::from_rgb8(0xb9, 0x1c, 0x1c), 0.55)
+                Color::from_rgb8(0xdc, 0x26, 0x26)
             } else {
                 t.danger
             },
-            if kill_armed { t.light } else { t.deep },
+            if kill_armed { t.ring } else { t.on_accent },
             t,
             "kill",
         );
@@ -1485,13 +1491,29 @@ impl McTabletState {
             text(world_lbl).size(11.2).font(MONO_FONT).color(t.term_fg),
             text("•").size(11.0).color(t.primary),
             text(format!("TPS {tps:.1}")).size(11.2).font(MONO_FONT).color(tps_col),
-            hud_gauge(tps_frac, tps_col, 84.0),
+            container(sekai_slanted_gauge(
+                tps_frac * 100.0,
+                mix(tps_col, t.ring, 0.25),
+                tps_col,
+                mix(t.surface_hover, t.ring, 0.16),
+                t.rim,
+                12.0,
+            ))
+            .width(Length::Fixed(92.0)),
             text("•").size(11.0).color(t.primary),
             text(format!("LOAD {load_pct:.0}%"))
                 .size(11.2)
                 .font(MONO_FONT)
                 .color(t.info),
-            hud_gauge(load_frac, load_col, 84.0),
+            container(sekai_slanted_gauge(
+                load_frac * 100.0,
+                mix(load_col, t.ring, 0.25),
+                load_col,
+                mix(t.surface_hover, t.ring, 0.16),
+                t.rim,
+                12.0,
+            ))
+            .width(Length::Fixed(92.0)),
             Space::new().width(Length::Fill),
             hud_chip("TPS", t, McMsg::QuickCmd("tps")),
             hud_chip("Players", t, McMsg::QuickCmd("list")),
@@ -1514,13 +1536,13 @@ impl McTabletState {
                     ..Default::default()
                 }),
         )
-        .padding(2.0)
+        .padding(1.8)
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(Background::Color(t.light)),
+            background: Some(Background::Color(t.ring)),
             border: Border {
                 color: t.rim,
-                width: 2.2,
+                width: 2.0,
                 radius: 14.0.into(),
             },
             shadow: hard_shadow(t.shadow, 0.0, 2.5),
@@ -1549,8 +1571,8 @@ impl McTabletState {
         .style(move |_| container::Style {
             background: Some(Background::Color(t.term_bg)),
             border: Border {
-                color: t.rim,
-                width: 2.2,
+                color: Color { a: 0.55, ..t.divider },
+                width: 1.6,
                 radius: 16.0.into(),
             },
             shadow: hard_shadow(t.shadow, 0.0, 2.5),
@@ -1558,7 +1580,7 @@ impl McTabletState {
         });
 
         let quick_row = row![
-            text("Quick:").size(11.5).font(BOLD_FONT).color(t.on_primary),
+            text("Quick:").size(11.5).font(BOLD_FONT).color(t.ink_sub),
             quick_chip("list", "list", t),
             quick_chip("tps", "tps", t),
             quick_chip("save-all", "save-all", t),
@@ -1574,26 +1596,26 @@ impl McTabletState {
                 })
                 .size(11.0)
                 .font(BOLD_FONT)
-                .color(if self.auto_scroll { t.on_primary } else { t.muted }),
-                if self.auto_scroll { mix(t.primary, t.light, 0.55) } else { t.light },
-                t.accent_hi,
+                .color(if self.auto_scroll { t.on_accent } else { t.ink_sub }),
+                if self.auto_scroll { t.primary } else { t.deep },
+                if self.auto_scroll { t.accent_hi } else { t.surface_hover },
                 t.rim,
                 t.shadow,
-                t.light,
-                0.0,
+                t.ring,
+                1.6,
                 10,
                 4,
                 2.0,
                 McMsg::ToggleAutoScroll,
             ),
             sticker_btn(
-                text("Clear").size(11.0).font(BOLD_FONT).color(t.on_primary),
-                t.light,
-                mix(t.danger, t.light, 0.55),
+                text("Clear").size(11.0).font(BOLD_FONT).color(t.ink),
+                t.deep,
+                mix(t.danger, t.deep, 0.55),
                 t.rim,
                 t.shadow,
-                t.light,
-                0.0,
+                t.ring,
+                1.6,
                 10,
                 4,
                 2.0,
@@ -1613,8 +1635,8 @@ impl McTabletState {
             .style(move |_, _| text_input::Style {
                 background: Background::Color(t.term_bg),
                 border: Border {
-                    color: t.rim,
-                    width: 2.0,
+                    color: Color { a: 0.60, ..t.divider },
+                    width: 1.6,
                     radius: 12.0.into(),
                 },
                 icon: t.primary,
@@ -1625,8 +1647,8 @@ impl McTabletState {
 
         let send_btn = sticker_btn(
             row![
-                text("Kirim").size(12.0).font(BOLD_FONT).color(t.on_primary),
-                ms("\u{e163}", 14.0, t.on_primary),
+                text("Kirim").size(12.0).font(BOLD_FONT).color(t.on_accent),
+                ms("\u{e163}", 14.0, t.on_accent),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -1634,8 +1656,8 @@ impl McTabletState {
             t.accent_hi,
             t.rim,
             t.shadow,
-            t.light,
-            2.0,
+            t.ring,
+            1.8,
             16,
             6,
             2.5,
@@ -1643,7 +1665,7 @@ impl McTabletState {
         );
 
         let prompt_bar = row![
-            text(">").size(13.5).font(BOLD_FONT).color(t.rim),
+            text(">").size(14.0).font(BOLD_FONT).color(t.accent_hi),
             input,
             send_btn,
         ]
@@ -1699,40 +1721,46 @@ impl McTabletState {
         .spacing(10)
         .width(Length::Fill);
 
-        let chart = container(
+        let chart = sekai_glossy_tile(
             column![
                 row![
+                    sekai_diamond(8.5, t.accent_hi, t.ring),
                     text("Live Telemetry (60 sampel WS)")
                         .size(12.5)
                         .font(BOLD_FONT)
-                        .color(t.on_primary),
+                        .color(t.ink),
                     Space::new().width(Length::Fill),
-                    dot(t.primary, 8.0),
-                    text("CPU").size(11.0).font(BOLD_FONT).color(t.on_primary),
-                    dot(t.info, 8.0),
-                    text("RAM").size(11.0).font(BOLD_FONT).color(t.on_primary),
+                    sekai_diamond(7.5, t.accent_hi, t.ring),
+                    text("CPU").size(11.0).font(BOLD_FONT).color(t.ink),
+                    sekai_diamond(7.5, t.info, t.ring),
+                    text("RAM").size(11.0).font(BOLD_FONT).color(t.ink),
                 ]
                 .spacing(7)
                 .align_y(Alignment::Center),
                 Canvas::new(SparklineCanvas {
                     cpu: &self.cpu_hist,
                     ram: &self.ram_hist,
-                    cpu_col: t.rim,
+                    cpu_col: t.accent_hi,
                     ram_col: t.info,
-                    grid_col: Color { a: 0.14, ..t.rim },
+                    grid_col: Color { a: 0.20, ..t.divider },
                 })
                 .width(Length::Fill)
-                .height(Length::Fixed(140.0)),
+                .height(Length::Fixed(132.0)),
             ]
-            .spacing(6),
-        )
-        .padding([10, 14])
-        .width(Length::Fill)
-        .style(move |_| card_style(t.light, t.rim, t.shadow, 16.0, 2.0));
+            .spacing(6)
+            .into(),
+            [10, 14],
+            t.sekai,
+        );
 
         let info_card = container(
             column![
-                text("Info Server").size(13.0).font(BOLD_FONT).color(t.on_primary),
+                row![
+                    sekai_diamond(8.0, t.primary, t.ring),
+                    text("Info Server").size(13.0).font(BOLD_FONT).color(t.ink),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
                 kv_row("Identifier", &self.server.identifier, t),
                 kv_row("Node", &self.server.node, t),
                 kv_row("Alamat", &self.display_address(), t),
@@ -1753,23 +1781,23 @@ impl McTabletState {
         .padding([10, 14])
         .width(Length::FillPortion(1))
         .height(Length::Fill)
-        .style(move |_| card_style(t.light, t.rim, t.shadow, 16.0, 2.0));
+        .style(move |_| dark_card_style(t, 16.0, 2.0));
 
         let mut players_wrap = column![].spacing(6);
         if self.telemetry.players.is_empty() {
             players_wrap = players_wrap.push(
                 text("Belum ada daftar player terdeteksi. Klik Cek Players.")
                     .size(11.5)
-                    .color(t.muted),
+                    .color(t.ink_sub),
             );
         } else {
             for chunk in self.telemetry.players.chunks(4) {
                 let mut r = row![].spacing(6);
                 for p in chunk {
                     r = r.push(
-                        container(text(p.as_str()).size(11.5).font(BOLD_FONT).color(t.on_primary))
+                        container(text(p.as_str()).size(11.5).font(BOLD_FONT).color(t.on_accent))
                             .padding([4, 10])
-                            .style(move |_| pill_style(mix(t.primary, t.light, 0.55), t.rim, t.shadow, 1.5, 1.0)),
+                            .style(move |_| pill_style(t.accent_hi, t.rim, t.shadow, 1.5, 1.5)),
                     );
                 }
                 players_wrap = players_wrap.push(r);
@@ -1779,28 +1807,30 @@ impl McTabletState {
         let players_card = container(
             column![
                 row![
+                    sekai_diamond(8.0, t.ok, t.ring),
                     text(format!(
                         "Players Online ({}/{})",
                         self.telemetry.online, self.telemetry.max
                     ))
                     .size(13.0)
                     .font(BOLD_FONT)
-                    .color(t.on_primary),
+                    .color(t.ink),
                     Space::new().width(Length::Fill),
                     sticker_btn(
-                        text("Cek Players").size(11.0).font(BOLD_FONT).color(t.on_primary),
+                        text("Cek Players").size(11.0).font(BOLD_FONT).color(t.on_accent),
                         t.primary,
                         t.accent_hi,
                         t.rim,
                         t.shadow,
-                        t.light,
-                        0.0,
+                        t.ring,
+                        1.6,
                         10,
                         4,
-                        1.5,
+                        1.8,
                         McMsg::QuickCmd("list"),
                     ),
                 ]
+                .spacing(7)
                 .align_y(Alignment::Center),
                 players_wrap,
             ]
@@ -1809,7 +1839,7 @@ impl McTabletState {
         .padding([10, 14])
         .width(Length::FillPortion(1))
         .height(Length::Fill)
-        .style(move |_| card_style(t.light, t.rim, t.shadow, 16.0, 2.0));
+        .style(move |_| dark_card_style(t, 16.0, 2.0));
 
         column![
             cards,
@@ -1831,17 +1861,17 @@ impl McTabletState {
         let top_bar = row![
             sticker_btn(
                 row![
-                    ms("\u{e5c4}", 14.0, t.on_primary),
-                    text("Up").size(11.5).font(BOLD_FONT).color(t.on_primary),
+                    ms("\u{e5c4}", 14.0, t.ink),
+                    text("Up").size(11.5).font(BOLD_FONT).color(t.ink),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
-                t.light,
-                mix(t.primary, t.light, 0.65),
+                t.deep,
+                t.surface_hover,
                 t.rim,
                 t.shadow,
-                t.light,
-                0.0,
+                t.ring,
+                1.6,
                 10,
                 4,
                 1.8,
@@ -1851,19 +1881,19 @@ impl McTabletState {
                 text(self.cur_dir.as_str())
                     .size(12.0)
                     .font(MONO_FONT)
-                    .color(t.on_primary),
+                    .color(t.ink),
             )
             .padding([6, 12])
             .width(Length::Fill)
-            .style(move |_| card_style(t.light, t.rim, t.shadow, 999.0, 1.5)),
+            .style(move |_| dark_card_style(t, 999.0, 1.5)),
             sticker_btn(
-                text("Refresh").size(11.5).font(BOLD_FONT).color(t.on_primary),
+                text("Refresh").size(11.5).font(BOLD_FONT).color(t.on_accent),
                 t.primary,
                 t.accent_hi,
                 t.rim,
                 t.shadow,
-                t.light,
-                0.0,
+                t.ring,
+                1.6,
                 12,
                 4,
                 1.8,
@@ -1876,9 +1906,9 @@ impl McTabletState {
 
         let mut list_col = column![].spacing(4).width(Length::Fill);
         if self.files_loading {
-            list_col = list_col.push(text("Memuat daftar file...").size(12.0).color(t.muted));
+            list_col = list_col.push(text("Memuat daftar file...").size(12.0).color(t.ink_sub));
         } else if self.files.is_empty() {
-            list_col = list_col.push(text("Folder kosong.").size(12.0).color(t.muted));
+            list_col = list_col.push(text("Folder kosong.").size(12.0).color(t.ink_sub));
         } else {
             for f in &self.files {
                 let full_path = if self.cur_dir == "/" {
@@ -1893,16 +1923,16 @@ impl McTabletState {
                     McMsg::FileOpenDir(full_path)
                 };
                 let icon_cp = if is_file { "\u{e873}" } else { "\u{e2c7}" };
-                let icon_col = if is_file { t.muted } else { t.rim };
+                let icon_col = if is_file { t.ink_sub } else { t.accent_hi };
                 let row_btn = button(
                     row![
                         ms(icon_cp, 16.0, icon_col),
-                        text(f.name.as_str()).size(11.8).font(MONO_FONT).color(t.on_primary),
+                        text(f.name.as_str()).size(11.8).font(MONO_FONT).color(t.ink),
                         Space::new().width(Length::Fill),
                         text(if is_file { fmt_bytes(f.size) } else { "DIR".into() })
                             .size(10.5)
                             .font(MONO_FONT)
-                            .color(t.muted),
+                            .color(t.ink_sub),
                     ]
                     .spacing(7)
                     .align_y(Alignment::Center),
@@ -1912,18 +1942,18 @@ impl McTabletState {
                 .on_press(msg)
                 .style(move |_, st| {
                     let bg = if matches!(st, button::Status::Hovered | button::Status::Pressed) {
-                        mix(t.primary, t.light, 0.65)
+                        t.surface_hover
                     } else {
-                        t.light
+                        t.deep
                     };
                     button::Style {
                         background: Some(Background::Color(bg)),
                         border: Border {
-                            color: Color { a: 0.25, ..t.rim },
+                            color: Color { a: 0.35, ..t.divider },
                             width: 1.0,
                             radius: 10.0.into(),
                         },
-                        text_color: t.on_primary,
+                        text_color: t.ink,
                         ..Default::default()
                     }
                 });
@@ -1935,7 +1965,7 @@ impl McTabletState {
             .padding([8, 8])
             .width(Length::FillPortion(2))
             .height(Length::Fill)
-            .style(move |_| card_style(t.light, t.rim, t.shadow, 16.0, 2.0));
+            .style(move |_| dark_card_style(t, 16.0, 2.0));
 
         let viewer_body: Element<'a, McMsg> = if self.open_file_path.is_empty() {
             container(
@@ -1980,19 +2010,19 @@ impl McTabletState {
                 })
                 .size(11.5)
                 .font(MONO_FONT)
-                .color(t.on_primary),
+                .color(t.ink),
                 Space::new().width(Length::Fill),
                 sticker_btn(
-                    text("Copy Path").size(10.5).font(BOLD_FONT).color(t.on_primary),
-                    t.light,
-                    mix(t.primary, t.light, 0.65),
+                    text("Copy Path").size(10.5).font(BOLD_FONT).color(t.ink),
+                    t.deep,
+                    t.surface_hover,
                     t.rim,
                     t.shadow,
-                    t.light,
-                    0.0,
+                    t.ring,
+                    1.5,
                     9,
                     3,
-                    1.0,
+                    1.5,
                     McMsg::FileCopyPath,
                 ),
             ]
@@ -2003,8 +2033,8 @@ impl McTabletState {
                 .style(move |_| container::Style {
                     background: Some(Background::Color(t.term_bg)),
                     border: Border {
-                        color: t.rim,
-                        width: 2.0,
+                        color: Color { a: 0.55, ..t.divider },
+                        width: 1.6,
                         radius: 14.0.into(),
                     },
                     shadow: hard_shadow(t.shadow, 0.0, 2.0),
@@ -2040,16 +2070,16 @@ impl McTabletState {
         .font(MED_FONT)
         .size(12.2)
         .padding([8, 14])
-        .style(move |_, _| light_input(t));
+        .style(move |_, _| dark_input(t));
 
         let create_btn = sticker_btn(
-            text("Buat Backup").size(12.0).font(BOLD_FONT).color(t.on_primary),
+            text("Buat Backup").size(12.0).font(BOLD_FONT).color(t.on_accent),
             t.primary,
             t.accent_hi,
             t.rim,
             t.shadow,
-            t.light,
-            2.0,
+            t.ring,
+            1.8,
             16,
             6,
             2.5,
@@ -2057,13 +2087,13 @@ impl McTabletState {
         );
 
         let refresh_btn = sticker_btn(
-            text("Refresh").size(12.0).font(BOLD_FONT).color(t.on_primary),
-            t.light,
-            mix(t.primary, t.light, 0.65),
+            text("Refresh").size(12.0).font(BOLD_FONT).color(t.ink),
+            t.deep,
+            t.surface_hover,
             t.rim,
             t.shadow,
-            t.light,
-            0.0,
+            t.ring,
+            1.8,
             14,
             6,
             2.5,
@@ -2077,13 +2107,13 @@ impl McTabletState {
 
         let mut list = column![].spacing(7).width(Length::Fill);
         if self.backups_loading && self.backups.is_empty() {
-            list = list.push(text("Memuat daftar backup...").size(12.5).color(t.muted));
+            list = list.push(text("Memuat daftar backup...").size(12.5).color(t.ink_sub));
         } else if self.backups.is_empty() {
-            list = list.push(text("Belum ada backup di server ini.").size(12.5).color(t.muted));
+            list = list.push(text("Belum ada backup di server ini.").size(12.5).color(t.ink_sub));
         } else {
             for b in &self.backups {
                 let ok = b.is_successful;
-                let badge_bg = if ok { mix(t.ok, t.light, 0.35) } else { mix(t.warn, t.light, 0.35) };
+                let badge_bg = if ok { t.ok } else { t.warn };
                 let badge_txt = if ok { "SELESAI" } else { "PROSES" };
                 let uuid = b.uuid.clone();
                 let restore_armed = self
@@ -2097,7 +2127,7 @@ impl McTabletState {
                     .map(|(u, _)| u == &uuid)
                     .unwrap_or(false);
 
-                let icon_box = container(ms("\u{e149}", 17.0, t.on_primary))
+                let icon_box = container(ms("\u{e149}", 17.0, t.on_accent))
                     .width(34.0)
                     .height(34.0)
                     .center_x(34.0)
@@ -2105,15 +2135,15 @@ impl McTabletState {
                     .style(move |_| container::Style {
                         background: Some(Background::Color(badge_bg)),
                         border: Border {
-                            color: t.rim,
-                            width: 1.6,
+                            color: t.ring,
+                            width: 1.5,
                             radius: 10.0.into(),
                         },
                         ..Default::default()
                     });
 
                 let meta = format!("{}  •  {}", fmt_iso(&b.created_at), fmt_bytes(b.bytes));
-                let badge = container(text(badge_txt).size(10.5).font(BOLD_FONT).color(t.on_primary))
+                let badge = container(text(badge_txt).size(10.5).font(BOLD_FONT).color(t.on_accent))
                     .padding([4, 13])
                     .style(move |_| container::Style {
                         background: Some(Background::Color(badge_bg)),
@@ -2127,46 +2157,50 @@ impl McTabletState {
 
                 let mut actions = row![badge].spacing(6).align_y(Alignment::Center);
                 actions = actions.push(sticker_btn(
-                    ms(if b.is_locked { "\u{e897}" } else { "\u{e898}" }, 14.0, t.on_primary),
-                    if b.is_locked { mix(t.warn, t.light, 0.3) } else { t.light },
-                    mix(t.primary, t.light, 0.65),
+                    ms(
+                        if b.is_locked { "\u{e897}" } else { "\u{e898}" },
+                        14.0,
+                        if b.is_locked { t.on_accent } else { t.ink },
+                    ),
+                    if b.is_locked { t.warn } else { t.deep },
+                    t.surface_hover,
                     t.rim,
                     t.shadow,
-                    t.light,
-                    0.0,
+                    t.ring,
+                    1.4,
                     7,
                     4,
-                    1.0,
+                    1.5,
                     McMsg::BackupLock(uuid.clone()),
                 ));
                 if ok {
                     actions = actions.push(sticker_btn(
-                        ms("\u{f090}", 14.0, t.on_primary),
-                        t.light,
-                        mix(t.primary, t.light, 0.65),
+                        ms("\u{f090}", 14.0, t.ink),
+                        t.deep,
+                        t.surface_hover,
                         t.rim,
                         t.shadow,
-                        t.light,
-                        0.0,
+                        t.ring,
+                        1.4,
                         7,
                         4,
-                        1.0,
+                        1.5,
                         McMsg::BackupDownload(uuid.clone()),
                     ));
                     actions = actions.push(sticker_btn(
                         text(if restore_armed { "Yakin?" } else { "Restore" })
                             .size(10.5)
                             .font(BOLD_FONT)
-                            .color(t.on_primary),
-                        if restore_armed { t.warn } else { mix(t.info, t.light, 0.4) },
-                        t.info,
+                            .color(t.on_accent),
+                        if restore_armed { t.warn } else { t.info },
+                        mix(t.info, t.ring, 0.25),
                         t.rim,
                         t.shadow,
-                        t.light,
-                        0.0,
+                        t.ring,
+                        1.4,
                         9,
                         4,
-                        1.0,
+                        1.5,
                         McMsg::BackupRestore(uuid.clone()),
                     ));
                 }
@@ -2175,20 +2209,20 @@ impl McTabletState {
                         text(if delete_armed { "Yakin?" } else { "Hapus" })
                             .size(10.5)
                             .font(BOLD_FONT)
-                            .color(if delete_armed { t.light } else { t.on_primary }),
+                            .color(if delete_armed { t.ring } else { t.on_accent }),
                         if delete_armed {
-                            mix(t.danger, Color::from_rgb8(0xb9, 0x1c, 0x1c), 0.55)
+                            Color::from_rgb8(0xdc, 0x26, 0x26)
                         } else {
-                            mix(t.danger, t.light, 0.42)
+                            t.danger
                         },
-                        t.danger,
+                        mix(t.danger, t.ring, 0.2),
                         t.rim,
                         t.shadow,
-                        t.light,
-                        0.0,
+                        t.ring,
+                        1.4,
                         9,
                         4,
-                        1.0,
+                        1.5,
                         McMsg::BackupDelete(uuid),
                     ));
                 }
@@ -2197,8 +2231,8 @@ impl McTabletState {
                     row![
                         icon_box,
                         column![
-                            text(b.name.as_str()).size(12.5).font(BOLD_FONT).color(t.on_primary),
-                            text(meta).size(11.0).font(MONO_FONT).color(t.muted),
+                            text(b.name.as_str()).size(12.5).font(BOLD_FONT).color(t.ink),
+                            text(meta).size(11.0).font(MONO_FONT).color(t.ink_sub),
                         ]
                         .spacing(2),
                         Space::new().width(Length::Fill),
@@ -2209,7 +2243,7 @@ impl McTabletState {
                 )
                 .padding([8, 12])
                 .width(Length::Fill)
-                .style(move |_| card_style(t.light, t.rim, t.shadow, 14.0, 1.5));
+                .style(move |_| dark_card_style(t, 14.0, 1.5));
                 list = list.push(card);
             }
         }
@@ -2222,10 +2256,10 @@ impl McTabletState {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(Background::Color(Color { a: 0.55, ..t.light })),
+            background: Some(Background::Color(t.surface_hover)),
             border: Border {
-                color: t.rim,
-                width: 2.0,
+                color: Color { a: 0.45, ..t.divider },
+                width: 1.5,
                 radius: 16.0.into(),
             },
             ..Default::default()
@@ -2243,7 +2277,7 @@ impl McTabletState {
     fn view_control<'a>(&'a self, t: McTheme) -> Element<'a, McMsg> {
         let mut sched_col = column![].spacing(7).width(Length::Fill);
         if self.schedules.is_empty() {
-            sched_col = sched_col.push(text("Tidak ada schedule terdaftar.").size(12.0).color(t.muted));
+            sched_col = sched_col.push(text("Tidak ada schedule terdaftar.").size(12.0).color(t.ink_sub));
         } else {
             for sc in &self.schedules {
                 let badge = if sc.is_processing {
@@ -2253,7 +2287,7 @@ impl McTabletState {
                 } else {
                     "OFF"
                 };
-                let b_col = if sc.is_active { t.rim } else { t.muted };
+                let b_col = if sc.is_active { t.ok } else { t.ink_sub };
                 let tasks_txt = if sc.tasks.is_empty() {
                     "-".into()
                 } else {
@@ -2263,20 +2297,20 @@ impl McTabletState {
                     container(
                         column![
                             row![
-                                text(sc.name.as_str()).size(12.5).font(BOLD_FONT).color(t.on_primary),
+                                text(sc.name.as_str()).size(12.5).font(BOLD_FONT).color(t.ink),
                                 Space::new().width(Length::Fill),
                                 text(badge).size(10.0).font(BOLD_FONT).color(b_col),
                                 sticker_btn(
-                                    text("Run").size(10.5).font(BOLD_FONT).color(t.on_primary),
+                                    text("Run").size(10.5).font(BOLD_FONT).color(t.on_accent),
                                     t.primary,
                                     t.accent_hi,
                                     t.rim,
                                     t.shadow,
-                                    t.light,
-                                    0.0,
+                                    t.ring,
+                                    1.4,
                                     10,
                                     3,
-                                    1.0,
+                                    1.5,
                                     McMsg::ScheduleRun(sc.id),
                                 ),
                             ]
@@ -2285,14 +2319,14 @@ impl McTabletState {
                             text(format!("Cron: {}  •  Next: {}", sc.cron, fmt_iso(&sc.next_run_at)))
                                 .size(10.5)
                                 .font(MONO_FONT)
-                                .color(t.muted),
-                            text(tasks_txt).size(10.5).font(MONO_FONT).color(t.on_primary),
+                                .color(t.ink_sub),
+                            text(tasks_txt).size(10.5).font(MONO_FONT).color(t.accent_hi),
                         ]
                         .spacing(3),
                     )
                     .padding([8, 12])
                     .width(Length::Fill)
-                    .style(move |_| card_style(t.light, t.rim, t.shadow, 14.0, 1.5)),
+                    .style(move |_| dark_card_style(t, 14.0, 1.5)),
                 );
             }
         }
@@ -2300,22 +2334,24 @@ impl McTabletState {
         let left = container(
             column![
                 row![
-                    text("Schedules").size(13.0).font(BOLD_FONT).color(t.on_primary),
+                    sekai_diamond(8.0, t.accent_hi, t.ring),
+                    text("Schedules").size(13.0).font(BOLD_FONT).color(t.ink),
                     Space::new().width(Length::Fill),
                     sticker_btn(
-                        text("Refresh").size(10.5).font(BOLD_FONT).color(t.on_primary),
-                        t.light,
-                        mix(t.primary, t.light, 0.65),
+                        text("Refresh").size(10.5).font(BOLD_FONT).color(t.ink),
+                        t.deep,
+                        t.surface_hover,
                         t.rim,
                         t.shadow,
-                        t.light,
-                        0.0,
+                        t.ring,
+                        1.4,
                         10,
                         3,
-                        1.0,
+                        1.5,
                         McMsg::ScheduleRefresh,
                     ),
                 ]
+                .spacing(7)
                 .align_y(Alignment::Center),
                 scrollable(sched_col).width(Length::Fill).height(Length::Fill),
             ]
@@ -2324,7 +2360,7 @@ impl McTabletState {
         .padding([10, 12])
         .width(Length::FillPortion(1))
         .height(Length::Fill)
-        .style(move |_| card_style(Color { a: 0.72, ..t.light }, t.rim, t.shadow, 16.0, 2.0));
+        .style(move |_| dark_card_style(t, 16.0, 2.0));
 
         let mut vars_col = column![].spacing(6).width(Length::Fill);
         for v in &self.startup.vars {
@@ -2332,48 +2368,58 @@ impl McTabletState {
                 container(
                     column![
                         row![
-                            text(v.name.as_str()).size(11.5).font(BOLD_FONT).color(t.on_primary),
+                            text(v.name.as_str()).size(11.5).font(BOLD_FONT).color(t.ink),
                             Space::new().width(Length::Fill),
                             text(v.env_variable.as_str())
                                 .size(10.0)
                                 .font(MONO_FONT)
-                                .color(t.rim),
+                                .color(t.accent_hi),
                         ],
                         text(v.server_value.as_str())
                             .size(11.0)
                             .font(MONO_FONT)
-                            .color(t.muted),
+                            .color(t.ink_sub),
                     ]
                     .spacing(2),
                 )
                 .padding([7, 10])
                 .width(Length::Fill)
-                .style(move |_| card_style(t.light, t.rim, t.shadow, 12.0, 1.5)),
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(t.deep)),
+                    border: Border {
+                        color: Color { a: 0.35, ..t.divider },
+                        width: 1.0,
+                        radius: 12.0.into(),
+                    },
+                    ..Default::default()
+                }),
             );
         }
 
         let right = container(
             column![
                 row![
+                    sekai_diamond(8.0, t.info, t.ring),
                     text("Startup Command & Vars")
                         .size(13.0)
                         .font(BOLD_FONT)
-                        .color(t.on_primary),
+                        .color(t.ink),
                     Space::new().width(Length::Fill),
                     sticker_btn(
-                        text("Refresh").size(10.5).font(BOLD_FONT).color(t.on_primary),
-                        t.light,
-                        mix(t.primary, t.light, 0.65),
+                        text("Refresh").size(10.5).font(BOLD_FONT).color(t.ink),
+                        t.deep,
+                        t.surface_hover,
                         t.rim,
                         t.shadow,
-                        t.light,
-                        0.0,
+                        t.ring,
+                        1.4,
                         10,
                         3,
-                        1.0,
+                        1.5,
                         McMsg::StartupRefresh,
                     ),
                 ]
+                .spacing(7)
                 .align_y(Alignment::Center),
                 container(
                     text(if self.startup.command.is_empty() {
@@ -2390,8 +2436,8 @@ impl McTabletState {
                 .style(move |_| container::Style {
                     background: Some(Background::Color(t.term_bg)),
                     border: Border {
-                        color: t.rim,
-                        width: 1.6,
+                        color: Color { a: 0.50, ..t.divider },
+                        width: 1.4,
                         radius: 10.0.into(),
                     },
                     ..Default::default()
@@ -2403,7 +2449,7 @@ impl McTabletState {
         .padding([10, 12])
         .width(Length::FillPortion(1))
         .height(Length::Fill)
-        .style(move |_| card_style(Color { a: 0.72, ..t.light }, t.rim, t.shadow, 16.0, 2.0));
+        .style(move |_| dark_card_style(t, 16.0, 2.0));
 
         row![left, right]
             .spacing(10)
@@ -2419,7 +2465,7 @@ impl McTabletState {
             .on_input(McMsg::SetupUrlChanged)
             .padding([8, 12])
             .size(12.2)
-            .style(move |_, _| light_input(t));
+            .style(move |_, _| dark_input(t));
 
         let key_hint = if self.cfg.has_credentials() {
             format!("Kosongkan untuk pakai key tersimpan ({})", self.cfg.masked_key())
@@ -2431,13 +2477,13 @@ impl McTabletState {
             .secure(true)
             .padding([8, 12])
             .size(12.2)
-            .style(move |_, _| light_input(t));
+            .style(move |_, _| dark_input(t));
 
         let srv_in = text_input("ID server (opsional)", &self.setup_server)
             .on_input(McMsg::SetupServerChanged)
             .padding([8, 12])
             .size(12.2)
-            .style(move |_, _| light_input(t));
+            .style(move |_, _| dark_input(t));
 
         let save_btn = sticker_btn(
             text(if self.busy {
@@ -2447,13 +2493,13 @@ impl McTabletState {
             })
             .size(12.2)
             .font(BOLD_FONT)
-            .color(t.on_primary),
+            .color(t.on_accent),
             t.primary,
             t.accent_hi,
             t.rim,
             t.shadow,
-            t.light,
-            2.2,
+            t.ring,
+            2.0,
             18,
             7,
             2.5,
@@ -2462,21 +2508,26 @@ impl McTabletState {
 
         let form = container(
             column![
-                text("Konfigurasi Panel Pterodactyl")
-                    .size(15.0)
-                    .font(BOLD_FONT)
-                    .color(t.on_primary),
-                text("Panel URL").size(11.5).font(BOLD_FONT).color(t.on_primary),
+                row![
+                    sekai_diamond(8.5, t.accent_hi, t.ring),
+                    text("Konfigurasi Panel Pterodactyl")
+                        .size(15.0)
+                        .font(BOLD_FONT)
+                        .color(t.ink),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+                text("Panel URL").size(11.5).font(BOLD_FONT).color(t.ink_sub),
                 url_in,
                 text("Client API Key (ptlc_...)")
                     .size(11.5)
                     .font(BOLD_FONT)
-                    .color(t.on_primary),
+                    .color(t.ink_sub),
                 key_in,
                 text("Server Identifier")
                     .size(11.5)
                     .font(BOLD_FONT)
-                    .color(t.on_primary),
+                    .color(t.ink_sub),
                 srv_in,
                 Space::new().height(4.0),
                 row![save_btn, Space::new().width(Length::Fill)],
@@ -2485,11 +2536,11 @@ impl McTabletState {
         )
         .padding([14, 18])
         .width(Length::FillPortion(1))
-        .style(move |_| card_style(t.light, t.rim, t.shadow, 16.0, 2.0));
+        .style(move |_| dark_card_style(t, 16.0, 2.0));
 
         let mut srv_list = column![].spacing(7).width(Length::Fill);
         if self.servers.is_empty() {
-            srv_list = srv_list.push(text("Belum ada daftar server.").size(12.0).color(t.muted));
+            srv_list = srv_list.push(text("Belum ada daftar server.").size(12.0).color(t.ink_sub));
         } else {
             for sv in &self.servers {
                 let active = sv.identifier == self.cfg.server_id;
@@ -2499,41 +2550,49 @@ impl McTabletState {
                     button(
                         row![
                             column![
-                                text(sv.name.as_str()).size(12.5).font(BOLD_FONT).color(t.on_primary),
+                                text(sv.name.as_str())
+                                    .size(12.5)
+                                    .font(BOLD_FONT)
+                                    .color(if active { t.on_accent } else { t.ink }),
                                 text(format!(
                                     "{} • {}:{} • {}",
                                     sv.identifier, sv.ip, sv.port, sv.node
                                 ))
                                 .size(10.5)
                                 .font(MONO_FONT)
-                                .color(t.muted),
+                                .color(if active { t.on_accent } else { t.ink_sub }),
                             ]
                             .spacing(2),
                             Space::new().width(Length::Fill),
                             text(if active { "AKTIF" } else { "Pilih" })
                                 .size(11.0)
                                 .font(BOLD_FONT)
-                                .color(if active { t.rim } else { t.on_primary }),
+                                .color(if active { t.on_accent } else { t.accent_hi }),
                         ]
                         .align_y(Alignment::Center),
                     )
                     .padding([9, 12])
                     .width(Length::Fill)
                     .on_press(McMsg::SelectServer(id, name))
-                    .style(move |_, _| button::Style {
-                        background: Some(Background::Color(if active {
-                            mix(t.ok, t.light, 0.4)
-                        } else {
-                            t.light
-                        })),
-                        border: Border {
-                            color: t.rim,
-                            width: 1.8,
-                            radius: 14.0.into(),
-                        },
-                        shadow: hard_shadow(t.shadow, 0.0, 1.5),
-                        text_color: t.on_primary,
-                        ..Default::default()
+                    .style(move |_, st| {
+                        let hov = matches!(st, button::Status::Hovered);
+                        button::Style {
+                            background: Some(if active {
+                                v_grad(mix(t.ok, t.ring, 0.22), t.ok)
+                            } else if hov {
+                                Background::Color(t.surface_hover)
+                            } else {
+                                Background::Color(t.deep)
+                            }),
+                            border: Border {
+                                color: if active { t.ring } else { Color { a: 0.45, ..t.divider } },
+                                width: 1.6,
+                                radius: 14.0.into(),
+                            },
+                            shadow: hard_shadow(t.shadow, 0.0, 1.5),
+                            text_color: if active { t.on_accent } else { t.ink },
+                            ..Default::default()
+                        }
                     }),
                 );
             }
@@ -2542,22 +2601,24 @@ impl McTabletState {
         let right = container(
             column![
                 row![
-                    text("Daftar Server").size(14.0).font(BOLD_FONT).color(t.on_primary),
+                    sekai_diamond(8.5, t.ok, t.ring),
+                    text("Daftar Server").size(14.0).font(BOLD_FONT).color(t.ink),
                     Space::new().width(Length::Fill),
                     sticker_btn(
-                        text("Refresh").size(11.0).font(BOLD_FONT).color(t.on_primary),
-                        t.light,
-                        mix(t.primary, t.light, 0.65),
+                        text("Refresh").size(11.0).font(BOLD_FONT).color(t.ink),
+                        t.deep,
+                        t.surface_hover,
                         t.rim,
                         t.shadow,
-                        t.light,
-                        0.0,
+                        t.ring,
+                        1.4,
                         10,
                         4,
                         1.5,
                         McMsg::ServersRefresh,
                     ),
                 ]
+                .spacing(7)
                 .align_y(Alignment::Center),
                 scrollable(srv_list).width(Length::Fill).height(Length::Fill),
             ]
@@ -2566,7 +2627,7 @@ impl McTabletState {
         .padding([14, 16])
         .width(Length::FillPortion(1))
         .height(Length::Fill)
-        .style(move |_| card_style(Color { a: 0.72, ..t.light }, t.rim, t.shadow, 16.0, 2.0));
+        .style(move |_| dark_card_style(t, 16.0, 2.0));
 
         row![form, right]
             .spacing(12)
@@ -2876,10 +2937,10 @@ fn power_pill<'a>(
     sticker_btn(
         text(label).size(11.5).font(BOLD_FONT).color(fg),
         bg,
-        mix(bg, t.light, 0.25),
+        mix(bg, t.ring, 0.22),
         t.rim,
         t.shadow,
-        t.light,
+        t.ring,
         1.8,
         13,
         4,
@@ -2897,53 +2958,6 @@ fn ms<'a, M: 'a>(cp: &'static str, size: f32, color: Color) -> Element<'a, M> {
         .align_x(iced::alignment::Horizontal::Center)
         .align_y(iced::alignment::Vertical::Center)
         .into()
-}
-
-fn dot<'a, M: 'a>(color: Color, sz: f32) -> Element<'a, M> {
-    container(Space::new())
-        .width(sz)
-        .height(sz)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(color)),
-            border: Border {
-                radius: (sz * 0.5).into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .into()
-}
-
-fn hud_gauge<'a, M: 'a>(frac: f32, col: Color, w: f32) -> Element<'a, M> {
-    let f = frac.clamp(0.0, 1.0);
-    let fill_w = (w * f).max(if f > 0.0 { 4.0 } else { 0.0 });
-    stack![
-        container(Space::new())
-            .width(w)
-            .height(8.0)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16))),
-                border: Border {
-                    radius: 4.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }),
-        container(Space::new())
-            .width(fill_w)
-            .height(8.0)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(col)),
-                border: Border {
-                    radius: 4.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }),
-    ]
-    .width(w)
-    .height(8.0)
-    .into()
 }
 
 fn hud_chip<'a>(label: &'static str, t: McTheme, msg: McMsg) -> Element<'a, McMsg> {
@@ -2969,16 +2983,16 @@ fn hud_chip<'a>(label: &'static str, t: McTheme, msg: McMsg) -> Element<'a, McMs
 
 fn quick_chip<'a>(label: &'static str, cmd: &'static str, t: McTheme) -> Element<'a, McMsg> {
     sticker_btn(
-        text(label).size(11.0).font(BOLD_FONT).color(t.on_primary),
-        t.light,
-        mix(t.primary, t.light, 0.58),
+        text(label).size(11.0).font(BOLD_FONT).color(t.ink),
+        t.deep,
+        t.surface_hover,
         t.rim,
         t.shadow,
-        t.light,
-        0.0,
+        t.ring,
+        1.5,
         10,
         4,
-        1.5,
+        1.8,
         McMsg::QuickCmd(cmd),
     )
 }
@@ -2992,18 +3006,28 @@ fn stat_card<'a, M: 'a>(
     t: McTheme,
 ) -> Element<'a, M> {
     let mut c = column![
-        text(title).size(10.5).font(BOLD_FONT).color(t.muted),
-        text(val).size(20.0).font(BOLD_FONT).color(t.on_primary),
-        text(sub).size(11.0).font(MONO_FONT).color(t.rim),
+        row![
+            sekai_diamond(7.5, bar_col, t.ring),
+            text(title).size(10.5).font(BOLD_FONT).color(t.ink_sub),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+        text(val).size(20.0).font(BOLD_FONT).color(t.ink),
+        text(sub).size(11.0).font(MONO_FONT).color(bar_col),
     ]
     .spacing(3);
     if frac > 0.0 {
-        c = c.push(hud_gauge(frac, bar_col, 200.0));
+        c = c.push(sekai_slanted_gauge(
+            frac * 100.0,
+            mix(bar_col, t.ring, 0.24),
+            bar_col,
+            mix(t.surface_hover, t.ring, 0.14),
+            t.rim,
+            12.0,
+        ));
     }
-    container(c)
-        .padding([10, 14])
+    container(sekai_glossy_tile(c.into(), [10, 13], t.sekai))
         .width(Length::FillPortion(1))
-        .style(move |_| card_style(t.light, t.rim, t.shadow, 16.0, 2.0))
         .into()
 }
 
@@ -3012,9 +3036,9 @@ fn kv_row<'a, M: 'a>(k: &'static str, v: &str, t: McTheme) -> Element<'a, M> {
         text(k)
             .size(11.5)
             .font(BOLD_FONT)
-            .color(t.muted)
+            .color(t.ink_sub)
             .width(Length::Fixed(92.0)),
-        text(v.to_string()).size(11.5).font(MONO_FONT).color(t.on_primary),
+        text(v.to_string()).size(11.5).font(MONO_FONT).color(t.ink),
     ]
     .spacing(6)
     .into()
@@ -3029,7 +3053,7 @@ fn console_line_color(line: &str, t: McTheme) -> Color {
     } else if l.contains("joined the game") || l.contains("done (") || l.contains("tps from") {
         t.ok
     } else if line.starts_with('>') || l.contains("issued server command") {
-        t.primary
+        t.accent_hi
     } else {
         t.term_fg
     }
@@ -3048,30 +3072,39 @@ fn pill_style(bg: Color, rim: Color, shadow_col: Color, bw: f32, sy: f32) -> con
     }
 }
 
-fn card_style(bg: Color, rim: Color, shadow_col: Color, r: f32, sy: f32) -> container::Style {
+fn dark_card_style(t: McTheme, r: f32, sy: f32) -> container::Style {
     container::Style {
-        background: Some(Background::Color(bg)),
+        background: Some(v_grad(
+            mix(t.surface_tile, t.primary, 0.12),
+            t.surface_tile,
+        )),
         border: Border {
-            color: rim,
-            width: 2.0,
+            color: Color {
+                a: 0.48,
+                ..t.divider
+            },
+            width: 1.5,
             radius: r.into(),
         },
-        shadow: hard_shadow(shadow_col, 0.0, sy),
+        shadow: hard_shadow(t.shadow, 0.0, sy),
         ..Default::default()
     }
 }
 
-fn light_input(t: McTheme) -> text_input::Style {
+fn dark_input(t: McTheme) -> text_input::Style {
     text_input::Style {
-        background: Background::Color(t.light),
+        background: Background::Color(t.term_bg),
         border: Border {
-            color: t.rim,
-            width: 2.0,
+            color: Color {
+                a: 0.55,
+                ..t.divider
+            },
+            width: 1.6,
             radius: 999.0.into(),
         },
-        icon: t.rim,
-        placeholder: t.muted,
-        value: t.on_primary,
+        icon: t.accent_hi,
+        placeholder: t.ink_sub,
+        value: t.ink,
         selection: Color { a: 0.35, ..t.primary },
     }
 }

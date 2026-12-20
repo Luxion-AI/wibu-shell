@@ -4,7 +4,6 @@ use crate::sekai::{
     SekaiPalette, sekai_card, sekai_chip_pill, sekai_diamond, sekai_pill_btn, sekai_plate,
     sekai_segment_switch, sticker_text,
 };
-use crate::theme::hex_color;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::widget::{
     Space, button, column, container, float, image, mouse_area, row, svg, text,
@@ -19,19 +18,17 @@ use std::time::{Duration, Instant};
 use wibu_proto::{AppEntry, NiriSnapshot, ThemePalette};
 
 /// Generous width & headroom so the inline album-art media strip + tooltip strip + wave hover never clip.
-pub const DOCK_SZ: (u32, u32) = (1520, 146);
+pub const DOCK_SZ: (u32, u32) = (1520, 152);
 pub const DOCK_POPUP_SZ: (u32, u32) = (1520, 560);
-pub const DOCK_HOT_STRIP_H: i32 = 12;
-const DOCK_HIDDEN_Y: f32 = 96.0;
-const DOCK_OPEN_SECS: f32 = 0.30;
-const DOCK_CLOSE_SECS: f32 = 0.22;
+pub const DOCK_HOT_STRIP_H: i32 = 14;
+const DOCK_HIDDEN_Y: f32 = 104.0;
 const POPUP_OPEN_SECS: f32 = 0.22;
-const AUTO_HIDE_GRACE: Duration = Duration::from_millis(900);
+const AUTO_HIDE_GRACE: Duration = Duration::from_millis(950);
 
-const BASE_KEY: f32 = 42.0;
-const SLOT_W: f32 = 52.0;
+const BASE_KEY: f32 = 44.0;
+const SLOT_W: f32 = 54.0;
 const SLOT_H: f32 = 64.0;
-const MAX_LIFT: f32 = 9.0;
+const MAX_LIFT: f32 = 6.0;
 
 const MS_FONT: iced::Font = iced::Font {
     family: iced::font::Family::Name("Material Symbols Rounded"),
@@ -245,6 +242,7 @@ pub struct DockState {
     pub hovered_key: Option<String>,
     pub hidden: bool,
     pub y_offset: f32,
+    target_y: f32,
     pub eq_phase: f32,
     pub popup: DockPopup,
     pub popup_y: f32,
@@ -253,8 +251,6 @@ pub struct DockState {
     pub clip_missing: bool,
     pub timer: DockTimerState,
     lifts: HashMap<String, f32>,
-    open_started: Option<Instant>,
-    close_started: Option<Instant>,
     leave_at: Option<Instant>,
     last_tick: Instant,
     icon_cache: HashMap<String, ActiveAppIcon>,
@@ -275,6 +271,7 @@ impl DockState {
             hovered_key: None,
             hidden: true,
             y_offset: DOCK_HIDDEN_Y,
+            target_y: DOCK_HIDDEN_Y,
             eq_phase: 0.0,
             popup: DockPopup::None,
             popup_y: 0.0,
@@ -283,8 +280,6 @@ impl DockState {
             clip_missing: false,
             timer: DockTimerState::default(),
             lifts: HashMap::new(),
-            open_started: None,
-            close_started: None,
             leave_at: None,
             last_tick: Instant::now(),
             icon_cache: HashMap::new(),
@@ -333,8 +328,7 @@ impl DockState {
     }
 
     pub fn has_active_animation(&self) -> bool {
-        if self.open_started.is_some()
-            || self.close_started.is_some()
+        if (self.y_offset - self.target_y).abs() > 0.25
             || self.popup_started.is_some()
             || (!self.pinned
                 && self.popup == DockPopup::None
@@ -360,23 +354,22 @@ impl DockState {
     }
 
     pub fn start_reveal(&mut self) {
-        if !self.hidden && self.y_offset <= 0.5 && self.close_started.is_none() {
-            return;
-        }
         self.hidden = false;
-        self.close_started = None;
         self.leave_at = None;
-        self.open_started = Some(Instant::now());
-        self.last_tick = Instant::now();
+        if self.target_y > 0.1 {
+            self.target_y = 0.0;
+            self.last_tick = Instant::now();
+        }
     }
 
     pub fn start_hide(&mut self) {
-        if self.pinned || self.popup != DockPopup::None || self.hidden || self.close_started.is_some() {
+        if self.pinned || self.popup != DockPopup::None {
             return;
         }
-        self.open_started = None;
-        self.close_started = Some(Instant::now());
-        self.last_tick = Instant::now();
+        if (self.target_y - DOCK_HIDDEN_Y).abs() > 0.1 {
+            self.target_y = DOCK_HIDDEN_Y;
+            self.last_tick = Instant::now();
+        }
     }
 
     pub fn on_pointer_enter(&mut self) {
@@ -468,23 +461,16 @@ impl DockState {
             }
         }
 
-        if let Some(t0) = self.open_started {
-            let t = (now.saturating_duration_since(t0).as_secs_f32() / DOCK_OPEN_SECS).clamp(0.0, 1.0);
-            let inv = t - 1.0;
-            let k = 1.0 + 1.55 * inv.powi(3) + 0.55 * inv.powi(2);
-            self.y_offset = (1.0 - k) * DOCK_HIDDEN_Y;
-            if t >= 1.0 {
-                self.open_started = None;
-                self.y_offset = 0.0;
-            }
-        } else if let Some(t0) = self.close_started {
-            let t = (now.saturating_duration_since(t0).as_secs_f32() / DOCK_CLOSE_SECS).clamp(0.0, 1.0);
-            let k = t * t * (0.38 + 0.62 * t);
-            self.y_offset = k * DOCK_HIDDEN_Y;
-            if t >= 1.0 {
-                self.close_started = None;
+        // Smooth, unbreakable continuous chase toward target_y (ZERO jump/teleport on repeated hover!)
+        let diff = self.target_y - self.y_offset;
+        if diff.abs() > 0.25 {
+            let rate = if self.target_y < self.y_offset { 15.0 } else { 11.5 };
+            let y_alpha = 1.0 - (-dt * rate).exp();
+            self.y_offset += diff * y_alpha;
+        } else {
+            self.y_offset = self.target_y;
+            if self.target_y >= DOCK_HIDDEN_Y - 0.5 && !self.hidden {
                 self.hidden = true;
-                self.y_offset = DOCK_HIDDEN_Y;
                 return true;
             }
         }
@@ -618,81 +604,53 @@ impl DockState {
         extras: &'a DesktopExtras,
         album_art: Option<&'a iced::widget::image::Handle>,
     ) -> Element<'a, DockMsg> {
-        let rim = hex_color(&palette.sticker_border);
-        let shadow_col = hex_color(&palette.sticker_shadow);
-        let deep = hex_color(&palette.deep);
-        let primary_cont = hex_color(&palette.primary_cont);
-        let white = hex_color(&palette.light_surface);
-        let primary = hex_color(&palette.primary);
-        let accent_hi = hex_color(&palette.light_accent);
-        let on_primary = hex_color(&palette.on_primary);
-        let fg = hex_color(&palette.fg);
-        let green = hex_color(&palette.green);
-        let yellow = hex_color(&palette.yellow);
-        let secondary = hex_color(&palette.secondary);
-        let tertiary = hex_color(&palette.tertiary);
-
+        let c = SekaiPalette::from_theme(palette);
         let mut bar_row = row![].spacing(4).align_y(Alignment::Center);
 
-        // Tactile gradient tool keycaps (pop cleanly against dark wallpaper-tinted enamel capsule!)
+        // Authentic SekaiPop double-outlined tactile Tool Keycaps (dark outer rim -> white ring -> dark enamel/accent + hard shadow!)
         bar_row = bar_row.push(self.tool_key(
             "tool:search",
             "\u{e8b6}",
-            v_grad(accent_hi, primary),
-            on_primary,
-            rim,
-            shadow_col,
+            c.accent_mint,
+            false,
+            c,
             DockMsg::ToolSearch,
         ));
         bar_row = bar_row.push(self.tool_key(
             "tool:files",
             "\u{e2c7}",
-            v_grad(mix(yellow, white, 0.35), yellow),
-            deep,
-            rim,
-            shadow_col,
+            c.yellow,
+            false,
+            c,
             DockMsg::ToolFiles,
         ));
         bar_row = bar_row.push(self.tool_key(
             "tool:mc",
             "\u{e875}",
-            v_grad(mix(tertiary, white, 0.35), tertiary),
-            deep,
-            rim,
-            shadow_col,
+            c.accent_alt,
+            false,
+            c,
             DockMsg::ToolMcTablet,
         ));
-        let clip_active = self.popup == DockPopup::Clipboard;
         bar_row = bar_row.push(self.tool_key(
             "tool:clipboard",
             "\u{e14d}",
-            if clip_active {
-                v_grad(white, accent_hi)
-            } else {
-                v_grad(mix(secondary, white, 0.32), secondary)
-            },
-            deep,
-            if clip_active { white } else { rim },
-            shadow_col,
+            c.pink,
+            self.popup == DockPopup::Clipboard,
+            c,
             DockMsg::ToolClipboard,
         ));
-        let timer_active = self.popup == DockPopup::Timer || self.timer.any_running();
         bar_row = bar_row.push(self.tool_key(
             "tool:timer",
             "\u{e425}",
-            if timer_active {
-                v_grad(mix(green, white, 0.45), green)
-            } else {
-                v_grad(mix(green, white, 0.25), mix(green, deep, 0.15))
-            },
-            deep,
-            if timer_active { white } else { rim },
-            shadow_col,
+            c.green,
+            self.popup == DockPopup::Timer || self.timer.any_running(),
+            c,
             DockMsg::ToolTimer,
         ));
 
         if !self.items.is_empty() {
-            bar_row = bar_row.push(divider(primary));
+            bar_row = bar_row.push(divider(c.surface_divider));
         }
 
         for item in &self.items {
@@ -706,7 +664,7 @@ impl DockState {
                 launch_id: item.launch_id.clone(),
             };
 
-            let icon_sz = 27.0 + lift * 4.5;
+            let icon_sz = 26.0 + lift * 3.0;
             let icon_el: Element<'a, DockMsg> = match &item.icon {
                 ActiveAppIcon::Png(h) => image(h.clone())
                     .width(icon_sz)
@@ -727,61 +685,75 @@ impl DockState {
                         .to_string(),
                 )
                 .font(BOLD_FONT)
-                .size(18.0 + lift * 2.0)
-                .color(if item.is_focused { on_primary } else { fg })
+                .size(18.0 + lift * 1.5)
+                .color(if item.is_focused { c.on_accent } else { c.ink })
                 .into(),
             };
 
-            let key_sz = BASE_KEY + lift * 4.5;
-            let bg = if item.is_focused {
-                v_grad(mix(accent_hi, white, 0.35), primary)
+            let key_sz = BASE_KEY + lift * 3.0;
+            let inner_bg = if item.is_focused {
+                v_grad(c.accent_mint, c.accent_cyan)
             } else if hovered {
-                v_grad(mix(primary_cont, primary, 0.45), primary_cont)
+                v_grad(mix(c.surface_hover, c.accent_cyan, 0.38), c.surface_hover)
             } else if running {
-                v_grad(mix(primary_cont, deep, 0.25), mix(deep, primary_cont, 0.15))
+                v_grad(mix(c.surface_hover, c.accent_cyan, 0.18), c.chip_fill)
             } else {
-                Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))
+                v_grad(mix(c.surface_hover, c.chip_fill, 0.35), c.chip_fill)
+            };
+            let ring_col = if item.is_focused || hovered {
+                c.ring_white
+            } else if running {
+                Color { a: 0.88, ..c.ring_white }
+            } else {
+                Color { a: 0.78, ..c.ring_white }
             };
 
-            let cap_inner = button(
-                container(icon_el)
-                    .width(key_sz)
-                    .height(key_sz)
-                    .center_x(key_sz)
-                    .center_y(key_sz),
-            )
-            .padding(0)
-            .on_press(msg)
-            .style(move |_, _| button::Style {
-                background: Some(bg),
-                border: Border {
-                    color: if item.is_focused {
-                        white
-                    } else if hovered {
-                        accent_hi
-                    } else {
-                        Color { a: 0.42, ..primary }
+            // Double-outlined SekaiPop App Keycap (outer dark rim -> white inner ring -> dark enamel/accent tile + shadow!)
+            let cap_face = container(icon_el)
+                .width(key_sz - 4.0)
+                .height(key_sz - 4.0)
+                .center_x(key_sz - 4.0)
+                .center_y(key_sz - 4.0)
+                .style(move |_| container::Style {
+                    background: Some(inner_bg),
+                    border: Border {
+                        color: ring_col,
+                        width: 1.9,
+                        radius: 12.0.into(),
                     },
-                    width: if item.is_focused { 2.2 } else { 1.4 },
-                    radius: 14.0.into(),
-                },
-                shadow: Shadow {
-                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.32),
-                    offset: Vector::new(0.0, if item.is_focused { 1.5 } else { 3.0 }),
-                    blur_radius: 0.0,
-                },
-                text_color: fg,
-                ..Default::default()
-            });
+                    ..Default::default()
+                });
+
+            let cap_inner = button(cap_face)
+                .padding(1.8)
+                .on_press(msg)
+                .style(move |_, st| {
+                    let pressed = matches!(st, button::Status::Pressed);
+                    button::Style {
+                        background: Some(Background::Color(c.line)),
+                        border: Border {
+                            color: c.line,
+                            width: 1.5,
+                            radius: 14.0.into(),
+                        },
+                        shadow: Shadow {
+                            color: c.line_shadow,
+                            offset: Vector::new(0.0, if pressed || item.is_focused { 1.0 } else { 3.5 }),
+                            blur_radius: 0.0,
+                        },
+                        text_color: c.ink,
+                        ..Default::default()
+                    }
+                });
 
             // Stacked peeking paper sheet behind multi-window apps
             let cap_visual: Element<'a, DockMsg> = if count > 1 {
                 let sheet = container(Space::new().width(key_sz - 6.0).height(key_sz - 6.0))
                     .style(move |_| container::Style {
-                        background: Some(Background::Color(mix(primary, white, 0.35))),
+                        background: Some(Background::Color(c.accent_mint)),
                         border: Border {
-                            color: white,
-                            width: 1.2,
+                            color: c.line,
+                            width: 1.5,
                             radius: 11.0.into(),
                         },
                         ..Default::default()
@@ -801,19 +773,18 @@ impl DockState {
                 } else {
                     RunDotMode::None
                 },
-                focused_col: accent_hi,
-                running_col: green,
-                rim: white,
+                focused_col: c.accent_mint,
+                running_col: c.green,
+                rim: c.ring_white,
             })
             .width(Length::Fixed(14.0))
-            .height(Length::Fixed(12.0))
+            .height(Length::Fixed(11.0))
             .into();
 
             let tile_col = column![cap_visual, dot_el]
                 .spacing(2)
                 .align_x(Alignment::Center);
 
-            // Stable widget tree (no Float <-> Column swap on hover!) -> zero hover jitter!
             let lift_pad = (lift * MAX_LIFT).max(0.0);
             let lifted = container(tile_col).padding(iced::Padding {
                 top: 0.0,
@@ -835,75 +806,59 @@ impl DockState {
             );
         }
 
-        bar_row = bar_row.push(divider(primary));
+        bar_row = bar_row.push(divider(c.surface_divider));
 
         bar_row = bar_row.push(self.tool_key(
             "tool:pin",
             if self.pinned { "\u{f10d}" } else { "\u{f026}" },
-            if self.pinned {
-                v_grad(accent_hi, primary)
-            } else {
-                v_grad(mix(primary_cont, deep, 0.2), deep)
-            },
-            if self.pinned { on_primary } else { accent_hi },
-            if self.pinned { white } else { Color { a: 0.45, ..primary } },
-            shadow_col,
+            c.accent_mint,
+            self.pinned,
+            c,
             DockMsg::TogglePin,
         ));
 
-        // Inline Mini Media Player Capsule (real album art + title + Prev/Play-Pause/Next + live EQ!)
+        // Inline Mini Media Player Capsule (SekaiPop dark-enamel + double-outlined controls!)
         if !extras.media_title.trim().is_empty() {
-            bar_row = bar_row.push(divider(primary));
-            bar_row = bar_row.push(self.media_strip(
-                extras,
-                album_art,
-                primary,
-                accent_hi,
-                on_primary,
-                primary_cont,
-                deep,
-                white,
-                fg,
-            ));
+            bar_row = bar_row.push(divider(c.surface_divider));
+            bar_row = bar_row.push(self.media_strip(extras, album_art, c));
         }
 
-        // Signature Wibu-Shell Enamel Dock Capsule:
-        // Deep wallpaper-tinted tonal enamel body + luminous primary hairline + crisp white ring + hard shadow!
+        // Signature SekaiPop Dark-Enamel Dock Capsule (outer dark outline -> crisp white inner ring -> deep dark enamel!)
         let pill_body = container(bar_row)
             .padding(iced::Padding {
-                top: 0.0,
+                top: 2.0,
                 right: 14.0,
                 bottom: 5.0,
                 left: 14.0,
             })
             .style(move |_| container::Style {
-                background: Some(v_grad(mix(primary_cont, deep, 0.42), deep)),
+                background: Some(Background::Color(c.surface)),
                 border: Border {
-                    color: Color { a: 0.42, ..accent_hi },
-                    width: 1.3,
-                    radius: 21.0.into(),
+                    color: c.ring_white,
+                    width: 2.2,
+                    radius: 22.0.into(),
                 },
                 ..Default::default()
             });
 
         let pill = container(pill_body)
-            .padding(3.6)
+            .padding(2.0)
             .style(move |_| container::Style {
-                background: Some(Background::Color(white)),
+                background: Some(Background::Color(c.line)),
                 border: Border {
-                    color: rim,
-                    width: 2.8,
-                    radius: 25.0.into(),
+                    color: c.line,
+                    width: 1.8,
+                    radius: 24.0.into(),
                 },
                 shadow: Shadow {
-                    color: shadow_col,
+                    color: c.line_shadow,
                     offset: Vector::new(0.0, 5.0),
                     blur_radius: 0.0,
                 },
                 ..Default::default()
             });
 
-        // Floating tooltip strip cleanly above the pill
+        // Floating tooltip strip cleanly above the pill (FIXED 34px height when no popup -> zero vertical jump!)
         let hovered_label: Option<String> = self.hovered_key.as_deref().and_then(|hk| match hk {
             "tool:search" => Some("Launcher".into()),
             "tool:files" => Some("Files".into()),
@@ -925,26 +880,31 @@ impl DockState {
             }),
         });
 
-        let sekai_c = SekaiPalette::from_theme(palette);
         let popup_el: Option<Element<'a, DockMsg>> = match self.popup {
             DockPopup::None => None,
-            DockPopup::Clipboard => Some(self.view_clipboard_popup(sekai_c)),
-            DockPopup::Timer => Some(self.view_timer_popup(sekai_c)),
+            DockPopup::Clipboard => Some(self.view_clipboard_popup(c)),
+            DockPopup::Timer => Some(self.view_timer_popup(c)),
         };
 
         let tip_strip: Element<'a, DockMsg> = if let Some(card) = popup_el {
             let py = self.popup_y;
             float(card).translate(move |_, _| Vector::new(0.0, py)).into()
-        } else if let Some(lbl) = hovered_label {
-            sekai_chip_pill(
-                text(lbl).size(10.5).font(BOLD_FONT).color(sekai_c.ring_white).into(),
-                Background::Color(sekai_c.chip_fill),
-                12.0,
-                [3, 11],
-                sekai_c,
-            )
         } else {
-            Space::new().height(26.0).into()
+            let inner_tip: Element<'a, DockMsg> = if let Some(lbl) = hovered_label {
+                sekai_chip_pill(
+                    text(lbl).size(10.5).font(BOLD_FONT).color(c.ring_white).into(),
+                    Background::Color(c.chip_fill),
+                    12.0,
+                    [3, 11],
+                    c,
+                )
+            } else {
+                Space::new().width(1.0).height(1.0).into()
+            };
+            container(inner_tip)
+                .height(34.0)
+                .align_y(iced::alignment::Vertical::Bottom)
+                .into()
         };
 
         let dy = self.y_offset;
@@ -961,7 +921,7 @@ impl DockState {
                 .padding(iced::Padding {
                     top: 0.0,
                     right: 0.0,
-                    bottom: 10.0,
+                    bottom: 6.0,
                     left: 0.0,
                 }),
         )
@@ -977,53 +937,88 @@ impl DockState {
         .into()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn tool_key<'a>(
         &'a self,
         id: &'static str,
         icon_cp: &'static str,
-        bg: Background,
-        fg: Color,
-        border_col: Color,
-        shadow_col: Color,
+        accent: Color,
+        active: bool,
+        c: SekaiPalette,
         msg: DockMsg,
     ) -> Element<'a, DockMsg> {
+        let hovered = self.hovered_key.as_deref() == Some(id);
         let lift = self.lifts.get(id).copied().unwrap_or(0.0);
-        let key_sz = BASE_KEY + lift * 4.5;
-        let btn = button(
-            container(
-                text(icon_cp)
-                    .font(MS_FONT)
-                    .size(21.0 + lift * 2.5)
-                    .color(fg)
-                    .line_height(1.0)
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .align_y(iced::alignment::Vertical::Center),
-            )
-            .width(key_sz)
-            .height(key_sz)
-            .center_x(key_sz)
-            .center_y(key_sz),
+        let key_sz = BASE_KEY + lift * 3.0;
+        let lit = active || hovered;
+
+        let face = container(
+            text(icon_cp)
+                .font(MS_FONT)
+                .size(21.0 + lift * 1.8)
+                .color(if lit { c.on_accent } else { accent })
+                .line_height(1.0)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Center),
         )
-        .padding(0)
-        .on_press(msg)
-        .style(move |_, _| button::Style {
-            background: Some(bg),
+        .width(key_sz - 4.0)
+        .height(key_sz - 4.0)
+        .center_x(key_sz - 4.0)
+        .center_y(key_sz - 4.0)
+        .style(move |_| container::Style {
+            background: Some(if lit {
+                v_grad(mix(accent, c.ring_white, 0.28), accent)
+            } else {
+                v_grad(mix(c.surface_hover, c.chip_fill, 0.35), c.chip_fill)
+            }),
             border: Border {
-                color: border_col,
-                width: 1.8,
-                radius: 14.0.into(),
+                color: if lit {
+                    c.ring_white
+                } else {
+                    Color { a: 0.78, ..c.ring_white }
+                },
+                width: 1.9,
+                radius: 12.0.into(),
             },
-            shadow: Shadow {
-                color: shadow_col,
-                offset: Vector::new(0.0, 2.5),
-                blur_radius: 0.0,
-            },
-            text_color: fg,
             ..Default::default()
         });
 
-        let col = column![btn, Space::new().height(12.0)]
+        let btn = button(face)
+            .padding(1.8)
+            .on_press(msg)
+            .style(move |_, st| {
+                let pressed = matches!(st, button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(c.line)),
+                    border: Border {
+                        color: c.line,
+                        width: 1.5,
+                        radius: 14.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: c.line_shadow,
+                        offset: Vector::new(0.0, if pressed || active { 1.0 } else { 3.5 }),
+                        blur_radius: 0.0,
+                    },
+                    text_color: c.ink,
+                    ..Default::default()
+                }
+            });
+
+        let dot_el: Element<'a, DockMsg> = Canvas::new(RunDiamondCanvas {
+            mode: if active {
+                RunDotMode::Focused
+            } else {
+                RunDotMode::None
+            },
+            focused_col: accent,
+            running_col: accent,
+            rim: c.ring_white,
+        })
+        .width(Length::Fixed(14.0))
+        .height(Length::Fixed(11.0))
+        .into();
+
+        let col = column![btn, dot_el]
             .spacing(2)
             .align_x(Alignment::Center);
         let lift_pad = (lift * MAX_LIFT).max(0.0);
@@ -1045,34 +1040,38 @@ impl DockState {
             .into()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn media_strip<'a>(
         &'a self,
         extras: &'a DesktopExtras,
         album_art: Option<&'a iced::widget::image::Handle>,
-        primary: Color,
-        accent_hi: Color,
-        on_primary: Color,
-        primary_cont: Color,
-        deep: Color,
-        white: Color,
-        fg: Color,
+        c: SekaiPalette,
     ) -> Element<'a, DockMsg> {
         let art_el: Element<'a, DockMsg> = if let Some(h) = album_art {
             container(
-                image((*h).clone())
-                    .width(34.0)
-                    .height(34.0)
-                    .content_fit(ContentFit::Cover),
+                container(
+                    image((*h).clone())
+                        .width(34.0)
+                        .height(34.0)
+                        .content_fit(ContentFit::Cover),
+                )
+                .width(34.0)
+                .height(34.0)
+                .clip(true)
+                .style(|_| container::Style {
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
             )
-            .width(34.0)
-            .height(34.0)
-            .clip(true)
+            .padding(1.8)
             .style(move |_| container::Style {
+                background: Some(Background::Color(c.ring_white)),
                 border: Border {
-                    color: white,
-                    width: 1.4,
-                    radius: 9.0.into(),
+                    color: c.line,
+                    width: 1.5,
+                    radius: 10.0.into(),
                 },
                 ..Default::default()
             })
@@ -1081,32 +1080,32 @@ impl DockState {
             container(
                 Canvas::new(MiniEqCanvas {
                     phase: self.eq_phase,
-                    color: on_primary,
+                    color: c.on_accent,
                 })
                 .width(Length::Fixed(18.0))
                 .height(Length::Fixed(18.0)),
             )
-            .width(34.0)
-            .height(34.0)
-            .center_x(34.0)
-            .center_y(34.0)
+            .width(36.0)
+            .height(36.0)
+            .center_x(36.0)
+            .center_y(36.0)
             .style(move |_| container::Style {
-                background: Some(v_grad(accent_hi, primary)),
+                background: Some(v_grad(c.accent_mint, c.accent_cyan)),
                 border: Border {
-                    color: white,
-                    width: 1.4,
-                    radius: 9.0.into(),
+                    color: c.ring_white,
+                    width: 1.6,
+                    radius: 10.0.into(),
                 },
                 ..Default::default()
             })
             .into()
         };
 
-        let title = compact_name(&extras.media_title, 19);
+        let title = compact_name(&extras.media_title, 18);
         let artist = if extras.media_artist.trim().is_empty() {
             if extras.media_playing { "Playing" } else { "Paused" }.to_string()
         } else {
-            compact_name(&extras.media_artist, 19)
+            compact_name(&extras.media_artist, 18)
         };
 
         let mini_btn = |cp: &'static str, filled: bool, msg: DockMsg| -> Element<'a, DockMsg> {
@@ -1114,8 +1113,8 @@ impl DockState {
                 container(
                     text(cp)
                         .font(MS_FONT)
-                        .size(if filled { 18.0 } else { 16.0 })
-                        .color(if filled { on_primary } else { fg })
+                        .size(if filled { 17.0 } else { 15.0 })
+                        .color(if filled { c.on_accent } else { c.ring_white })
                         .line_height(1.0),
                 )
                 .width(if filled { 28.0 } else { 24.0 })
@@ -1129,18 +1128,18 @@ impl DockState {
                 let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
                 button::Style {
                     background: Some(if filled {
-                        v_grad(if hov { white } else { accent_hi }, primary)
+                        v_grad(if hov { c.ring_white } else { c.accent_mint }, c.accent_cyan)
                     } else if hov {
-                        Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16))
+                        Background::Color(c.surface_hover)
                     } else {
-                        Background::Color(Color::TRANSPARENT)
+                        Background::Color(c.chip_fill)
                     }),
                     border: Border {
-                        color: if filled { white } else { Color::TRANSPARENT },
-                        width: if filled { 1.2 } else { 0.0 },
-                        radius: 999.0.into(),
+                        color: if filled { c.ring_white } else { Color { a: 0.45, ..c.ring_white } },
+                        width: 1.4,
+                        radius: 10.0.into(),
                     },
-                    text_color: fg,
+                    text_color: c.ink,
                     ..Default::default()
                 }
             })
@@ -1151,11 +1150,11 @@ impl DockState {
             row![
                 art_el,
                 column![
-                    text(title).size(11.0).font(BOLD_FONT).color(white).line_height(1.05),
+                    text(title).size(11.0).font(BOLD_FONT).color(c.ink).line_height(1.05),
                     text(artist)
                         .size(9.5)
                         .font(MED_FONT)
-                        .color(Color { a: 0.78, ..accent_hi })
+                        .color(c.accent_mint)
                         .line_height(1.05),
                 ]
                 .spacing(2),
@@ -1173,11 +1172,11 @@ impl DockState {
         )
         .padding([5, 10])
         .style(move |_| container::Style {
-            background: Some(v_grad(mix(primary_cont, deep, 0.25), deep)),
+            background: Some(Background::Color(c.surface_hover)),
             border: Border {
-                color: Color { a: 0.42, ..primary },
-                width: 1.4,
-                radius: 15.0.into(),
+                color: Color { a: 0.40, ..c.surface_divider },
+                width: 1.3,
+                radius: 14.0.into(),
             },
             ..Default::default()
         });
@@ -1187,7 +1186,7 @@ impl DockState {
             .padding(iced::Padding {
                 top: 0.0,
                 right: 0.0,
-                bottom: 10.0,
+                bottom: 9.0,
                 left: 2.0,
             })
             .align_y(iced::alignment::Vertical::Bottom)

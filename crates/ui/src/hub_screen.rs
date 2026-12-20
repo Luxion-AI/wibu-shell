@@ -4,12 +4,13 @@ use crate::config::local_hm_and_date;
 use crate::desktop_info::DesktopExtras;
 use crate::phone_math::{PhoneOrientation, PhonePose};
 use crate::phone_renderer::{PhoneChassisCanvas, PhoneScreenShader, PhoneUiEvent};
-use crate::phone_screen::{
-    color_from_hex, draw_text_into, fill_rounded_rect, init_font_system, stroke_rounded_rect,
-    text_color_from_hex,
+use crate::phone_screen::{draw_text_into, fill_rounded_rect, init_font_system, stroke_rounded_rect};
+use crate::sekai::skia::{
+    SkiaSekai, draw_diamond, draw_sekai_bg, draw_sekai_card, draw_sekai_pill, draw_sekai_plate,
+    draw_slanted_gauge, draw_sticker_text, mix as skia_mix,
 };
 use crate::theme::hex_rgb;
-use cosmic_text::{Align, Color as TextColor, FontSystem, SwashCache};
+use cosmic_text::{Align, FontSystem, SwashCache};
 use iced::widget::canvas::{self, Canvas};
 use iced::widget::{Shader, stack};
 use iced::{Element, Length};
@@ -380,67 +381,102 @@ impl HubPhoneState {
         extras: &DesktopExtras,
     ) {
         let mut pm = Pixmap::new(LAND_W, LAND_H).expect("1214x654 pixmap");
-        let surf = color_from_hex(&palette.light_surface, (245, 250, 248), 255);
-        let surf_var = color_from_hex(&palette.light_surface_var, (226, 240, 237), 255);
-        let border = color_from_hex(&palette.sticker_border, (0, 80, 79), 255);
-        let shadow = color_from_hex(&palette.sticker_shadow, (0, 62, 61), 255);
-        let mint = color_from_hex(&palette.primary, (128, 213, 211), 255);
-        let blue = color_from_hex(&palette.tertiary, (167, 212, 245), 255);
-        let rose = Color::from_rgba8(244, 63, 94, 255);
-        let ink = text_color_from_hex(&palette.sticker_border, (0, 80, 79), 255);
-        let muted = text_color_from_hex(&palette.sticker_border, (0, 80, 79), 165);
+        let c = SkiaSekai::from_theme(palette);
         let (pr, pg, pb) = hex_rgb(&palette.primary);
 
-        pm.fill(surf);
+        // Rich dark-enamel SekaiPop background + subtle corner halftone texture
+        draw_sekai_bg(&mut pm, c);
 
         // Top Header Strip (x: 62..1168, clears left camera punch-hole!)
         let (hm, date) = local_hm_and_date();
-        fill_rounded_rect(&mut pm, 65.0, 29.0, 326.0, 46.0, 23.0, shadow);
-        fill_rounded_rect(&mut pm, 62.0, 26.0, 326.0, 46.0, 23.0, mint);
-        stroke_rounded_rect(&mut pm, 62.0, 26.0, 326.0, 46.0, 23.0, 2.5, border);
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "WIBU ARMOURY HUB", 80.0, 37.0, 290.0, 26.0, 18.0, 22.0, true, Align::Left, ink);
+        draw_sekai_plate(
+            &mut pm,
+            62.0,
+            24.0,
+            326.0,
+            52.0,
+            24.0,
+            c.accent_mint,
+            c.accent_cyan,
+            c,
+        );
+        draw_diamond(&mut pm, 84.0, 50.0, 6.5, c.line, Some(c.ring_white));
+        draw_sticker_text(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &mut pm,
+            "ARMOURY HUB",
+            98.0,
+            35.0,
+            274.0,
+            28.0,
+            20.0,
+            24.0,
+            Align::Left,
+            c.number_fill_text,
+            c.white_text,
+            c.line_text,
+        );
 
         let stats = format!(
-            "{hm} · {date}  |  CPU {}°C  GPU {}°C  BAT {}%",
+            "{hm} · {date}   •   CPU {}°C   GPU {}°C   BAT {}%",
             laptop.telemetry.cpu_temp, laptop.telemetry.gpu_temp, laptop.power_supply.battery_capacity
         );
-        fill_rounded_rect(&mut pm, 404.0, 26.0, 568.0, 46.0, 23.0, Color::WHITE);
-        stroke_rounded_rect(&mut pm, 404.0, 26.0, 568.0, 46.0, 23.0, 2.2, border);
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, &stats, 420.0, 38.0, 536.0, 24.0, 15.5, 20.0, true, Align::Center, ink);
+        draw_sekai_card(&mut pm, 402.0, 24.0, 572.0, 52.0, 24.0, c);
+        draw_text_into(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &mut pm,
+            &stats,
+            416.0,
+            39.0,
+            544.0,
+            24.0,
+            15.5,
+            20.0,
+            true,
+            Align::Center,
+            c.ink_text,
+        );
 
-        self.draw_pill(&mut pm, 988.0, 26.0, 82.0, 46.0, "Apps", self.hover_hit == HubHit::OpenLauncher, false, mint, Color::WHITE, border, shadow, ink);
-        self.draw_pill(&mut pm, 1080.0, 26.0, 88.0, 46.0, "Power", self.hover_hit == HubHit::OpenPowerMenu, false, Color::from_rgba8(253, 216, 230, 255), Color::WHITE, border, shadow, ink);
+        self.draw_pill(&mut pm, 988.0, 26.0, 82.0, 46.0, "Apps", false, self.hover_hit == HubHit::OpenLauncher, c.accent_mint, c);
+        self.draw_pill(&mut pm, 1080.0, 26.0, 88.0, 46.0, "Power", false, self.hover_hit == HubHit::OpenPowerMenu, c.coral, c);
 
         // === LEFT COLUMN (x: 62..414): Power, Fan, Charge Guard, Connectivity/Media ===
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "POWER PROFILE", 66.0, 96.0, 280.0, 20.0, 13.5, 16.0, true, Align::Left, muted);
+        self.draw_section_hdr(&mut pm, 64.0, 96.0, "POWER PROFILE", c.accent_mint, c);
         for (i, (id, lbl)) in [("performance", "Perf"), ("balanced", "Balanced"), ("battery", "Battery")].iter().enumerate() {
             let x = 62.0 + (i as f32) * 119.0;
             let active = laptop.mode == *id;
             let hov = matches!(&self.hover_hit, HubHit::PowerMode(m) if m == id);
-            self.draw_pill(&mut pm, x, 122.0, 111.0, 60.0, lbl, active, hov, mint, Color::WHITE, border, shadow, ink);
+            let acc = match *id {
+                "performance" => c.coral,
+                "battery" => c.green,
+                _ => c.accent_mint,
+            };
+            self.draw_pill(&mut pm, x, 122.0, 111.0, 60.0, lbl, active, hov, acc, c);
         }
 
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "FAN CURVE", 66.0, 208.0, 280.0, 20.0, 13.5, 16.0, true, Align::Left, muted);
+        self.draw_section_hdr(&mut pm, 64.0, 208.0, "FAN CURVE", c.accent_alt, c);
         for (i, (id, lbl)) in [("quiet", "Quiet"), ("balanced", "Auto"), ("silent", "Silent"), ("max", "Max")].iter().enumerate() {
             let x = 62.0 + (i as f32) * 89.5;
             let active = laptop.fan_mode == *id;
             let hov = matches!(&self.hover_hit, HubHit::FanMode(f) if f == id);
-            self.draw_pill(&mut pm, x, 234.0, 83.5, 56.0, lbl, active, hov, blue, surf_var, border, shadow, ink);
+            let acc = if *id == "max" { c.pink } else { c.accent_alt };
+            self.draw_pill(&mut pm, x, 234.0, 83.5, 56.0, lbl, active, hov, acc, c);
         }
 
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "BATTERY CHARGE GUARD", 66.0, 318.0, 320.0, 20.0, 13.5, 16.0, true, Align::Left, muted);
+        self.draw_section_hdr(&mut pm, 64.0, 318.0, "BATTERY CHARGE GUARD", c.green, c);
         let charges: [(u8, u8, &str); 3] = [(40, 80, "40-80%"), (60, 90, "60-90%"), (50, 100, "50-100%")];
         for (i, (s, e, lbl)) in charges.iter().enumerate() {
             let x = 62.0 + (i as f32) * 119.0;
             let active = laptop.battery.charge_start == i64::from(*s) && laptop.battery.charge_end == i64::from(*e);
             let hov = self.hover_hit == HubHit::SetCharge(*s, *e);
-            self.draw_pill(&mut pm, x, 344.0, 111.0, 54.0, lbl, active, hov, blue, Color::WHITE, border, shadow, ink);
+            self.draw_pill(&mut pm, x, 344.0, 111.0, 54.0, lbl, active, hov, c.green, c);
         }
 
-        // Connectivity + Media card (y: 422..608)
-        fill_rounded_rect(&mut pm, 65.0, 426.0, 352.0, 182.0, 22.0, shadow);
-        fill_rounded_rect(&mut pm, 62.0, 422.0, 352.0, 182.0, 22.0, Color::WHITE);
-        stroke_rounded_rect(&mut pm, 62.0, 422.0, 352.0, 182.0, 22.0, 2.5, border);
+        // Connectivity + Media dark glossy card (y: 422..608)
+        draw_sekai_card(&mut pm, 62.0, 422.0, 352.0, 182.0, 22.0, c);
+        self.draw_section_hdr(&mut pm, 78.0, 437.0, "NETWORK & MEDIA", c.accent_mint, c);
 
         let wifi_txt = if extras.wifi_on {
             format!("Wi-Fi: {} ({}%)", extras.wifi_ssid, extras.wifi_signal)
@@ -452,9 +488,8 @@ impl HubPhoneState {
             if extras.bt_on { "ON" } else { "OFF" },
             extras.weather_temp
         );
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "NETWORK & MEDIA", 78.0, 438.0, 300.0, 20.0, 13.0, 16.0, true, Align::Left, muted);
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, &wifi_txt, 78.0, 464.0, 320.0, 24.0, 16.0, 20.0, true, Align::Left, ink);
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, &bt_txt, 78.0, 492.0, 320.0, 24.0, 14.5, 20.0, false, Align::Left, ink);
+        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, &wifi_txt, 78.0, 464.0, 320.0, 24.0, 16.0, 20.0, true, Align::Left, c.ink_text);
+        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, &bt_txt, 78.0, 492.0, 320.0, 24.0, 14.5, 20.0, false, Align::Left, c.ink_sub_text);
 
         let track_line = if extras.media_title.is_empty() {
             "Tidak ada media aktif".to_string()
@@ -462,71 +497,106 @@ impl HubPhoneState {
             let cut: String = extras.media_title.chars().take(24).collect();
             if extras.media_title.chars().count() > 24 { format!("{cut}…") } else { cut }
         };
-        fill_rounded_rect(&mut pm, 76.0, 534.0, 238.0, 54.0, 16.0, surf_var);
-        stroke_rounded_rect(&mut pm, 76.0, 534.0, 238.0, 54.0, 16.0, 1.8, border);
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, &track_line, 88.0, 550.0, 214.0, 24.0, 14.5, 18.0, true, Align::Left, ink);
+        fill_rounded_rect(&mut pm, 76.0, 534.0, 238.0, 54.0, 16.0, c.chip_fill);
+        stroke_rounded_rect(&mut pm, 76.0, 534.0, 238.0, 54.0, 16.0, 1.8, c.surface_divider);
+        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, &track_line, 88.0, 550.0, 214.0, 24.0, 14.5, 18.0, true, Align::Left, c.ink_text);
         let pp_lbl = if extras.media_playing { "Pause" } else { "Play" };
-        self.draw_pill(&mut pm, 322.0, 534.0, 78.0, 54.0, pp_lbl, extras.media_playing, self.hover_hit == HubHit::MediaToggle, mint, surf_var, border, shadow, ink);
+        self.draw_pill(&mut pm, 322.0, 534.0, 78.0, 54.0, pp_lbl, extras.media_playing, self.hover_hit == HubHit::MediaToggle, c.accent_mint, c);
 
-        // === CENTER COLUMN (x: 432..804): Sliders, KBD RGB, Quick Tools ===
-        self.draw_slider_card(&mut pm, 432.0, 108.0, 372.0, 70.0, &format!("BRI {}%", laptop.backlight.percent), ((laptop.backlight.percent as f32) - 10.0) / 90.0, mint, surf_var, border, shadow, ink, false);
+        // === CENTER COLUMN (x: 432..804): Slanted-Gauge Sliders, KBD RGB, Quick Tools ===
+        draw_sekai_card(&mut pm, 432.0, 108.0, 372.0, 70.0, 22.0, c);
+        draw_text_into(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            &mut pm,
+            &format!("BRI {}%", laptop.backlight.percent),
+            446.0,
+            132.0,
+            74.0,
+            24.0,
+            14.0,
+            18.0,
+            true,
+            Align::Left,
+            c.ink_text,
+        );
+        draw_slanted_gauge(
+            &mut pm,
+            522.0,
+            131.0,
+            262.0,
+            24.0,
+            ((laptop.backlight.percent as f32) - 10.0) / 90.0,
+            c.accent_mint,
+            c,
+        );
 
         let vol_lbl = if extras.volume_muted { "MUTE".into() } else { format!("{}%", extras.volume_pct) };
-        fill_rounded_rect(&mut pm, 435.0, 200.0, 372.0, 70.0, 22.0, shadow);
-        fill_rounded_rect(&mut pm, 432.0, 196.0, 372.0, 70.0, 22.0, Color::WHITE);
-        stroke_rounded_rect(&mut pm, 432.0, 196.0, 372.0, 70.0, 22.0, 2.5, border);
-        self.draw_pill(&mut pm, 444.0, 208.0, 68.0, 46.0, &vol_lbl, extras.volume_muted, self.hover_hit == HubHit::ToggleMute, rose, surf_var, border, shadow, ink);
-        self.draw_track(&mut pm, 520.0, 219.0, 264.0, 24.0, (extras.volume_pct as f32) / 100.0, blue, surf_var, border);
+        draw_sekai_card(&mut pm, 432.0, 196.0, 372.0, 70.0, 22.0, c);
+        self.draw_pill(&mut pm, 444.0, 208.0, 68.0, 46.0, &vol_lbl, extras.volume_muted, self.hover_hit == HubHit::ToggleMute, c.coral, c);
+        draw_slanted_gauge(
+            &mut pm,
+            522.0,
+            219.0,
+            262.0,
+            24.0,
+            (extras.volume_pct as f32) / 100.0,
+            if extras.volume_muted { c.lavender } else { c.accent_alt },
+            c,
+        );
 
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "KEYBOARD RGB & FNLOCK", 436.0, 292.0, 320.0, 20.0, 13.5, 16.0, true, Align::Left, muted);
+        self.draw_section_hdr(&mut pm, 434.0, 292.0, "KEYBOARD RGB & FNLOCK", c.lavender, c);
         let kbd_defs = [
             ("Match", laptop.keyboard.brightness > 0 && laptop.keyboard.red == i64::from(pr), matches!(self.hover_hit, HubHit::KbdRgb(b, r, _, _) if b > 0 && r == pr), Color::from_rgba8(pr, pg, pb, 255)),
             ("Cyan", laptop.keyboard.brightness > 0 && laptop.keyboard.green > 190 && laptop.keyboard.blue > 190, matches!(self.hover_hit, HubHit::KbdRgb(_, 60, _, _)), Color::from_rgba8(60, 220, 210, 255)),
-            ("Violet", laptop.keyboard.brightness > 0 && laptop.keyboard.blue > 200 && laptop.keyboard.red > 110, matches!(self.hover_hit, HubHit::KbdRgb(_, 145, _, _)), Color::from_rgba8(145, 70, 240, 255)),
-            ("Off", laptop.keyboard.brightness == 0, matches!(self.hover_hit, HubHit::KbdRgb(0, _, _, _)), surf_var),
-            (if laptop.keyboard.fn_lock { "Fn ON" } else { "Fn" }, laptop.keyboard.fn_lock, self.hover_hit == HubHit::ToggleFnLock, mint),
+            ("Violet", laptop.keyboard.brightness > 0 && laptop.keyboard.blue > 200 && laptop.keyboard.red > 110, matches!(self.hover_hit, HubHit::KbdRgb(_, 145, _, _)), c.lavender),
+            ("Off", laptop.keyboard.brightness == 0, matches!(self.hover_hit, HubHit::KbdRgb(0, _, _, _)), c.surface_divider),
+            (if laptop.keyboard.fn_lock { "Fn ON" } else { "Fn" }, laptop.keyboard.fn_lock, self.hover_hit == HubHit::ToggleFnLock, c.accent_mint),
         ];
         for (i, (lbl, active, hov, col)) in kbd_defs.iter().enumerate() {
             let x = 432.0 + (i as f32) * 75.5;
-            self.draw_pill(&mut pm, x, 318.0, 70.0, 62.0, lbl, *active, *hov, *col, Color::WHITE, border, shadow, ink);
+            self.draw_pill(&mut pm, x, 318.0, 70.0, 62.0, lbl, *active, *hov, *col, c);
         }
 
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "QUICK ACTIONS", 436.0, 422.0, 280.0, 20.0, 13.5, 16.0, true, Align::Left, muted);
-        for (i, (cmd, lbl)) in [("screenshot", "Snip"), ("picker", "Pick"), ("overview", "View"), ("wallpapers", "Wall")].iter().enumerate() {
+        self.draw_section_hdr(&mut pm, 434.0, 422.0, "QUICK ACTIONS", c.yellow, c);
+        for (i, (cmd, lbl, acc)) in [
+            ("screenshot", "Snip", c.accent_mint),
+            ("picker", "Pick", c.pink),
+            ("overview", "View", c.accent_alt),
+            ("wallpapers", "Wall", c.yellow),
+        ]
+        .iter()
+        .enumerate()
+        {
             let x = 432.0 + (i as f32) * 94.0;
             let hov = self.hover_hit == HubHit::RunCommand(cmd);
-            self.draw_pill(&mut pm, x, 448.0, 86.0, 64.0, lbl, false, hov, mint, Color::WHITE, border, shadow, ink);
+            self.draw_pill(&mut pm, x, 448.0, 86.0, 64.0, lbl, false, hov, *acc, c);
         }
-        self.draw_pill(&mut pm, 432.0, 530.0, 180.0, 62.0, "Lock Screen", false, self.hover_hit == HubHit::RunCommand("lock"), blue, Color::WHITE, border, shadow, ink);
-        self.draw_pill(&mut pm, 620.0, 530.0, 184.0, 62.0, "Sys Monitor", false, self.hover_hit == HubHit::RunCommand("monitor"), mint, Color::WHITE, border, shadow, ink);
+        self.draw_pill(&mut pm, 432.0, 530.0, 180.0, 62.0, "Lock Screen", false, self.hover_hit == HubHit::RunCommand("lock"), c.accent_alt, c);
+        self.draw_pill(&mut pm, 620.0, 530.0, 184.0, 62.0, "Sys Monitor", false, self.hover_hit == HubHit::RunCommand("monitor"), c.accent_mint, c);
 
         // === RIGHT COLUMN (x: 822..1168): Niri Workspaces & Windows ===
-        fill_rounded_rect(&mut pm, 825.0, 100.0, 346.0, 508.0, 24.0, shadow);
-        fill_rounded_rect(&mut pm, 822.0, 96.0, 346.0, 508.0, 24.0, Color::WHITE);
-        stroke_rounded_rect(&mut pm, 822.0, 96.0, 346.0, 508.0, 24.0, 2.5, border);
-
+        draw_sekai_card(&mut pm, 822.0, 96.0, 346.0, 508.0, 24.0, c);
         let out_name = niri.focused_output.as_deref().unwrap_or("eDP-1");
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, &format!("NIRI · {out_name}"), 840.0, 108.0, 300.0, 20.0, 13.5, 16.0, true, Align::Left, muted);
+        self.draw_section_hdr(&mut pm, 840.0, 108.0, &format!("NIRI · {out_name}"), c.pink, c);
 
         let mut wx = 838.0;
         for ws in niri.workspaces.iter().take(6) {
             let active = ws.is_focused || ws.is_active;
             let occupied = niri.windows.iter().any(|w| w.workspace_id == Some(ws.id));
             let hov = self.hover_hit == HubHit::FocusWorkspace(ws.id);
-            let bg = if active { Color::from_rgba8(253, 216, 230, 255) } else if occupied || hov { mint } else { surf_var };
-            fill_rounded_rect(&mut pm, wx, 134.0, 46.0, 46.0, 23.0, bg);
-            stroke_rounded_rect(&mut pm, wx, 134.0, 46.0, 46.0, 23.0, if active { 3.0 } else { 2.0 }, if active { rose } else { border });
+            let acc = if active { c.pink } else if occupied { c.accent_mint } else { c.surface_divider };
+            draw_sekai_pill(&mut pm, wx, 134.0, 46.0, 46.0, 23.0, active || occupied, hov, acc, c);
             let lbl = ws.name.clone().unwrap_or_else(|| format!("{}", ws.idx));
-            draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, &lbl, wx, 145.0, 46.0, 26.0, 17.5, 22.0, true, Align::Center, ink);
+            let tc = if active || occupied { c.on_accent_text } else { c.ink_text };
+            draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, &lbl, wx, 145.0, 46.0, 26.0, 17.5, 22.0, true, Align::Center, tc);
             wx += 52.0;
         }
 
         for (i, w) in niri.windows.iter().take(6).enumerate() {
             let wy = 202.0 + (i as f32) * 62.0;
             let hov = self.hover_hit == HubHit::FocusWindow(w.id);
-            let bg = if w.is_focused { mint } else if hov { surf_var } else { surf };
-            fill_rounded_rect(&mut pm, 838.0, wy, 314.0, 52.0, 15.0, bg);
-            stroke_rounded_rect(&mut pm, 838.0, wy, 314.0, 52.0, 15.0, if w.is_focused { 2.6 } else { 1.8 }, border);
+            draw_sekai_pill(&mut pm, 838.0, wy, 314.0, 52.0, 16.0, w.is_focused, hov, c.accent_mint, c);
 
             let app = w.app_id.as_deref().unwrap_or("window");
             let title = w.title.as_deref().unwrap_or("");
@@ -538,49 +608,41 @@ impl HubPhoneState {
             } else {
                 line
             };
-            draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, &trimmed, 852.0, wy + 15.0, 286.0, 24.0, 14.5, 19.0, w.is_focused, Align::Left, ink);
+            let tc = if w.is_focused { c.on_accent_text } else { c.ink_text };
+            draw_diamond(
+                &mut pm,
+                854.0,
+                wy + 26.0,
+                4.5,
+                if w.is_focused { c.line } else { c.accent_mint },
+                None,
+            );
+            draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, &trimmed, 866.0, wy + 16.0, 274.0, 24.0, 14.5, 19.0, w.is_focused, Align::Left, tc);
         }
 
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "Alt+←→↑↓ tilt · 0 reset · Esc tutup", 822.0, 578.0, 346.0, 22.0, 12.5, 16.0, false, Align::Center, muted);
+        draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "Alt+←→↑↓ tilt · 0 reset · Esc tutup", 822.0, 578.0, 346.0, 22.0, 12.5, 16.0, false, Align::Center, c.ink_sub_text);
 
         self.frame_pixels = Arc::new(pm.take());
         self.tex_gen = self.tex_gen.wrapping_add(1);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw_slider_card(
-        &mut self,
-        pm: &mut Pixmap,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        label: &str,
-        frac: f32,
-        fill_col: Color,
-        surf_var: Color,
-        border: Color,
-        shadow: Color,
-        ink: TextColor,
-        _alt: bool,
-    ) {
-        fill_rounded_rect(pm, x + 3.0, y + 4.0, w, h, 22.0, shadow);
-        fill_rounded_rect(pm, x, y, w, h, 22.0, Color::WHITE);
-        stroke_rounded_rect(pm, x, y, w, h, 22.0, 2.5, border);
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, label, x + 14.0, y + 23.0, 72.0, 24.0, 14.5, 18.0, true, Align::Left, ink);
-        self.draw_track(pm, x + 88.0, y + 23.0, w - 108.0, 24.0, frac, fill_col, surf_var, border);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_track(&self, pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, frac: f32, fill_col: Color, track_col: Color, border: Color) {
-        fill_rounded_rect(pm, x, y, w, h, h * 0.5, track_col);
-        stroke_rounded_rect(pm, x, y, w, h, h * 0.5, 2.0, border);
-        let fill_w = (frac.clamp(0.05, 1.0) * w).max(h);
-        fill_rounded_rect(pm, x, y, fill_w, h, h * 0.5, fill_col);
-        stroke_rounded_rect(pm, x, y, fill_w, h, h * 0.5, 2.0, border);
-        let kx = x + fill_w - (h + 8.0) * 0.5;
-        fill_rounded_rect(pm, kx, y - 4.0, h + 8.0, h + 8.0, (h + 8.0) * 0.5, Color::WHITE);
-        stroke_rounded_rect(pm, kx, y - 4.0, h + 8.0, h + 8.0, (h + 8.0) * 0.5, 2.6, border);
+    fn draw_section_hdr(&mut self, pm: &mut Pixmap, x: f32, y: f32, label: &str, dot_col: Color, c: SkiaSekai) {
+        draw_diamond(pm, x + 6.0, y + 9.0, 4.8, dot_col, None);
+        draw_text_into(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            pm,
+            label,
+            x + 17.0,
+            y,
+            300.0,
+            20.0,
+            13.0,
+            16.0,
+            true,
+            Align::Left,
+            c.ink_sub_text,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -594,27 +656,31 @@ impl HubPhoneState {
         label: &str,
         active: bool,
         hovered: bool,
-        active_col: Color,
-        idle_col: Color,
-        border: Color,
-        shadow: Color,
-        ink: TextColor,
+        accent: Color,
+        c: SkiaSekai,
     ) {
-        if active || hovered {
-            fill_rounded_rect(pm, x + 3.0, y + 4.0, w, h, 18.0, shadow);
-        } else if let Some(soft) = Color::from_rgba(shadow.red(), shadow.green(), shadow.blue(), 0.4) {
-            fill_rounded_rect(pm, x + 2.0, y + 3.0, w, h, 18.0, soft);
-        }
-        let bg = if active {
-            active_col
-        } else if hovered {
-            Color::from_rgba(active_col.red(), active_col.green(), active_col.blue(), 0.42).unwrap_or(idle_col)
+        let accent_use = if hovered && !active {
+            skia_mix(accent, Color::WHITE, 0.15)
         } else {
-            idle_col
+            accent
         };
-        fill_rounded_rect(pm, x, y, w, h, 18.0, bg);
-        stroke_rounded_rect(pm, x, y, w, h, 18.0, if active { 2.9 } else { 2.0 }, border);
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, label, x + 4.0, y + (h - 20.0) * 0.5, w - 8.0, 24.0, 15.0, 18.0, true, Align::Center, ink);
+        draw_sekai_pill(pm, x, y, w, h, 18.0, active, hovered, accent_use, c);
+        let tc = if active { c.on_accent_text } else { c.ink_text };
+        draw_text_into(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            pm,
+            label,
+            x + 6.0,
+            y + (h - 19.0) * 0.5,
+            w - 12.0,
+            24.0,
+            15.0,
+            18.0,
+            true,
+            Align::Center,
+            tc,
+        );
     }
 
     pub fn view<'a>(
