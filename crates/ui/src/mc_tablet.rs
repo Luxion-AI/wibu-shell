@@ -1,30 +1,22 @@
-use crate::phone_math::{PhoneOrientation, PhonePose, TAB_H, TAB_W};
-use crate::phone_renderer::{PhoneChassisCanvas, PhoneScreenShader};
-use crate::phone_screen::{
-    color_from_hex, draw_text_into, fill_rounded_rect, init_font_system, stroke_rounded_rect,
-    text_color_from_hex,
-};
+use crate::phone_math::{TAB_H, TAB_W};
 use crate::ptero::{
     Backup, FileEntry, Job, JobResult, McTelemetry, PteroConfig, Refresh, Resources, Schedule,
     ServerInfo, Startup, StreamEvent, fmt_bytes, fmt_iso, fmt_uptime, load_config,
 };
 use crate::theme::hex_color;
-use cosmic_text::{Align, FontSystem, SwashCache};
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::widget::operation::snap_to;
 use iced::widget::scrollable::RelativeOffset;
 use iced::widget::{
-    Id as WidgetId, Space, button, column, container, float, mouse_area, row, scrollable, shader,
-    stack, text, text_input,
+    Id as WidgetId, Space, button, column, container, float, mouse_area, row, scrollable, stack,
+    text, text_input,
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Gradient, Length, Point, Radians, Rectangle,
-    Shadow, Task, Vector,
+    Shadow, Size, Task, Vector,
 };
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::time::Instant;
-use tiny_skia::Pixmap;
 use wibu_proto::ThemePalette;
 
 /// Full monitor height (`1080`) so the tablet slides cleanly up from below the bottom edge
@@ -230,9 +222,11 @@ pub struct McTabletState {
     pub confirm_kill: Option<Instant>,
     pub confirm_restore: Option<(String, Instant)>,
     pub confirm_delete: Option<(String, Instant)>,
-    // 3D pose & bottom-edge slide animation
-    pub pose: PhonePose,
-    pub target_pose: PhonePose,
+    // Smooth parallax & 3D side-wall peek (UI stays 100% live native widgets — never morphs!)
+    pub side_x: f32,
+    pub target_side_x: f32,
+    pub side_y: f32,
+    pub target_side_y: f32,
     pub x_shift: f32,
     pub target_x_shift: f32,
     pub y_lift: f32,
@@ -243,12 +237,6 @@ pub struct McTabletState {
     close_started: Option<Instant>,
     last_tick: Instant,
     flat_mode: bool,
-    // Cached 3D snapshot texture (used ONLY when actually tilted in 3D!)
-    font_system: FontSystem,
-    swash_cache: SwashCache,
-    pixels: Arc<Vec<u8>>,
-    tex_gen: u64,
-    tex_dirty: bool,
 }
 
 impl McTabletState {
@@ -300,8 +288,10 @@ impl McTabletState {
             confirm_kill: None,
             confirm_restore: None,
             confirm_delete: None,
-            pose: PhonePose { yaw: 0.0, pitch: 0.0, roll: 0.0 },
-            target_pose: PhonePose { yaw: 0.0, pitch: 0.0, roll: 0.0 },
+            side_x: 0.0,
+            target_side_x: 0.0,
+            side_y: 0.0,
+            target_side_y: 0.0,
             x_shift: 0.0,
             target_x_shift: 0.0,
             y_lift: 0.0,
@@ -312,11 +302,6 @@ impl McTabletState {
             close_started: None,
             last_tick: Instant::now(),
             flat_mode,
-            font_system: init_font_system(),
-            swash_cache: SwashCache::new(),
-            pixels: Arc::new(vec![0u8; (TAB_W as usize) * (TAB_H as usize) * 4]),
-            tex_gen: 0,
-            tex_dirty: true,
         };
         s.console
             .push_back("[MC Tablet] Menunggu koneksi WebSocket Wings...".into());
@@ -339,14 +324,15 @@ impl McTabletState {
         self.confirm_restore = None;
         self.confirm_delete = None;
         self.close_started = None;
-        self.pose = PhonePose { yaw: 0.0, pitch: 0.0, roll: 0.0 };
-        self.target_pose = PhonePose { yaw: 0.0, pitch: 0.0, roll: 0.0 };
+        self.side_x = 0.0;
+        self.target_side_x = 0.0;
+        self.side_y = 0.0;
+        self.target_side_y = 0.0;
         self.x_shift = 0.0;
         self.target_x_shift = 0.0;
         self.tilt_y = 0.0;
         self.target_tilt_y = 0.0;
         self.last_tick = Instant::now();
-        self.tex_dirty = true;
         if self.flat_mode {
             self.y_lift = 0.0;
             self.open_pending = false;
@@ -375,11 +361,9 @@ impl McTabletState {
         }
         self.open_pending = false;
         self.open_started = None;
-        self.pose = PhonePose { yaw: 0.0, pitch: 0.0, roll: 0.0 };
-        self.target_pose = PhonePose { yaw: 0.0, pitch: 0.0, roll: 0.0 };
-        self.x_shift = 0.0;
+        self.target_side_x = 0.0;
+        self.target_side_y = 0.0;
         self.target_x_shift = 0.0;
-        self.tilt_y = 0.0;
         self.target_tilt_y = 0.0;
         self.close_started = Some(Instant::now());
         self.last_tick = Instant::now();
@@ -389,34 +373,24 @@ impl McTabletState {
         self.close_started.is_some()
     }
 
-    /// True ONLY when tilted in 3D perspective (NOT during open/close slide, so the real crisp
-    /// native widget tree slides straight up/down with zero pop or flash!).
-    pub fn is_tilted(&self) -> bool {
-        self.pose.yaw.abs() >= 0.14
-            || self.pose.pitch.abs() >= 0.14
-            || self.pose.roll.abs() >= 0.14
-    }
-
     pub fn is_direct(&self) -> bool {
-        self.is_tilted()
+        false
     }
 
     pub fn is_flat_ready(&self) -> bool {
-        !self.open_pending
+        self.open_pending.eq(&false)
             && self.open_started.is_none()
             && self.close_started.is_none()
-            && !self.is_tilted()
     }
 
     pub fn has_active_animation(&self) -> bool {
         if self.open_pending || self.open_started.is_some() || self.close_started.is_some() {
             return true;
         }
-        (self.target_pose.yaw - self.pose.yaw).abs() > 0.04
-            || (self.target_pose.pitch - self.pose.pitch).abs() > 0.04
-            || (self.target_pose.roll - self.pose.roll).abs() > 0.04
-            || (self.target_x_shift - self.x_shift).abs() > 0.2
-            || (self.target_tilt_y - self.tilt_y).abs() > 0.2
+        (self.target_side_x - self.side_x).abs() > 0.08
+            || (self.target_side_y - self.side_y).abs() > 0.08
+            || (self.target_x_shift - self.x_shift).abs() > 0.1
+            || (self.target_tilt_y - self.tilt_y).abs() > 0.1
     }
 
     pub fn has_pending_timers(&self) -> bool {
@@ -450,7 +424,7 @@ impl McTabletState {
     }
 
     /// Returns `(changed_chassis, finished_close)`.
-    pub fn step_animations(&mut self, now: Instant, palette: &ThemePalette) -> (bool, bool) {
+    pub fn step_animations(&mut self, now: Instant, _palette: &ThemePalette) -> (bool, bool) {
         if self.open_pending {
             self.open_pending = false;
             self.open_started = Some(now);
@@ -492,90 +466,79 @@ impl McTabletState {
             return (true, false);
         }
 
-        // Smooth 3D edge-tilt easing
+        // Smooth 3D side-wall parallax easing (UI itself never warps or swaps!)
         let lerp_k = 1.0 - (-dt * 12.0).exp();
-        let before = (self.pose.yaw, self.pose.pitch, self.pose.roll, self.x_shift, self.tilt_y);
-        self.pose.yaw += (self.target_pose.yaw - self.pose.yaw) * lerp_k;
-        self.pose.pitch += (self.target_pose.pitch - self.pose.pitch) * lerp_k;
-        self.pose.roll += (self.target_pose.roll - self.pose.roll) * lerp_k;
+        let before = (self.side_x, self.side_y, self.x_shift, self.tilt_y);
+        self.side_x += (self.target_side_x - self.side_x) * lerp_k;
+        self.side_y += (self.target_side_y - self.side_y) * lerp_k;
         self.x_shift += (self.target_x_shift - self.x_shift) * lerp_k;
         self.tilt_y += (self.target_tilt_y - self.tilt_y) * lerp_k;
 
-        if self.target_pose.yaw == 0.0 && self.pose.yaw.abs() < 0.08 {
-            self.pose.yaw = 0.0;
+        if self.target_side_x == 0.0 && self.side_x.abs() < 0.06 {
+            self.side_x = 0.0;
         }
-        if self.target_pose.pitch == 0.0 && self.pose.pitch.abs() < 0.08 {
-            self.pose.pitch = 0.0;
+        if self.target_side_y == 0.0 && self.side_y.abs() < 0.06 {
+            self.side_y = 0.0;
         }
-        if self.target_pose.roll == 0.0 && self.pose.roll.abs() < 0.08 {
-            self.pose.roll = 0.0;
-        }
-        if self.target_x_shift == 0.0 && self.x_shift.abs() < 0.25 {
+        if self.target_x_shift == 0.0 && self.x_shift.abs() < 0.1 {
             self.x_shift = 0.0;
         }
-        if self.target_tilt_y == 0.0 && self.tilt_y.abs() < 0.25 {
+        if self.target_tilt_y == 0.0 && self.tilt_y.abs() < 0.1 {
             self.tilt_y = 0.0;
         }
 
-        let after = (self.pose.yaw, self.pose.pitch, self.pose.roll, self.x_shift, self.tilt_y);
-        let changed = (after.0 - before.0).abs() > 0.001
-            || (after.1 - before.1).abs() > 0.001
-            || (after.2 - before.2).abs() > 0.001
-            || (after.3 - before.3).abs() > 0.01
-            || (after.4 - before.4).abs() > 0.01;
-        if changed && self.is_tilted() && self.tex_dirty {
-            self.ensure_snapshot(palette);
-        }
+        let after = (self.side_x, self.side_y, self.x_shift, self.tilt_y);
+        let changed = (after.0 - before.0).abs() > 0.01
+            || (after.1 - before.1).abs() > 0.01
+            || (after.2 - before.2).abs() > 0.01
+            || (after.3 - before.3).abs() > 0.01;
         (changed, false)
     }
 
-    pub fn handle_cursor_moved(&mut self, pt: Point, _bounds: Rectangle, palette: &ThemePalette) {
+    pub fn handle_cursor_moved(&mut self, pt: Point, _bounds: Rectangle, _palette: &ThemePalette) {
         if !self.tilt_3d || self.flat_mode || self.open_started.is_some() || self.close_started.is_some() {
             return;
         }
-        // Track cursor relative to the resting tablet rectangle so hovering the outer bezel tilts smoothly.
+        // Subtle magnetic parallax & extruded 3D side-wall peek based on cursor position
+        // while keeping the actual live native UI 100% sharp and unchanged!
         let cx = TAB_LEFT + TAB_W * 0.5;
         let cy = TAB_REST_TOP + TAB_H * 0.5;
-        let nx = ((pt.x - cx) / (TAB_W * 0.5)).clamp(-1.2, 1.2);
-        let ny = ((pt.y - cy) / (TAB_H * 0.5)).clamp(-1.2, 1.2);
-        // Only tilt outside the inner 88% interactive area (or outside tablet edge) so buttons never jump.
+        let nx = ((pt.x - cx) / (TAB_W * 0.5)).clamp(-1.0, 1.0);
+        let ny = ((pt.y - cy) / (TAB_H * 0.5)).clamp(-1.0, 1.0);
         let dz = |v: f32| -> f32 {
             let a = v.abs();
-            if a <= 0.90 {
+            if a <= 0.35 {
                 0.0
             } else {
-                ((a - 0.90) / 0.30).clamp(0.0, 1.0) * v.signum()
+                ((a - 0.35) / 0.65).clamp(0.0, 1.0) * v.signum()
             }
         };
         let tx = dz(nx);
         let ty = dz(ny);
-        let next_yaw = tx * 13.0;
-        let next_pitch = -ty * 7.5;
-        if (next_yaw.abs() > 0.1 || next_pitch.abs() > 0.1) && self.tex_dirty {
-            self.ensure_snapshot(palette);
-        }
-        self.target_pose.yaw = next_yaw;
-        self.target_pose.pitch = next_pitch;
-        self.target_x_shift = tx * 10.0;
-        self.target_tilt_y = ty * 6.0;
+        // Side wall peeks on the opposite side of where the cursor leans, giving authentic 3D depth.
+        self.target_side_x = -tx * 15.0;
+        self.target_side_y = -ty * 10.0;
+        self.target_x_shift = tx * 8.0;
+        self.target_tilt_y = ty * 5.0;
     }
 
     pub fn handle_cursor_exit(&mut self) {
-        self.target_pose = PhonePose { yaw: 0.0, pitch: 0.0, roll: 0.0 };
+        self.target_side_x = 0.0;
+        self.target_side_y = 0.0;
         self.target_x_shift = 0.0;
         self.target_tilt_y = 0.0;
     }
 
-    pub fn nudge_pose(&mut self, dyaw: f32, dpitch: f32, palette: &ThemePalette) {
-        if self.tex_dirty {
-            self.ensure_snapshot(palette);
-        }
-        self.target_pose.yaw = (self.target_pose.yaw + dyaw).clamp(-16.0, 16.0);
-        self.target_pose.pitch = (self.target_pose.pitch + dpitch).clamp(-10.0, 10.0);
+    pub fn nudge_pose(&mut self, dyaw: f32, dpitch: f32, _palette: &ThemePalette) {
+        self.target_side_x = (self.target_side_x - dyaw * 1.4).clamp(-18.0, 18.0);
+        self.target_side_y = (self.target_side_y - dpitch * 1.4).clamp(-12.0, 12.0);
+        self.target_x_shift = (self.target_x_shift + dyaw * 0.7).clamp(-12.0, 12.0);
+        self.target_tilt_y = (self.target_tilt_y + dpitch * 0.7).clamp(-8.0, 8.0);
     }
 
     pub fn reset_pose(&mut self) {
-        self.target_pose = PhonePose { yaw: 0.0, pitch: 0.0, roll: 0.0 };
+        self.target_side_x = 0.0;
+        self.target_side_y = 0.0;
         self.target_x_shift = 0.0;
         self.target_tilt_y = 0.0;
     }
@@ -584,7 +547,7 @@ impl McTabletState {
         self.toast = Some((msg.into(), is_err, Instant::now()));
     }
 
-    pub fn apply_stream(&mut self, ev: StreamEvent, palette: &ThemePalette) -> bool {
+    pub fn apply_stream(&mut self, ev: StreamEvent, _palette: &ThemePalette) -> bool {
         let mut need_scroll = false;
         match ev {
             StreamEvent::Connected => {
@@ -631,14 +594,10 @@ impl McTabletState {
                 self.ws_error = Some(e);
             }
         }
-        self.tex_dirty = true;
-        if self.is_tilted() {
-            self.ensure_snapshot(palette);
-        }
         need_scroll
     }
 
-    pub fn apply_job_result(&mut self, res: JobResult, palette: &ThemePalette) -> Vec<Job> {
+    pub fn apply_job_result(&mut self, res: JobResult, _palette: &ThemePalette) -> Vec<Job> {
         self.busy = false;
         let mut follow_up = Vec::new();
         match res {
@@ -706,18 +665,13 @@ impl McTabletState {
             }
             JobResult::Done(Err(e), _) => self.set_toast(e, true),
         }
-        self.tex_dirty = true;
-        if self.is_tilted() {
-            self.ensure_snapshot(palette);
-        }
         follow_up
     }
 
     pub fn handle_msg(&mut self, msg: McMsg, palette: &ThemePalette) -> McOutcome {
-        let out = match msg {
+        match msg {
             McMsg::SetTab(tab) => {
                 self.tab = tab;
-                self.tex_dirty = true;
                 match tab {
                     McTab::Backups => {
                         self.backups_loading = true;
@@ -735,7 +689,6 @@ impl McTabletState {
             }
             McMsg::ToggleHud => {
                 self.game_hud = !self.game_hud;
-                self.tex_dirty = true;
                 McOutcome::None
             }
             McMsg::Toggle3d => {
@@ -779,7 +732,6 @@ impl McTabletState {
                     self.console.pop_front();
                 }
                 self.console.push_back(format!("> {cmd}"));
-                self.tex_dirty = true;
                 McOutcome::RunJob(Job::Command(cmd.to_string()))
             }
             McMsg::DayClear => {
@@ -789,7 +741,6 @@ impl McTabletState {
                     }
                     self.console.push_back(format!("> {cmd}"));
                 }
-                self.tex_dirty = true;
                 McOutcome::RunJobs(vec![
                     Job::Command("time set day".into()),
                     Job::Command("weather clear".into()),
@@ -809,7 +760,6 @@ impl McTabletState {
                         self.console.pop_front();
                     }
                     self.console.push_back(format!("> {cmd}"));
-                    self.tex_dirty = true;
                     McOutcome::RunJob(Job::Command(cmd))
                 }
             }
@@ -823,7 +773,6 @@ impl McTabletState {
             }
             McMsg::ClearConsole => {
                 self.console.clear();
-                self.tex_dirty = true;
                 McOutcome::None
             }
             McMsg::BackupNameChanged(v) => {
@@ -944,11 +893,7 @@ impl McTabletState {
                 McOutcome::None
             }
             McMsg::Noop => McOutcome::None,
-        };
-        if self.is_tilted() && self.tex_dirty {
-            self.ensure_snapshot(palette);
         }
-        out
     }
 
     pub fn scroll_console_to_bottom<M: 'static>() -> Task<M> {
@@ -1016,134 +961,111 @@ impl McTabletState {
         chassis_cache: &'a canvas::Cache,
     ) -> Element<'a, McMsg> {
         let t = McTheme::from_palette(palette);
-        let cur_y = BASE_Y_OFF + self.y_lift + self.tilt_y;
-        let slide_y = self.y_lift;
-        let tilted = self.is_tilted();
+        let dx = self.x_shift;
+        let dy = self.y_lift + self.tilt_y;
 
         // Click outside the tablet frame closes cleanly.
         let backdrop = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
             .on_press(McMsg::Close);
 
-        let chassis = Canvas::new(PhoneChassisCanvas {
-            orientation: PhoneOrientation::Tablet,
-            pose: self.pose,
-            x_shift: self.x_shift,
-            y_lift: cur_y,
-            peek_fraction: 1.0,
-            center_vertical: true,
-            moving: tilted,
-            palette,
+        // Live 3D-extruded metallic chassis with dynamic side-wall peek that NEVER warps or swaps the UI!
+        let chassis = Canvas::new(TabletChassisCanvas {
+            left: TAB_LEFT + dx,
+            top: TAB_REST_TOP + dy,
+            side_x: self.side_x,
+            side_y: self.side_y,
+            rim: t.rim,
+            accent: t.primary,
+            deep: t.deep,
             cache: chassis_cache,
         })
         .width(Length::Fill)
         .height(Length::Fill);
 
-        let tablet_layer: Element<'a, McMsg> = if tilted {
-            let screen: Element<'a, crate::phone_renderer::PhoneUiEvent> =
-                shader(PhoneScreenShader {
-                    orientation: PhoneOrientation::Tablet,
-                    pose: self.pose,
-                    x_shift: self.x_shift,
-                    y_lift: cur_y,
-                    peek_fraction: 1.0,
-                    center_vertical: true,
-                    tex_gen: self.tex_gen,
-                    pixels: Arc::clone(&self.pixels),
-                })
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into();
-            stack![chassis, screen.map(|_| McMsg::Noop)]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-        } else {
-            // Exact 1:1 native tablet face moving via GPU `float` translation at exact lockstep with chassis!
-            let inner = container(self.view_screen_content(t))
-                .width(TAB_W - 60.0) // 44 left camera bezel + 16 right bezel
-                .height(TAB_H - 32.0) // 16 top + 16 bottom bezel
-                .padding([11, 13])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(t.screen_bg)),
-                    border: Border {
-                        color: t.rim,
-                        width: 2.2,
-                        radius: 26.0.into(),
-                    },
-                    ..Default::default()
-                });
-
-            let cam_dot = container(
-                container(Space::new())
-                    .width(10.0)
-                    .height(10.0)
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(t.deep)),
-                        border: Border {
-                            color: t.primary,
-                            width: 1.8,
-                            radius: 5.0.into(),
-                        },
-                        ..Default::default()
-                    }),
-            )
-            .width(20.0)
-            .height(20.0)
-            .center_x(20.0)
-            .center_y(20.0)
+        // Exact 1:1 native tablet face moving via GPU `float` translation in lockstep with chassis.
+        let inner = container(self.view_screen_content(t))
+            .width(TAB_W - 60.0) // 44 left camera bezel + 16 right bezel
+            .height(TAB_H - 32.0) // 16 top + 16 bottom bezel
+            .padding([11, 13])
             .style(move |_| container::Style {
-                background: Some(Background::Color(t.term_bg)),
+                background: Some(Background::Color(t.screen_bg)),
                 border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.24),
-                    width: 1.0,
-                    radius: 10.0.into(),
+                    color: t.rim,
+                    width: 2.2,
+                    radius: 26.0.into(),
                 },
                 ..Default::default()
             });
 
-            // Intercept clicks on the tablet body so backdrop click-to-close never triggers inside.
-            let face_layout = mouse_area(
-                row![
-                    container(cam_dot)
-                        .width(44.0)
-                        .height(TAB_H)
-                        .center_x(44.0)
-                        .center_y(TAB_H),
-                    container(inner).padding(iced::Padding {
-                        top: 16.0,
-                        right: 16.0,
-                        bottom: 16.0,
-                        left: 0.0,
-                    }),
-                ]
-                .width(TAB_W)
-                .height(TAB_H)
-                .align_y(Alignment::Center),
-            )
-            .on_press(McMsg::Noop);
+        let cam_dot = container(
+            container(Space::new())
+                .width(10.0)
+                .height(10.0)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(t.deep)),
+                    border: Border {
+                        color: t.primary,
+                        width: 1.8,
+                        radius: 5.0.into(),
+                    },
+                    ..Default::default()
+                }),
+        )
+        .width(20.0)
+        .height(20.0)
+        .center_x(20.0)
+        .center_y(20.0)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(t.term_bg)),
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.24),
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        });
 
-            let resting = container(face_layout)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .padding(iced::Padding {
-                    top: TAB_REST_TOP,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: TAB_LEFT,
-                });
+        // Intercept clicks on the tablet body so backdrop click-to-close never triggers inside.
+        let face_layout = mouse_area(
+            row![
+                container(cam_dot)
+                    .width(44.0)
+                    .height(TAB_H)
+                    .center_x(44.0)
+                    .center_y(TAB_H),
+                container(inner).padding(iced::Padding {
+                    top: 16.0,
+                    right: 16.0,
+                    bottom: 16.0,
+                    left: 0.0,
+                }),
+            ]
+            .width(TAB_W)
+            .height(TAB_H)
+            .align_y(Alignment::Center),
+        )
+        .on_press(McMsg::Noop);
 
-            let floating_face = float(resting).translate(move |_, _| Vector::new(0.0, slide_y));
+        let resting = container(face_layout)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(iced::Padding {
+                top: TAB_REST_TOP,
+                right: 0.0,
+                bottom: 0.0,
+                left: TAB_LEFT,
+            });
 
+        let floating_face = float(resting).translate(move |_, _| Vector::new(dx, dy));
+
+        mouse_area(
             stack![backdrop, chassis, floating_face]
                 .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-        };
-
-        mouse_area(tablet_layer)
-            .on_move(McMsg::TiltMove)
-            .on_exit(McMsg::TiltExit)
-            .into()
+                .height(Length::Fill),
+        )
+        .on_move(McMsg::TiltMove)
+        .on_exit(McMsg::TiltExit)
+        .into()
     }
 
     fn view_screen_content<'a>(&'a self, t: McTheme) -> Element<'a, McMsg> {
@@ -2582,120 +2504,134 @@ impl McTabletState {
             .into()
     }
 
-    // --------------------- Theme-Matched 3D Tilt Snapshot ---------------------
+    // No snapshot renderer needed: UI stays 100% live native widgets at all times!
+}
 
-    fn ensure_snapshot(&mut self, palette: &ThemePalette) {
-        if !self.tex_dirty {
-            return;
-        }
-        self.tex_dirty = false;
-        let Some(mut pm) = Pixmap::new(TAB_W as u32, TAB_H as u32) else {
-            return;
-        };
-        let bg = color_from_hex(&palette.light_surface_var, (218, 229, 227), 255);
-        let white = color_from_hex(&palette.light_surface, (255, 255, 255), 255);
-        let rim = color_from_hex(&palette.sticker_border, (0, 80, 79), 255);
-        let primary = color_from_hex(&palette.primary, (128, 213, 211), 255);
-        let deep = color_from_hex(&palette.deep, (0, 45, 44), 255);
-        let term = color_from_hex(&palette.bg, (9, 15, 15), 255);
-        let yellow = color_from_hex(&palette.yellow, (226, 235, 152), 255);
-        let danger = color_from_hex(&palette.red, (236, 141, 199), 255);
-        let dark_txt = text_color_from_hex(&palette.on_primary, (0, 55, 54), 255);
-        let light_txt = text_color_from_hex(&palette.fg, (235, 242, 242), 255);
+// --------------------- 3D Extruded Tablet Chassis Canvas ---------------------
 
-        fill_rounded_rect(&mut pm, 44.0, 16.0, TAB_W - 60.0, TAB_H - 32.0, 26.0, bg);
-        stroke_rounded_rect(&mut pm, 44.0, 16.0, TAB_W - 60.0, TAB_H - 32.0, 26.0, 2.2, rim);
+struct TabletChassisCanvas<'a> {
+    left: f32,
+    top: f32,
+    side_x: f32,
+    side_y: f32,
+    rim: Color,
+    accent: Color,
+    deep: Color,
+    cache: &'a canvas::Cache,
+}
 
-        // Header badge & tab bar
-        fill_rounded_rect(&mut pm, 58.0, 28.0, 134.0, 32.0, 16.0, primary);
-        stroke_rounded_rect(&mut pm, 58.0, 28.0, 134.0, 32.0, 16.0, 2.2, rim);
-        draw_text_into(
-            &mut self.font_system, &mut self.swash_cache, &mut pm,
-            "MC TABLET", 68.0, 36.0, 114.0, 20.0, 13.0, 18.0, true, Align::Center, dark_txt,
-        );
+impl<'a, M> canvas::Program<M> for TabletChassisCanvas<'a> {
+    type State = ();
 
-        let st = format!("{} • {}", compact(&self.display_name(), 16), self.state_label());
-        fill_rounded_rect(&mut pm, 200.0, 28.0, 240.0, 32.0, 16.0, white);
-        stroke_rounded_rect(&mut pm, 200.0, 28.0, 240.0, 32.0, 16.0, 2.0, rim);
-        draw_text_into(
-            &mut self.font_system, &mut self.swash_cache, &mut pm,
-            &st, 214.0, 37.0, 214.0, 18.0, 11.5, 16.0, true, Align::Left, dark_txt,
-        );
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let geom = self.cache.draw(renderer, bounds.size(), |frame| {
+            let x = self.left;
+            let y = self.top;
+            let w = TAB_W;
+            let h = TAB_H;
+            let r = 40.0;
+            let wall_light = mix(self.rim, self.accent, 0.36);
+            let wall_mid = mix(self.rim, self.deep, 0.48);
+            let wall_dark = mix(self.deep, Color::BLACK, 0.35);
+            let glass = Color::from_rgb8(13, 21, 23);
 
-        fill_rounded_rect(&mut pm, 650.0, 28.0, 404.0, 32.0, 16.0, deep);
-        stroke_rounded_rect(&mut pm, 650.0, 28.0, 404.0, 32.0, 16.0, 2.0, rim);
-        draw_text_into(
-            &mut self.font_system, &mut self.swash_cache, &mut pm,
-            self.tab.label(), 664.0, 37.0, 376.0, 18.0, 12.0, 16.0, true, Align::Center, light_txt,
-        );
-
-        // Status strip & power pills
-        fill_rounded_rect(&mut pm, 58.0, 70.0, 818.0, 34.0, 17.0, white);
-        stroke_rounded_rect(&mut pm, 58.0, 70.0, 818.0, 34.0, 17.0, 2.0, rim);
-        let mem_limit = self.effective_mem_limit();
-        let metrics = format!(
-            "CPU {:.1}%   RAM {} / {}   {}/{} ply   UP {}",
-            self.res.cpu,
-            fmt_bytes(self.res.memory_bytes),
-            fmt_bytes(mem_limit),
-            self.telemetry.online,
-            self.telemetry.max,
-            fmt_uptime(self.res.uptime_ms),
-        );
-        draw_text_into(
-            &mut self.font_system, &mut self.swash_cache, &mut pm,
-            &metrics, 76.0, 79.0, 780.0, 18.0, 11.5, 16.0, true, Align::Left, dark_txt,
-        );
-        let p_cols = [white, primary, yellow, danger];
-        let p_lbls = ["Start", "Restart", "Stop", "Kill"];
-        for i in 0..4 {
-            let x = 884.0 + (i as f32) * 76.0;
-            fill_rounded_rect(&mut pm, x, 70.0, 70.0, 34.0, 17.0, p_cols[i]);
-            stroke_rounded_rect(&mut pm, x, 70.0, 70.0, 34.0, 17.0, 2.0, rim);
-            draw_text_into(
-                &mut self.font_system, &mut self.swash_cache, &mut pm,
-                p_lbls[i], x, 79.0, 70.0, 18.0, 11.5, 16.0, true, Align::Center, dark_txt,
-            );
-        }
-
-        // HUD bar
-        fill_rounded_rect(&mut pm, 58.0, 112.0, 1134.0, 32.0, 13.0, deep);
-        stroke_rounded_rect(&mut pm, 58.0, 112.0, 1134.0, 32.0, 13.0, 2.0, rim);
-        let hud = format!(
-            "WORLD: {} • {}   |   TPS {:.1}   |   LOAD {:.0}%",
-            self.telemetry.world_time,
-            self.telemetry.weather,
-            self.telemetry.tps,
-            (self.res.cpu / (self.server.cpu_limit as f32).max(100.0) * 100.0).clamp(0.0, 100.0),
-        );
-        draw_text_into(
-            &mut self.font_system, &mut self.swash_cache, &mut pm,
-            &hud, 74.0, 120.0, 820.0, 18.0, 11.5, 16.0, true, Align::Left, light_txt,
-        );
-
-        // Body
-        fill_rounded_rect(&mut pm, 58.0, 152.0, 1134.0, 496.0, 16.0, term);
-        stroke_rounded_rect(&mut pm, 58.0, 152.0, 1134.0, 496.0, 16.0, 2.2, rim);
-        let skip = self.console.len().saturating_sub(21);
-        for (i, line) in self.console.iter().skip(skip).enumerate() {
-            let y = 166.0 + (i as f32) * 22.0;
-            draw_text_into(
-                &mut self.font_system, &mut self.swash_cache, &mut pm,
-                &compact(line, 112), 74.0, y, 1100.0, 18.0, 11.5, 16.0, false, Align::Left, light_txt,
-            );
-        }
-
-        let mut raw = pm.take();
-        for px in raw.as_chunks_mut::<4>().0 {
-            let a = px[3] as u16;
-            if a > 0 && a < 255 {
-                px[0] = ((px[0] as u16 * 255) / a).min(255) as u8;
-                px[1] = ((px[1] as u16 * 255) / a).min(255) as u8;
-                px[2] = ((px[2] as u16 * 255) / a).min(255) as u8;
+            // Dynamic back drop shadow opposite the cursor lean
+            let sh_x = x + self.side_x * 1.15 + 3.0;
+            let sh_y = y + self.side_y * 1.15 + 14.0;
+            for &(grow, alpha) in &[(12.0, 0.08), (5.0, 0.14)] {
+                frame.fill(
+                    &Path::rounded_rectangle(
+                        Point::new(sh_x - grow, sh_y - grow),
+                        Size::new(w + grow * 2.0, h + grow * 2.0),
+                        (r + grow).into(),
+                    ),
+                    Color::from_rgba(0.0, 0.0, 0.0, alpha),
+                );
             }
-        }
-        self.pixels = Arc::new(raw);
-        self.tex_gen = self.tex_gen.wrapping_add(1);
+
+            // Stacked 3D metallic teal side-wall slices (gives authentic thin-edge depth without warping UI!)
+            let slices = 10usize;
+            for i in 0..slices {
+                let depth = (slices - i) as f32 / (slices as f32);
+                let ox = self.side_x * depth;
+                let oy = self.side_y * depth + 2.5 * depth;
+                let c = if depth < 0.3 {
+                    mix(wall_light, wall_mid, depth / 0.3)
+                } else {
+                    mix(wall_mid, wall_dark, ((depth - 0.3) / 0.7).min(1.0))
+                };
+                frame.fill(
+                    &Path::rounded_rectangle(
+                        Point::new(x + ox, y + oy),
+                        Size::new(w, h),
+                        r.into(),
+                    ),
+                    c,
+                );
+            }
+
+            // Subtle top-edge volume rocker & power button peeking cleanly from the metallic rim
+            frame.fill(
+                &Path::rounded_rectangle(
+                    Point::new(x + 170.0 + self.side_x * 0.4, y - 5.0 + self.side_y * 0.4),
+                    Size::new(92.0, 8.0),
+                    4.0.into(),
+                ),
+                wall_light,
+            );
+            frame.fill(
+                &Path::rounded_rectangle(
+                    Point::new(x + 286.0 + self.side_x * 0.4, y - 5.0 + self.side_y * 0.4),
+                    Size::new(56.0, 8.0),
+                    4.0.into(),
+                ),
+                Color::from_rgb8(0xe6, 0x2e, 0x45),
+            );
+
+            // Front metallic rim + crisp highlight
+            frame.fill(
+                &Path::rounded_rectangle(Point::new(x, y), Size::new(w, h), r.into()),
+                self.rim,
+            );
+            frame.stroke(
+                &Path::rounded_rectangle(
+                    Point::new(x + 1.5, y + 1.5),
+                    Size::new(w - 3.0, h - 3.0),
+                    (r - 1.5).into(),
+                ),
+                Stroke::default()
+                    .with_color(mix(wall_light, Color::WHITE, 0.38))
+                    .with_width(1.6),
+            );
+
+            // Obsidian glass bezel
+            frame.fill(
+                &Path::rounded_rectangle(
+                    Point::new(x + 6.0, y + 6.0),
+                    Size::new(w - 12.0, h - 12.0),
+                    (r - 6.0).into(),
+                ),
+                glass,
+            );
+            frame.stroke(
+                &Path::rounded_rectangle(
+                    Point::new(x + 12.0, y + 12.0),
+                    Size::new(w - 24.0, h - 24.0),
+                    (r - 12.0).into(),
+                ),
+                Stroke::default()
+                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.14))
+                    .with_width(1.2),
+            );
+        });
+        vec![geom]
     }
 }
 
