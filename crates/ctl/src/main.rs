@@ -52,10 +52,19 @@ fn copy_clipboard_bytes(data: &[u8]) {
     }
 }
 
-fn run_screenshot(annotate: bool) -> Result<i32> {
+fn run_screenshot(mode: Option<&str>) -> Result<i32> {
+    let req = Request::UiShow {
+        panel: "screenshot".into(),
+        title: mode.map(str::to_string),
+        value: None,
+    };
+    if send_request(&req).is_ok() {
+        return Ok(0);
+    }
+    // Fallback when wibu-ui daemon isn't running
     let slurp = Command::new("slurp").output().context("running slurp")?;
     if !slurp.status.success() {
-        return Ok(0); // user cancelled selection
+        return Ok(0);
     }
     let geom = String::from_utf8_lossy(&slurp.stdout).trim().to_string();
     if geom.is_empty() {
@@ -80,13 +89,164 @@ fn run_screenshot(annotate: bool) -> Result<i32> {
         "Screenshot tersimpan & disalin",
         &path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
     );
-    if annotate {
-        let _ = Command::new("satty")
+    if mode == Some("annotate") {
+        let _ = Command::new("swappy")
             .args(["-f", &path.to_string_lossy()])
-            .spawn()
-            .or_else(|_| Command::new("swappy").args(["-f", &path.to_string_lossy()]).spawn());
+            .spawn();
     }
     println!("{}", path.display());
+    Ok(0)
+}
+
+fn read_wpctl_volume(target: &str) -> (u8, bool) {
+    let Ok(out) = Command::new("wpctl").args(["get-volume", target]).output() else {
+        return (0, false);
+    };
+    let s = String::from_utf8_lossy(&out.stdout);
+    let muted = s.contains("MUTED");
+    let pct = s
+        .split_whitespace()
+        .nth(1)
+        .and_then(|v| v.parse::<f32>().ok())
+        .map(|f| (f * 100.0).round().clamp(0.0, 100.0) as u8)
+        .unwrap_or(0);
+    (pct, muted)
+}
+
+fn show_osd(title: &str, value: Option<u8>) {
+    let _ = send_request(&Request::UiShow {
+        panel: "osd".into(),
+        title: Some(title.into()),
+        value,
+    });
+}
+
+fn run_osd_step(kind: &str) -> Result<i32> {
+    match kind {
+        "brightness-up" | "brightness-down" => {
+            let cur = match send_request(&Request::LaptopStatus)? {
+                Response::LaptopStatus(st) => st.backlight.percent.clamp(0, 100) as i32,
+                _ => 50,
+            };
+            let delta = if kind == "brightness-up" { 5 } else { -5 };
+            let next = (cur + delta).clamp(1, 100) as u8;
+            let _ = send_request(&Request::LaptopSetBrightness { percent: next });
+            show_osd("Brightness", Some(next));
+        }
+        "volume-up" | "volume-down" => {
+            let step = if kind == "volume-up" { "5%+" } else { "5%-" };
+            let _ = Command::new("wpctl")
+                .args(["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", step])
+                .status();
+            let (pct, muted) = read_wpctl_volume("@DEFAULT_AUDIO_SINK@");
+            show_osd(if muted { "Muted" } else { "Volume" }, Some(pct));
+        }
+        "volume-mute" => {
+            let _ = Command::new("wpctl")
+                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+                .status();
+            let (pct, muted) = read_wpctl_volume("@DEFAULT_AUDIO_SINK@");
+            show_osd(if muted { "Muted" } else { "Volume" }, Some(if muted { 0 } else { pct }));
+        }
+        "mic-mute" => {
+            let _ = Command::new("wpctl")
+                .args(["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
+                .status();
+            let (_, muted) = read_wpctl_volume("@DEFAULT_AUDIO_SOURCE@");
+            show_osd(if muted { "Mic Muted" } else { "Mic Active" }, None);
+        }
+        _ => return Ok(usage()),
+    }
+    Ok(0)
+}
+
+fn run_theme_apply(src: &str) -> Result<i32> {
+    let src_path = PathBuf::from(src);
+    if !src_path.exists() {
+        return Err(anyhow!("wallpaper path not found: {src}"));
+    }
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
+        .join("wibu-shell");
+    let matugen_dir = cache.join("matugen");
+    std::fs::create_dir_all(&matugen_dir)?;
+
+    let lower = src.to_ascii_lowercase();
+    let img_path = if [".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".gif"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+    {
+        let frame = cache.join("video-frame.png");
+        let ok = Command::new("ffmpeg")
+            .args([
+                "-y", "-loglevel", "error", "-ss", "00:00:01", "-i", src, "-frames:v", "1",
+                &frame.to_string_lossy(),
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+            || Command::new("ffmpeg")
+                .args([
+                    "-y", "-loglevel", "error", "-i", src, "-frames:v", "1",
+                    &frame.to_string_lossy(),
+                ])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+        if ok && frame.is_file() { frame } else { src_path }
+    } else {
+        src_path
+    };
+
+    let out = Command::new("matugen")
+        .args([
+            "image",
+            &img_path.to_string_lossy(),
+            "--mode",
+            "dark",
+            "--type",
+            "scheme-tonal-spot",
+            "--source-color-index",
+            "0",
+            "--json",
+            "hex",
+        ])
+        .output()
+        .context("running matugen")?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return Err(anyhow!("matugen failed generating palette"));
+    }
+    let target = matugen_dir.join("colors.json");
+    let tmp = target.with_extension("tmp");
+    std::fs::write(&tmp, &out.stdout)?;
+    std::fs::rename(&tmp, &target)?;
+
+    // Also run user's ~/.config/matugen/config.toml if present (keeps GTK/etc. synced)
+    let user_matugen = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"))
+        .join("matugen/config.toml");
+    if user_matugen.is_file() {
+        let _ = Command::new("matugen")
+            .args([
+                "image",
+                &img_path.to_string_lossy(),
+                "--config",
+                &user_matugen.to_string_lossy(),
+                "--mode",
+                "dark",
+                "--type",
+                "scheme-tonal-spot",
+                "--source-color-index",
+                "0",
+                "--quiet",
+            ])
+            .status();
+    }
+
+    let _ = send_request(&Request::ThemeSync);
+    println!("{}", target.display());
     Ok(0)
 }
 
@@ -190,11 +350,12 @@ fn usage() -> i32 {
            niri status | focus-ws <id> | focus-win <id>\n\
            laptop status | set-mode <mode> | set-fan <fan> | set-kbd <b r g bl> |\n\
                   set-fn-lock <bool> | set-charge <start> <end> | set-brightness <pct>\n\
-           theme palette | sync\n\
+           theme palette | sync | apply <wallpaper-path>\n\
            launcher list | launch <id>\n\
            notify <summary> [body] | notify-list | notify-clear | dnd <on|off>\n\
-           polkit-demo | screenshot [--annotate] | pick-color | record | lock | wallpaper\n\
-           ui panel | phone | mc | dock | dock-clipboard | dock-timer | bar | powermenu | osd <title> [value] | close"
+           osd brightness-up | brightness-down | volume-up | volume-down | volume-mute | mic-mute\n\
+           polkit-demo | screenshot [--save|--annotate|--ocr|--record] | pick-color | record | lock | wallpaper\n\
+           ui launcher | panel | phone | mc | dock | dock-clipboard | dock-timer | bar | powermenu | screenshot | osd <title> [value] | close"
     );
     2
 }
@@ -207,24 +368,24 @@ fn run() -> Result<i32> {
 
     let slice: Vec<&str> = args.iter().map(String::as_str).collect();
     match slice.as_slice() {
-        ["screenshot"] => return run_screenshot(false),
-        ["screenshot", "--annotate"] => return run_screenshot(true),
+        ["screenshot"] => return run_screenshot(None),
+        ["screenshot", "--fullscreen"] => return run_screenshot(Some("fullscreen")),
+        ["screenshot", "--save"] => return run_screenshot(Some("save")),
+        ["screenshot", "--annotate"] => return run_screenshot(Some("annotate")),
+        ["screenshot", "--ocr"] => return run_screenshot(Some("ocr")),
+        ["screenshot", "--record"] => return run_screenshot(Some("record")),
+        ["osd", kind] => return run_osd_step(kind),
+        ["theme", "apply", path] => return run_theme_apply(path),
         ["pick-color"] => return run_pick_color(),
         ["record"] => return run_record_toggle(),
         ["lock"] => {
-            let _ = Command::new("wibu-lock").spawn().or_else(|_| {
-                Command::new("qs")
-                    .args(["-c", "sekaipop", "ipc", "call", "lock", "lock"])
-                    .spawn()
-            });
+            if Command::new("wibu-lock").spawn().is_err() {
+                let _ = Command::new("loginctl").arg("lock-session").spawn();
+            }
             return Ok(0);
         }
         ["wallpaper"] => {
-            let _ = Command::new("skwd-wall-v2").spawn().or_else(|_| {
-                Command::new("qs")
-                    .args(["-c", "sekaipop", "ipc", "call", "wallpaperpicker", "toggle"])
-                    .spawn()
-            });
+            let _ = Command::new("skwd-wall-v2").spawn();
             return Ok(0);
         }
         _ => {}
@@ -300,6 +461,14 @@ fn run() -> Result<i32> {
             Request::PolkitCancel {
                 cookie: "demo-cookie".into(),
             },
+            false,
+        ),
+        ["ui", "launcher"] => (
+            Request::UiShow { panel: "launcher".into(), title: None, value: None },
+            false,
+        ),
+        ["ui", "screenshot"] => (
+            Request::UiShow { panel: "screenshot".into(), title: None, value: None },
             false,
         ),
         ["ui", "panel"] => (

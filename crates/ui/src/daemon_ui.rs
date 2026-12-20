@@ -18,6 +18,11 @@ use crate::phone_screen::PhoneHit;
 use crate::polkit::{POLKIT_SZ, PolkitMsg, PolkitUiState};
 use crate::power_screen::PowerPhoneState;
 use crate::ptero::{Job, JobResult, StreamEvent, run_stream};
+use crate::screenshot::{
+    FrozenCapture, PreviewMsg, SHOT_PREVIEW_SZ, ScreenshotState, ShotAction, ShotExecResult,
+    ShotMsg, ShotPreviewState, capture_focused_monitor, execute_shot_action,
+    reuse_preview_annotate, reuse_preview_copy, reuse_preview_save,
+};
 use crate::sticker_ui::{BarPopup, BarViewArgs, OsdState, ViewAction, view_bar, view_osd};
 use crate::{handle_hub_key, handle_launcher_key, handle_power_key, run_desktop_cmd, run_power_action};
 use iced::futures::SinkExt;
@@ -91,6 +96,12 @@ enum DaemonMsg {
     NotificationsLoaded(NotificationSnapshot),
     Polkit(PolkitMsg),
     PolkitLoaded(Option<PolkitPromptInfo>),
+    ShotCaptured(Option<FrozenCapture>, ShotAction, bool),
+    Shot(ShotMsg),
+    ShotActionDone(ShotExecResult),
+    ShotPreview(PreviewMsg),
+    ShotPreviewSaved(bool),
+    ShotPreviewTick,
     IcedEvent(iced::Event),
     OsdTimeout(u64),
 }
@@ -108,6 +119,8 @@ struct WibuUiDaemon {
     dock: DockState,
     notify: NotifyUiState,
     polkit: PolkitUiState,
+    shot: ScreenshotState,
+    shot_preview: ShotPreviewState,
     osd: OsdState,
     // Persistent pre-warmed layer surface IDs (allocated once at boot -> zero swapchain stall!)
     launcher_id: Id,
@@ -117,6 +130,8 @@ struct WibuUiDaemon {
     dock_id: Id,
     notify_id: Id,
     polkit_id: Id,
+    shot_id: Id,
+    shot_preview_id: Id,
     osd_id: Id,
     bar_id: Id,
     ready: HashSet<Id>,
@@ -129,6 +144,8 @@ struct WibuUiDaemon {
     notify_vis: bool,
     notify_region_h: i32,
     polkit_vis: bool,
+    shot_vis: bool,
+    shot_preview_vis: bool,
     power_opened_at: Option<Instant>,
     osd_vis: bool,
     bar_vis: bool,
@@ -256,6 +273,8 @@ impl WibuUiDaemon {
             notify.prime_history(snap);
         }
         let polkit = PolkitUiState::new();
+        let shot = ScreenshotState::new();
+        let shot_preview = ShotPreviewState::new();
         let osd = OsdState::new();
 
         let launcher_id = Id::unique();
@@ -265,17 +284,28 @@ impl WibuUiDaemon {
         let dock_id = Id::unique();
         let notify_id = Id::unique();
         let polkit_id = Id::unique();
+        let shot_id = Id::unique();
+        let shot_preview_id = Id::unique();
         let osd_id = Id::unique();
         let bar_id = Id::unique();
 
-        // Allocate all 9 layer surfaces ONCE on boot (parked on Layer::Background, empty view)
-        let mk_spawn = |id: Id, size: (u32, u32), anchor: Anchor, margin: (i32, i32, i32, i32), events_transparent: bool| {
+        let auto_bar = ui_cfg.auto_show_bar;
+        let auto_dock = ui_cfg.auto_show_dock;
+
+        // Allocate all 11 layer surfaces ONCE on boot (parked on Layer::Background, except auto-shown Bar & auto-hide Dock)
+        let mk_spawn = |id: Id,
+                        size: (u32, u32),
+                        anchor: Anchor,
+                        margin: (i32, i32, i32, i32),
+                        layer: Layer,
+                        exclusive_zone: i32,
+                        events_transparent: bool| {
             Task::done(DaemonMsg::NewLayerShell {
                 settings: NewLayerShellSettings {
                     size: Some(size),
-                    exclusive_zone: Some(if id == bar_id || id == dock_id { 0 } else { -1 }),
+                    exclusive_zone: Some(exclusive_zone),
                     anchor,
-                    layer: Layer::Background,
+                    layer,
                     margin: Some(margin),
                     keyboard_interactivity: KeyboardInteractivity::None,
                     output_option: OutputOption::Active,
@@ -287,15 +317,49 @@ impl WibuUiDaemon {
         };
 
         let init_tasks = Task::batch([
-            mk_spawn(launcher_id, LAUNCHER_SZ, Anchor::Bottom, (0, 0, 0, 0), false),
-            mk_spawn(hub_id, HUB_SZ, Anchor::Bottom | Anchor::Right, (0, 12, 0, 0), false),
-            mk_spawn(power_id, POWER_SZ, Anchor::empty(), (0, 0, 0, 0), false),
-            mk_spawn(mc_id, MC_LAYER_SZ, Anchor::Bottom, (0, 0, 0, 0), false),
-            mk_spawn(dock_id, DOCK_SZ, Anchor::Bottom, (0, 0, 0, 0), false),
-            mk_spawn(notify_id, NOTIFY_SZ, Anchor::Top | Anchor::Right, (64, 14, 0, 0), false),
-            mk_spawn(polkit_id, POLKIT_SZ, Anchor::empty(), (0, 0, 0, 0), false),
-            mk_spawn(osd_id, OSD_SZ, Anchor::Top, (0, 0, 0, 0), true),
-            mk_spawn(bar_id, BAR_SZ, Anchor::Top | Anchor::Left | Anchor::Right, (BAR_HIDDEN_TOP, 12, 0, 12), false),
+            mk_spawn(launcher_id, LAUNCHER_SZ, Anchor::Bottom, (0, 0, 0, 0), Layer::Background, -1, false),
+            mk_spawn(hub_id, HUB_SZ, Anchor::Bottom | Anchor::Right, (0, 12, 0, 0), Layer::Background, -1, false),
+            mk_spawn(power_id, POWER_SZ, Anchor::empty(), (0, 0, 0, 0), Layer::Background, -1, false),
+            mk_spawn(mc_id, MC_LAYER_SZ, Anchor::Bottom, (0, 0, 0, 0), Layer::Background, -1, false),
+            mk_spawn(
+                dock_id,
+                DOCK_SZ,
+                Anchor::Bottom,
+                (0, 0, 0, 0),
+                if auto_dock { Layer::Top } else { Layer::Background },
+                0,
+                false,
+            ),
+            mk_spawn(notify_id, NOTIFY_SZ, Anchor::Top | Anchor::Right, (64, 14, 0, 0), Layer::Background, -1, false),
+            mk_spawn(polkit_id, POLKIT_SZ, Anchor::empty(), (0, 0, 0, 0), Layer::Background, -1, false),
+            mk_spawn(
+                shot_id,
+                (1920, 1080),
+                Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+                (0, 0, 0, 0),
+                Layer::Background,
+                -1,
+                false,
+            ),
+            mk_spawn(
+                shot_preview_id,
+                SHOT_PREVIEW_SZ,
+                Anchor::Bottom | Anchor::Right,
+                (0, 18, 18, 0),
+                Layer::Background,
+                -1,
+                false,
+            ),
+            mk_spawn(osd_id, OSD_SZ, Anchor::Top, (0, 0, 0, 0), Layer::Background, -1, true),
+            mk_spawn(
+                bar_id,
+                BAR_SZ,
+                Anchor::Top | Anchor::Left | Anchor::Right,
+                (if auto_bar { BAR_ACTIVE_TOP } else { BAR_HIDDEN_TOP }, 12, 0, 12),
+                if auto_bar { Layer::Top } else { Layer::Background },
+                if auto_bar { 52 } else { 0 },
+                false,
+            ),
             Task::perform(
                 async {
                     tokio::task::spawn_blocking(|| {
@@ -310,8 +374,7 @@ impl WibuUiDaemon {
             ),
         ]);
 
-        (
-            Self {
+        let mut app = Self {
                 ui_cfg,
                 palette,
                 laptop,
@@ -324,6 +387,8 @@ impl WibuUiDaemon {
                 dock,
                 notify,
                 polkit,
+                shot,
+                shot_preview,
                 osd,
                 launcher_id,
                 hub_id,
@@ -332,6 +397,8 @@ impl WibuUiDaemon {
                 dock_id,
                 notify_id,
                 polkit_id,
+                shot_id,
+                shot_preview_id,
                 osd_id,
                 bar_id,
                 ready: HashSet::new(),
@@ -339,21 +406,23 @@ impl WibuUiDaemon {
                 hub_vis: false,
                 power_vis: false,
                 mc_vis: false,
-                dock_vis: false,
+                dock_vis: auto_dock,
                 dock_input_full: false,
                 notify_vis: false,
                 notify_region_h: 0,
                 polkit_vis: false,
+                shot_vis: false,
+                shot_preview_vis: false,
                 power_opened_at: None,
                 osd_vis: false,
-                bar_vis: false,
+                bar_vis: auto_bar,
                 bar_popup: BarPopup::None,
                 bar_popup_started: None,
                 bar_popup_y: 0.0,
                 weather_tab: 0,
                 weather_hourly: false,
                 cal_month_offset: 0,
-                bar_margin_top: BAR_HIDDEN_TOP,
+                bar_margin_top: if auto_bar { BAR_ACTIVE_TOP } else { BAR_HIDDEN_TOP },
                 bar_open_started: None,
                 bar_close_started: None,
                 active_icon_cache: HashMap::new(),
@@ -367,9 +436,9 @@ impl WibuUiDaemon {
                 power_cache: canvas::Cache::default(),
                 mc_cache: canvas::Cache::default(),
                 osd_cache: canvas::Cache::default(),
-            },
-            init_tasks,
-        )
+        };
+        app.refresh_active_icon();
+        (app, init_tasks)
     }
 
     fn namespace() -> String {
@@ -384,6 +453,8 @@ impl WibuUiDaemon {
             || (id == self.dock_id && self.dock_vis)
             || (id == self.notify_id && self.notify_vis)
             || (id == self.polkit_id && self.polkit_vis)
+            || (id == self.shot_id && self.shot_vis)
+            || (id == self.shot_preview_id && self.shot_preview_vis)
             || (id == self.osd_id && self.osd_vis)
             || (id == self.bar_id && self.bar_vis)
     }
@@ -396,7 +467,7 @@ impl WibuUiDaemon {
             iced::time::every(Duration::from_secs(900)).map(|_| DaemonMsg::RefreshWeather),
         ];
 
-        if self.ready.len() < 9 {
+        if self.ready.len() < 11 {
             subs.push(iced::window::open_events().map(DaemonMsg::WindowOpened));
         }
 
@@ -405,6 +476,7 @@ impl WibuUiDaemon {
             || self.power_vis
             || self.mc_vis
             || self.polkit_vis
+            || self.shot_vis
             || self.bar_vis;
         if has_interactive {
             subs.push(iced::event::listen().map(DaemonMsg::IcedEvent));
@@ -467,6 +539,17 @@ impl WibuUiDaemon {
         }
         if self.polkit_vis && self.polkit.has_active_animation() {
             subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::PolkitTick));
+        }
+        if self.shot_preview_vis {
+            if self.shot_preview.has_active_animation() {
+                subs.push(
+                    iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::ShotPreviewTick),
+                );
+            } else {
+                subs.push(
+                    iced::time::every(Duration::from_millis(250)).map(|_| DaemonMsg::ShotPreviewTick),
+                );
+            }
         }
 
         if self.hub_vis || self.bar_vis || self.dock_vis {
@@ -577,6 +660,43 @@ impl WibuUiDaemon {
         self.polkit_vis = false;
         self.polkit.set_prompt(None);
         park_surface(self.polkit_id, -1, Some((0, 0, 0, 0)), true)
+    }
+
+    fn hide_shot(&mut self) -> Task<DaemonMsg> {
+        self.shot_vis = false;
+        self.shot.clear();
+        park_surface(self.shot_id, -1, Some((0, 0, 0, 0)), true)
+    }
+
+    fn hide_shot_preview(&mut self) -> Task<DaemonMsg> {
+        self.shot_preview_vis = false;
+        self.shot_preview.hide_instant();
+        park_surface(self.shot_preview_id, -1, Some((0, 18, 18, 0)), true)
+    }
+
+    fn run_shot_action(&mut self, action: ShotAction) -> Task<DaemonMsg> {
+        let Some((cap, px, py, pw, ph, geom)) = self.shot.selection_crop_args() else {
+            return Task::none();
+        };
+        let hide = self.hide_shot();
+        let exec = Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    execute_shot_action(action, cap, px, py, pw, ph, geom)
+                })
+                .await
+                .unwrap_or(ShotExecResult {
+                    show_preview: false,
+                    saved: false,
+                    preview_path: None,
+                    preview_handle: None,
+                    width: pw,
+                    height: ph,
+                })
+            },
+            DaemonMsg::ShotActionDone,
+        );
+        Task::batch([hide, exec])
     }
 
     fn fetch_notifications_task() -> Task<DaemonMsg> {
@@ -710,6 +830,14 @@ impl WibuUiDaemon {
                 if id == self.osd_id && self.osd_vis {
                     self.osd.notify_surface_ready(now);
                     return Task::none();
+                }
+                if id == self.dock_id && self.dock_vis && self.dock.hidden {
+                    self.dock_input_full = false;
+                    let sz = self.dock.surface_size();
+                    return Task::done(DaemonMsg::SetInputRegion {
+                        id: self.dock_id,
+                        callback: bottom_strip_region(sz.0 as i32, sz.1 as i32, DOCK_HOT_STRIP_H),
+                    });
                 }
                 // Make freshly booted hidden surfaces immediately click-through while parked
                 if !self.is_visible(id) {
@@ -851,6 +979,55 @@ impl WibuUiDaemon {
                     }
                     "notify" | "notifications" => Self::fetch_notifications_task(),
                     "polkit" => Self::fetch_polkit_task(),
+                    "screenshot" | "snip" | "region" => {
+                        if self.shot_vis {
+                            return self.hide_shot();
+                        }
+                        let preselect_full = title
+                            .as_deref()
+                            .map(|s| s.eq_ignore_ascii_case("fullscreen"))
+                            .unwrap_or(false);
+                        let default_act = title
+                            .as_deref()
+                            .map(ShotAction::from_mode_str)
+                            .unwrap_or(ShotAction::Copy);
+                        let mut pre_tasks = Vec::new();
+                        let mut wait_ms = 0u64;
+                        if self.shot_preview_vis {
+                            pre_tasks.push(self.hide_shot_preview());
+                            wait_ms = 90;
+                        }
+                        if self.notify_vis {
+                            pre_tasks.push(self.hide_notify());
+                            wait_ms = wait_ms.max(90);
+                        }
+                        if self.hub_vis {
+                            pre_tasks.push(self.hide_hub());
+                            wait_ms = 110;
+                        }
+                        if self.launcher_vis {
+                            pre_tasks.push(self.hide_launcher());
+                            wait_ms = 110;
+                        }
+                        if self.bar_popup != BarPopup::None {
+                            pre_tasks.push(self.handle_view_action(ViewAction::ToggleBarPopup(BarPopup::None)));
+                            wait_ms = wait_ms.max(90);
+                        }
+                        let cap_task = Task::perform(
+                            async move {
+                                if wait_ms > 0 {
+                                    tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                                }
+                                tokio::task::spawn_blocking(capture_focused_monitor)
+                                    .await
+                                    .ok()
+                                    .flatten()
+                            },
+                            move |cap| DaemonMsg::ShotCaptured(cap, default_act, preselect_full),
+                        );
+                        pre_tasks.push(cap_task);
+                        Task::batch(pre_tasks)
+                    }
                     "dock" => {
                         if self.dock_vis {
                             return self.hide_dock();
@@ -1001,6 +1178,8 @@ impl WibuUiDaemon {
                             if self.power_vis { tasks.push(self.hide_power()); }
                             if self.mc_vis { tasks.push(self.hide_mc()); }
                             if self.polkit_vis { tasks.push(self.hide_polkit()); }
+                            if self.shot_vis { tasks.push(self.hide_shot()); }
+                            if self.shot_preview_vis { tasks.push(self.hide_shot_preview()); }
                             if self.osd_vis { tasks.push(self.hide_osd()); }
                             if self.bar_vis { tasks.push(self.hide_bar()); }
                         }
@@ -1011,6 +1190,8 @@ impl WibuUiDaemon {
                         Some("dock") if self.dock_vis => tasks.push(self.hide_dock()),
                         Some("notify" | "notifications") if self.notify_vis => tasks.push(self.hide_notify()),
                         Some("polkit") if self.polkit_vis => tasks.push(self.hide_polkit()),
+                        Some("screenshot" | "snip" | "region") if self.shot_vis => tasks.push(self.hide_shot()),
+                        Some("screenshot-preview") if self.shot_preview_vis => tasks.push(self.hide_shot_preview()),
                         Some("bar") if self.bar_vis => tasks.push(self.hide_bar()),
                         Some("osd") if self.osd_vis => tasks.push(self.hide_osd()),
                         _ => {}
@@ -1796,6 +1977,138 @@ impl WibuUiDaemon {
                 }
                 Task::none()
             }
+            DaemonMsg::ShotCaptured(cap, default_act, preselect_full) => {
+                let Some(cap) = cap else {
+                    Self::send_toast_bg("Screenshot gagal".into(), "Gagal mengambil frame layar (grim)".into());
+                    return Task::none();
+                };
+                self.shot.open_with(cap, default_act);
+                if preselect_full {
+                    self.shot.select_fullscreen();
+                }
+                self.shot_vis = true;
+                show_surface(
+                    self.shot_id,
+                    Layer::Overlay,
+                    KeyboardInteractivity::Exclusive,
+                    self.shot.surface_size(),
+                    -1,
+                    (0, 0, 0, 0),
+                    true,
+                )
+            }
+            DaemonMsg::Shot(msg) => {
+                if !self.shot_vis {
+                    return Task::none();
+                }
+                match msg {
+                    ShotMsg::PressLeft(p) => {
+                        self.shot.on_press_left(p);
+                        Task::none()
+                    }
+                    ShotMsg::PressRight(p) => {
+                        self.shot.on_press_right(p);
+                        Task::none()
+                    }
+                    ShotMsg::Move(p) => {
+                        self.shot.on_move(p);
+                        Task::none()
+                    }
+                    ShotMsg::ReleaseLeft => {
+                        self.shot.on_release_left();
+                        Task::none()
+                    }
+                    ShotMsg::ReleaseRight => {
+                        if let Some(act) = self.shot.on_release_right() {
+                            self.run_shot_action(act)
+                        } else {
+                            self.hide_shot()
+                        }
+                    }
+                    ShotMsg::SelectFullscreen => {
+                        self.shot.select_fullscreen();
+                        Task::none()
+                    }
+                    ShotMsg::RunAction(act) => {
+                        self.shot.lit_action = act;
+                        self.run_shot_action(act)
+                    }
+                    ShotMsg::Cancel => self.hide_shot(),
+                }
+            }
+            DaemonMsg::ShotActionDone(res) => {
+                if res.show_preview {
+                    self.shot_preview.show(res);
+                    self.shot_preview_vis = true;
+                    show_surface(
+                        self.shot_preview_id,
+                        Layer::Overlay,
+                        KeyboardInteractivity::None,
+                        SHOT_PREVIEW_SZ,
+                        -1,
+                        (0, 18, 18, 0),
+                        true,
+                    )
+                } else {
+                    Task::none()
+                }
+            }
+            DaemonMsg::ShotPreview(msg) => {
+                if !self.shot_preview_vis {
+                    return Task::none();
+                }
+                match msg {
+                    PreviewMsg::Hover(h) => {
+                        self.shot_preview.set_hover(h);
+                        Task::none()
+                    }
+                    PreviewMsg::Annotate => {
+                        if let Some(path) = self.shot_preview.path.clone() {
+                            std::thread::spawn(move || reuse_preview_annotate(&path));
+                        }
+                        self.shot_preview.start_dismiss();
+                        Task::none()
+                    }
+                    PreviewMsg::Copy => {
+                        if let Some(path) = self.shot_preview.path.clone() {
+                            std::thread::spawn(move || reuse_preview_copy(&path));
+                        }
+                        Task::none()
+                    }
+                    PreviewMsg::Save => {
+                        if self.shot_preview.saved {
+                            return Task::none();
+                        }
+                        if let Some(path) = self.shot_preview.path.clone() {
+                            return Task::perform(
+                                async move {
+                                    tokio::task::spawn_blocking(move || reuse_preview_save(&path))
+                                        .await
+                                        .unwrap_or(false)
+                                },
+                                DaemonMsg::ShotPreviewSaved,
+                            );
+                        }
+                        Task::none()
+                    }
+                    PreviewMsg::Close => {
+                        self.shot_preview.start_dismiss();
+                        Task::none()
+                    }
+                }
+            }
+            DaemonMsg::ShotPreviewSaved(ok) => {
+                if ok {
+                    self.shot_preview.saved = true;
+                }
+                Task::none()
+            }
+            DaemonMsg::ShotPreviewTick => {
+                if self.shot_preview_vis && self.shot_preview.tick(Instant::now()) {
+                    return self.hide_shot_preview();
+                }
+                Task::none()
+            }
             DaemonMsg::IcedEvent(ev) => {
                 if let iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     key,
@@ -1804,6 +2117,45 @@ impl WibuUiDaemon {
                     ..
                 }) = ev
                 {
+                    if self.shot_vis {
+                        match key.as_ref() {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                return self.hide_shot();
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Enter) => {
+                                if self.shot.has_sel {
+                                    return self.run_shot_action(self.shot.lit_action);
+                                }
+                            }
+                            keyboard::Key::Character(ch)
+                                if !modifiers.control() && !modifiers.alt() && !modifiers.logo() =>
+                            {
+                                let low = ch.to_ascii_lowercase();
+                                if low == "f" {
+                                    self.shot.select_fullscreen();
+                                } else {
+                                    let picked = match low.as_str() {
+                                        "c" => Some(ShotAction::Copy),
+                                        "s" => Some(ShotAction::Save),
+                                        "a" => Some(ShotAction::Annotate),
+                                        "t" | "x" => Some(ShotAction::Ocr),
+                                        "r" if modifiers.shift() => Some(ShotAction::RecordAudio),
+                                        "r" => Some(ShotAction::Record),
+                                        "m" => Some(ShotAction::RecordAudio),
+                                        _ => None,
+                                    };
+                                    if let Some(act) = picked {
+                                        self.shot.lit_action = act;
+                                        if self.shot.has_sel {
+                                            return self.run_shot_action(act);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        return Task::none();
+                    }
                     if self.polkit_vis {
                         if matches!(key.as_ref(), keyboard::Key::Named(keyboard::key::Named::Escape)) {
                             return self.update(DaemonMsg::Polkit(PolkitMsg::Cancel));
@@ -2169,6 +2521,13 @@ impl WibuUiDaemon {
                 Task::none()
             }
             ViewAction::RunCommand(cmd) => {
+                if cmd == "screenshot" {
+                    return self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                        panel: "screenshot".into(),
+                        title: None,
+                        value: None,
+                    }));
+                }
                 run_desktop_cmd(cmd);
                 Task::none()
             }
@@ -2246,6 +2605,12 @@ impl WibuUiDaemon {
             self.notify.view_toasts(&self.palette).map(DaemonMsg::Notify)
         } else if id == self.polkit_id && self.polkit_vis {
             self.polkit.view(&self.palette).map(DaemonMsg::Polkit)
+        } else if id == self.shot_id && self.shot_vis {
+            self.shot.view(&self.palette).map(DaemonMsg::Shot)
+        } else if id == self.shot_preview_id && self.shot_preview_vis {
+            self.shot_preview
+                .view(&self.palette)
+                .map(DaemonMsg::ShotPreview)
         } else if id == self.osd_id && self.osd_vis {
             view_osd(&self.palette, &self.osd, &self.osd_cache)
         } else if id == self.bar_id && self.bar_vis {

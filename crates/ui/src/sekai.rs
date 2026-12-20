@@ -1222,36 +1222,39 @@ impl<M> canvas::Program<M> for MonthDiamondsCanvas {
     }
 }
 
-/// Slanted left colored plate strip for Notification Toast Cards (`NotificationPopupCard.qml`).
-pub fn sekai_slanted_plate_strip<'a, M: 'a>(
-    w: f32,
+/// Complete rounded SekaiPop notification toast backdrop (`NotificationPopupCard.qml`):
+/// Hard shadow -> outer outline -> crisp white inner ring -> dark enamel body ->
+/// strictly-inset rounded-left slanted gradient plate + halftone dots + 2 slanted light bands + dark cut seam.
+#[allow(clippy::too_many_arguments)]
+pub fn sekai_toast_bg<'a, M: 'a>(
     h: f32,
-    top: Color,
-    bot: Color,
+    plate_w: f32,
+    plate_top: Color,
+    plate_bot: Color,
+    critical: bool,
     c: SekaiPalette,
 ) -> Element<'a, M> {
-    Canvas::new(SlantedStripCanvas {
-        top,
-        bot,
-        dot_color: Color {
-            a: 0.18,
-            ..c.line
-        },
-        band_color: Color::from_rgba(1.0, 1.0, 1.0, 0.24),
+    Canvas::new(ToastBgCanvas {
+        plate_w,
+        plate_top,
+        plate_bot,
+        critical,
+        c,
     })
-    .width(w)
+    .width(Length::Fill)
     .height(h)
     .into()
 }
 
-struct SlantedStripCanvas {
-    top: Color,
-    bot: Color,
-    dot_color: Color,
-    band_color: Color,
+struct ToastBgCanvas {
+    plate_w: f32,
+    plate_top: Color,
+    plate_bot: Color,
+    critical: bool,
+    c: SekaiPalette,
 }
 
-impl<M> canvas::Program<M> for SlantedStripCanvas {
+impl<M> canvas::Program<M> for ToastBgCanvas {
     type State = ();
 
     fn draw(
@@ -1263,42 +1266,128 @@ impl<M> canvas::Program<M> for SlantedStripCanvas {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let w = bounds.width;
-        let h = bounds.height;
-        let slant = 16.0;
-        let poly = Path::new(|b| {
-            b.move_to(Point::new(0.0, 0.0));
-            b.line_to(Point::new(w, 0.0));
-            b.line_to(Point::new((w - slant).max(8.0), h));
-            b.line_to(Point::new(0.0, h));
+        let sh_x = 4.0_f32;
+        let sh_y = 4.0_f32;
+        let w = (bounds.width - sh_x).max(40.0);
+        let h = (bounds.height - sh_y).max(24.0);
+        let r = 22.0_f32.min(h * 0.45);
+        let c = self.c;
+
+        // 1. Hard drop shadow
+        frame.fill(
+            &Path::rounded_rectangle(Point::new(sh_x, sh_y), Size::new(w, h), r.into()),
+            c.line_shadow,
+        );
+
+        // 2. Outer outline (coral when critical, dark enamel rim normally)
+        let rim_col = if self.critical { c.coral } else { c.line };
+        frame.fill(
+            &Path::rounded_rectangle(Point::ORIGIN, Size::new(w, h), r.into()),
+            rim_col,
+        );
+
+        // 3. Crisp white inner ring
+        let in1 = if self.critical { 3.2 } else { 2.4 };
+        let r1 = (r - in1).max(4.0);
+        frame.fill(
+            &Path::rounded_rectangle(
+                Point::new(in1, in1),
+                Size::new((w - in1 * 2.0).max(1.0), (h - in1 * 2.0).max(1.0)),
+                r1.into(),
+            ),
+            c.ring_white,
+        );
+
+        // 4. Dark enamel body strictly inside the white ring
+        let in2 = in1 + 2.4;
+        let fw = (w - in2 * 2.0).max(1.0);
+        let fh = (h - in2 * 2.0).max(1.0);
+        let r2 = (r - in2).max(4.0);
+        let body_grad = canvas::Gradient::Linear(
+            canvas::gradient::Linear::new(Point::new(0.0, in2), Point::new(0.0, in2 + fh))
+                .add_stop(0.0, mix_col(c.surface, c.surface_hover, 0.25))
+                .add_stop(1.0, c.surface),
+        );
+        frame.fill(
+            &Path::rounded_rectangle(Point::new(in2, in2), Size::new(fw, fh), r2.into()),
+            body_grad,
+        );
+
+        // 5. Left slanted colored plate with TRUE cubic Bézier rounded TL & BL corners (zero sharp corners!)
+        let slant = (fh * 0.18).clamp(10.0, 18.0);
+        let pw_top = (self.plate_w + slant * 0.5).min(fw - r2);
+        let pw_bot = (self.plate_w - slant * 0.5).max(r2 + 4.0);
+        let ix = in2;
+        let iy = in2;
+        let k = r2 * 0.552_284_8;
+        let plate_path = Path::new(|b| {
+            b.move_to(Point::new(ix + r2, iy));
+            b.line_to(Point::new(ix + pw_top, iy));
+            b.line_to(Point::new(ix + pw_bot, iy + fh));
+            b.line_to(Point::new(ix + r2, iy + fh));
+            b.bezier_curve_to(
+                Point::new(ix + r2 - k, iy + fh),
+                Point::new(ix, iy + fh - r2 + k),
+                Point::new(ix, iy + fh - r2),
+            );
+            b.line_to(Point::new(ix, iy + r2));
+            b.bezier_curve_to(
+                Point::new(ix, iy + r2 - k),
+                Point::new(ix + r2 - k, iy),
+                Point::new(ix + r2, iy),
+            );
             b.close();
         });
-        let grad = canvas::Gradient::Linear(
-            canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, h))
-                .add_stop(0.0, self.top)
-                .add_stop(1.0, self.bot),
+        let plate_grad = canvas::Gradient::Linear(
+            canvas::gradient::Linear::new(Point::new(ix, iy), Point::new(ix, iy + fh))
+                .add_stop(0.0, self.plate_top)
+                .add_stop(1.0, self.plate_bot),
         );
-        frame.fill(&poly, grad);
+        frame.fill(&plate_path, plate_grad);
 
-        // Halftone dots inside the left colored plate
+        // 6. Halftone dots inside the plate (padded away from rounded corners)
         draw_halftone_dots(
             &mut frame,
-            Rectangle::new(Point::new(4.0, 4.0), Size::new((w - slant - 4.0).max(10.0), h - 8.0)),
+            Rectangle::new(
+                Point::new(ix + 10.0, iy + 8.0),
+                Size::new((pw_bot - 14.0).max(10.0), (fh - 16.0).max(10.0)),
+            ),
             12.0,
-            2.6,
-            0.9,
-            self.dot_color,
+            2.5,
+            0.95,
+            Color { a: 0.16, ..c.line },
         );
 
-        // Slanted light band parallel to the cut edge
-        let band = Path::new(|b| {
-            b.move_to(Point::new(w - 28.0, 0.0));
-            b.line_to(Point::new(w - 14.0, 0.0));
-            b.line_to(Point::new(w - 14.0 - slant, h));
-            b.line_to(Point::new(w - 28.0 - slant, h));
-            b.close();
-        });
-        frame.fill(&band, self.band_color);
+        // 7. Two slanted stage-light glossy bands parallel to the cut edge
+        let band_col = Color::from_rgba(1.0, 1.0, 1.0, 0.24);
+        for &(off, bw) in &[(34.0_f32, 16.0_f32), (14.0_f32, 7.0_f32)] {
+            let x_tl = (ix + pw_top - off).max(ix + r2);
+            let x_tr = (x_tl + bw).min(ix + pw_top - 2.0);
+            let x_br = (x_tr - slant).max(ix + r2);
+            let x_bl = (x_tl - slant).max(ix + r2);
+            if x_tr > x_tl + 1.0 && x_br > x_bl + 1.0 {
+                let band = Path::new(|b| {
+                    b.move_to(Point::new(x_tl, iy));
+                    b.line_to(Point::new(x_tr, iy));
+                    b.line_to(Point::new(x_br, iy + fh));
+                    b.line_to(Point::new(x_bl, iy + fh));
+                    b.close();
+                });
+                frame.fill(&band, band_col);
+            }
+        }
+
+        // 8. Crisp dark slanted cut seam where the colored plate meets the dark enamel body
+        let seam = Path::line(
+            Point::new(ix + pw_top, iy),
+            Point::new(ix + pw_bot, iy + fh),
+        );
+        frame.stroke(
+            &seam,
+            Stroke::default()
+                .with_color(Color { a: 0.88, ..c.line })
+                .with_width(2.4),
+        );
 
         vec![frame.into_geometry()]
     }

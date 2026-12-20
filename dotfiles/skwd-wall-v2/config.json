@@ -15,7 +15,7 @@
       ]
     }
   },
-  "externalMatugenCommand": "{{HOME}}/.config/quickshell/sekaipop/scripts/theming/skwd-sync.sh %path%",
+  "externalMatugenCommand": "{{HOME}}/.local/bin/wibu-ctl theme apply %path%",
   "features": {
     "matugen": true
   },
@@ -224,7 +224,7 @@
   "postProcessOnRestore": true,
   "postProcessing": [
     {
-      "command": "{{HOME}}/.config/quickshell/sekaipop/scripts/theming/skwd-sync.sh %path%",
+      "command": "{{HOME}}/.local/bin/wibu-ctl theme apply %path%",
       "type": "all"
     }
   ],

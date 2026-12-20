@@ -2,6 +2,8 @@
 pub struct UiConfig {
     pub depth_effect: String,
     pub osd_timeout_ms: u64,
+    pub auto_show_bar: bool,
+    pub auto_show_dock: bool,
 }
 
 impl Default for UiConfig {
@@ -9,6 +11,8 @@ impl Default for UiConfig {
         Self {
             depth_effect: "2.5d".into(),
             osd_timeout_ms: 1600,
+            auto_show_bar: true,
+            auto_show_dock: true,
         }
     }
 }
@@ -43,6 +47,12 @@ pub fn load_ui_config() -> UiConfig {
                     if let Ok(ms) = val.parse::<u64>() {
                         cfg.osd_timeout_ms = ms.clamp(400, 10_000);
                     }
+                }
+                "auto_show_bar" => {
+                    cfg.auto_show_bar = matches!(val.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
+                }
+                "auto_show_dock" => {
+                    cfg.auto_show_dock = matches!(val.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
                 }
                 _ => {}
             }

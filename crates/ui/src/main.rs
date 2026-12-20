@@ -14,6 +14,7 @@ mod phone_screen;
 mod polkit;
 mod power_screen;
 mod ptero;
+mod screenshot;
 mod sekai;
 mod sticker_ui;
 mod theme;
@@ -112,6 +113,18 @@ fn mode_to_request(mode: &UiMode) -> Request {
 pub fn main() -> Result<(), iced_layershell::Error> {
     if std::env::args().nth(1).as_deref() == Some("serve") {
         return daemon_ui::run_serve();
+    }
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("screenshot" | "snip" | "region")
+    ) {
+        let mode = std::env::args().nth(2);
+        let _ = send_ui_ipc(&Request::UiShow {
+            panel: "screenshot".into(),
+            title: mode,
+            value: None,
+        });
+        return Ok(());
     }
     let mode = parse_args();
     if send_ui_ipc(&mode_to_request(&mode)) {
@@ -1281,11 +1294,7 @@ fn mc_ws_standalone() -> impl iced::futures::Stream<Item = Message> {
 pub(crate) fn run_desktop_cmd(cmd: &str) {
     match cmd {
         "screenshot" => {
-            let _ = Command::new("wibu-ctl").arg("screenshot").spawn().or_else(|_| {
-                Command::new("qs")
-                    .args(["-c", "sekaipop", "ipc", "call", "region", "screenshot"])
-                    .spawn()
-            });
+            let _ = Command::new("wibu-ctl").arg("screenshot").spawn();
         }
         "picker" => {
             let _ = Command::new("wibu-ctl").arg("pick-color").spawn();
@@ -1309,12 +1318,7 @@ pub(crate) fn run_power_action(act: PowerAction) {
     match act {
         PowerAction::Lock => {
             if Command::new("wibu-lock").spawn().is_err() {
-                let qs = Command::new("qs")
-                    .args(["-c", "sekaipop", "ipc", "call", "lock", "lock"])
-                    .status();
-                if qs.map(|s| !s.success()).unwrap_or(true) {
-                    let _ = Command::new("loginctl").arg("lock-session").spawn();
-                }
+                let _ = Command::new("loginctl").arg("lock-session").spawn();
             }
         }
         PowerAction::Sleep => {

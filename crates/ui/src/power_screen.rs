@@ -3,19 +3,21 @@
 use crate::config::local_hm_and_date;
 use crate::phone_math::{PhoneOrientation, PhonePose};
 use crate::phone_renderer::{PhoneChassisCanvas, PhoneScreenShader, PhoneUiEvent};
-use crate::phone_screen::{draw_text_into, fill_rounded_rect, init_font_system, stroke_rounded_rect};
+use crate::phone_screen::{
+    draw_icon_into, draw_text_into, fill_rounded_rect, init_font_system, stroke_rounded_rect,
+};
 use crate::sekai::skia::{
     SkiaSekai, draw_diamond, draw_sekai_bg, draw_sekai_card, draw_sekai_pill, draw_sekai_plate,
     draw_sticker_text, mix as skia_mix,
 };
 use crate::sticker_ui::PowerAction;
-use cosmic_text::{Align, FontSystem, SwashCache};
+use cosmic_text::{Align, Color as TextColor, FontSystem, SwashCache};
 use iced::widget::canvas::{self, Canvas};
 use iced::widget::{Shader, stack};
 use iced::{Element, Length};
 use std::sync::Arc;
 use std::time::Instant;
-use tiny_skia::{Color, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{Color, Pixmap};
 use wibu_proto::{LaptopStatus, ThemePalette};
 
 const LAND_W: u32 = 1214;
@@ -30,20 +32,21 @@ struct PowerDef {
     key: &'static str,
     title: &'static str,
     sub: &'static str,
+    glyph: &'static str,
     action: PowerAction,
     confirm: bool,
     rgb: (u8, u8, u8),
 }
 
 const POWER_DEFS: [PowerDef; 8] = [
-    PowerDef { key: "1", title: "Shut down", sub: "Matikan laptop", action: PowerAction::Shutdown, confirm: true, rgb: (255, 111, 145) },
-    PowerDef { key: "2", title: "Reboot", sub: "Mulai ulang sistem", action: PowerAction::Reboot, confirm: true, rgb: (255, 186, 82) },
-    PowerDef { key: "3", title: "Sleep", sub: "Suspend + Kunci", action: PowerAction::Sleep, confirm: false, rgb: (128, 213, 211) },
-    PowerDef { key: "4", title: "Hibernate", sub: "Simpan RAM ke disk", action: PowerAction::Hibernate, confirm: false, rgb: (178, 200, 232) },
-    PowerDef { key: "5", title: "UEFI / BIOS", sub: "Setup firmware", action: PowerAction::Firmware, confirm: true, rgb: (110, 230, 227) },
-    PowerDef { key: "6", title: "Lock Screen", sub: "Kunci layar", action: PowerAction::Lock, confirm: false, rgb: (94, 234, 212) },
-    PowerDef { key: "7", title: "Log out", sub: "Keluar sesi Niri", action: PowerAction::Logout, confirm: true, rgb: (255, 143, 179) },
-    PowerDef { key: "8", title: "Sys Monitor", sub: "Buka btop terminal", action: PowerAction::Monitor, confirm: false, rgb: (151, 244, 240) },
+    PowerDef { key: "1", title: "Shut down", sub: "Matikan laptop", glyph: "\u{e8ac}", action: PowerAction::Shutdown, confirm: true, rgb: (255, 111, 145) },
+    PowerDef { key: "2", title: "Reboot", sub: "Mulai ulang sistem", glyph: "\u{f053}", action: PowerAction::Reboot, confirm: true, rgb: (255, 186, 82) },
+    PowerDef { key: "3", title: "Sleep", sub: "Suspend + Kunci", glyph: "\u{ef44}", action: PowerAction::Sleep, confirm: false, rgb: (128, 213, 211) },
+    PowerDef { key: "4", title: "Hibernate", sub: "Simpan RAM ke disk", glyph: "\u{e53a}", action: PowerAction::Hibernate, confirm: false, rgb: (178, 200, 232) },
+    PowerDef { key: "5", title: "UEFI / BIOS", sub: "Setup firmware", glyph: "\u{e322}", action: PowerAction::Firmware, confirm: true, rgb: (110, 230, 227) },
+    PowerDef { key: "6", title: "Lock Screen", sub: "Kunci layar", glyph: "\u{e897}", action: PowerAction::Lock, confirm: false, rgb: (94, 234, 212) },
+    PowerDef { key: "7", title: "Log out", sub: "Keluar sesi Niri", glyph: "\u{e9ba}", action: PowerAction::Logout, confirm: true, rgb: (255, 143, 179) },
+    PowerDef { key: "8", title: "Sys Monitor", sub: "Buka btop terminal", glyph: "\u{eaa2}", action: PowerAction::Monitor, confirm: false, rgb: (151, 244, 240) },
 ];
 
 pub struct PowerPhoneState {
@@ -329,15 +332,38 @@ impl PowerPhoneState {
                 draw_sekai_card(&mut pm, x, y + lift_y, w, h, 26.0, c);
             }
 
-            // Double-outlined icon keycap badge
+            // Double-outlined icon keycap badge with crisp Material Symbols Rounded glyph
             let ix = x + 22.0;
             let iy = y + lift_y + 22.0;
+            let accent_text = TextColor::rgba(def.rgb.0, def.rgb.1, def.rgb.2, 255);
             if lit || armed {
                 draw_sekai_pill(&mut pm, ix, iy, 68.0, 68.0, 20.0, false, false, c.chip_fill, c);
-                draw_power_icon(&mut pm, def.action, ix + 34.0, iy + 34.0, 20.0, accent);
+                draw_icon_into(
+                    &mut self.font_system,
+                    &mut self.swash_cache,
+                    &mut pm,
+                    def.glyph,
+                    ix,
+                    iy,
+                    68.0,
+                    68.0,
+                    36.0,
+                    accent_text,
+                );
             } else {
                 draw_sekai_pill(&mut pm, ix, iy, 68.0, 68.0, 20.0, true, false, accent, c);
-                draw_power_icon(&mut pm, def.action, ix + 34.0, iy + 34.0, 20.0, c.line);
+                draw_icon_into(
+                    &mut self.font_system,
+                    &mut self.swash_cache,
+                    &mut pm,
+                    def.glyph,
+                    ix,
+                    iy,
+                    68.0,
+                    68.0,
+                    36.0,
+                    c.line_text,
+                );
             }
 
             // Keycap shortcut number badge top-right
@@ -435,89 +461,6 @@ impl PowerPhoneState {
         .height(Length::Fill);
 
         stack![chassis, screen].into()
-    }
-}
-
-fn draw_power_icon(pm: &mut Pixmap, action: PowerAction, cx: f32, cy: f32, r: f32, color: Color) {
-    let mut paint = Paint::default();
-    paint.set_color(color);
-    paint.anti_alias = true;
-    let stroke = Stroke {
-        width: 3.4,
-        line_cap: LineCap::Round,
-        line_join: LineJoin::Round,
-        ..Default::default()
-    };
-    let mut pb = PathBuilder::new();
-    match action {
-        PowerAction::Shutdown => {
-            pb.move_to(cx - r * 0.48, cy - r * 0.42);
-            pb.quad_to(cx - r * 0.95, cy + r * 0.35, cx, cy + r * 0.8);
-            pb.quad_to(cx + r * 0.95, cy + r * 0.35, cx + r * 0.48, cy - r * 0.42);
-            pb.move_to(cx, cy - r * 0.85);
-            pb.line_to(cx, cy - r * 0.05);
-            if let Some(p) = pb.finish() { pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None); }
-        }
-        PowerAction::Reboot => {
-            pb.move_to(cx - r * 0.65, cy - r * 0.28);
-            pb.quad_to(cx, cy - r * 1.05, cx + r * 0.66, cy - r * 0.22);
-            pb.quad_to(cx + r * 0.72, cy + r * 0.72, cx - r * 0.12, cy + r * 0.78);
-            pb.move_to(cx + r * 0.3, cy - r * 0.56);
-            pb.line_to(cx + r * 0.68, cy - r * 0.2);
-            pb.line_to(cx + r * 0.74, cy - r * 0.62);
-            if let Some(p) = pb.finish() { pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None); }
-        }
-        PowerAction::Sleep => {
-            pb.move_to(cx + r * 0.42, cy - r * 0.72);
-            pb.quad_to(cx - r * 0.88, cy - r * 0.12, cx + r * 0.44, cy + r * 0.72);
-            pb.quad_to(cx - r * 0.08, cy, cx + r * 0.42, cy - r * 0.72);
-            if let Some(p) = pb.finish() { pm.fill_path(&p, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None); }
-        }
-        PowerAction::Hibernate => {
-            pb.push_circle(cx, cy, r * 0.75);
-            if let Some(p) = pb.finish() { pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None); }
-            let mut inner = PathBuilder::new();
-            inner.push_circle(cx, cy, r * 0.28);
-            if let Some(p) = inner.finish() { pm.fill_path(&p, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None); }
-        }
-        PowerAction::Firmware => {
-            fill_rounded_rect(pm, cx - r * 0.52, cy - r * 0.52, r * 1.04, r * 1.04, 5.0, color);
-            let mut inner = PathBuilder::new();
-            inner.push_circle(cx, cy, r * 0.24);
-            let mut wp = Paint::default();
-            wp.set_color(Color::WHITE);
-            wp.anti_alias = true;
-            if let Some(p) = inner.finish() { pm.fill_path(&p, &wp, tiny_skia::FillRule::Winding, Transform::identity(), None); }
-        }
-        PowerAction::Lock => {
-            fill_rounded_rect(pm, cx - r * 0.56, cy - r * 0.08, r * 1.12, r * 0.88, 5.0, color);
-            pb.move_to(cx - r * 0.34, cy - r * 0.05);
-            pb.line_to(cx - r * 0.34, cy - r * 0.42);
-            pb.quad_to(cx, cy - r * 0.96, cx + r * 0.34, cy - r * 0.42);
-            pb.line_to(cx + r * 0.34, cy - r * 0.05);
-            if let Some(p) = pb.finish() { pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None); }
-        }
-        PowerAction::Logout => {
-            pb.move_to(cx + r * 0.1, cy - r * 0.72);
-            pb.line_to(cx - r * 0.68, cy - r * 0.72);
-            pb.line_to(cx - r * 0.68, cy + r * 0.72);
-            pb.line_to(cx + r * 0.1, cy + r * 0.72);
-            pb.move_to(cx - r * 0.15, cy);
-            pb.line_to(cx + r * 0.78, cy);
-            pb.move_to(cx + r * 0.45, cy - r * 0.34);
-            pb.line_to(cx + r * 0.78, cy);
-            pb.line_to(cx + r * 0.45, cy + r * 0.34);
-            if let Some(p) = pb.finish() { pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None); }
-        }
-        PowerAction::Monitor => {
-            pb.move_to(cx - r * 0.86, cy + r * 0.05);
-            pb.line_to(cx - r * 0.42, cy + r * 0.05);
-            pb.line_to(cx - r * 0.2, cy - r * 0.58);
-            pb.line_to(cx + r * 0.14, cy + r * 0.62);
-            pb.line_to(cx + r * 0.42, cy - r * 0.15);
-            pb.line_to(cx + r * 0.86, cy - r * 0.15);
-            if let Some(p) = pb.finish() { pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None); }
-        }
     }
 }
 

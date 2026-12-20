@@ -197,10 +197,12 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::NotifyList => Response::Notifications(ctx.notifs.read().await.snapshot()),
         Request::NotifyDismiss { id } => {
             ctx.notifs.write().await.dismiss(id);
+            tokio::spawn(notifications::trigger_ui_notify());
             Response::Notifications(ctx.notifs.read().await.snapshot())
         }
         Request::NotifyClear => {
             ctx.notifs.write().await.clear();
+            tokio::spawn(notifications::trigger_ui_notify());
             Response::Notifications(ctx.notifs.read().await.snapshot())
         }
         Request::NotifySetDnd { enabled } => {

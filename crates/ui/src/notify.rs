@@ -1,7 +1,7 @@
 use crate::config::{ActiveAppIcon, load_app_icon_handle, match_app_icon_path};
 use crate::sekai::{
     SekaiPalette, mix_col, sekai_card, sekai_diamond, sekai_glossy_tile, sekai_pill_btn,
-    sekai_plate, sekai_slanted_plate_strip, sticker_text,
+    sekai_plate, sekai_toast_bg, sticker_text,
 };
 use iced::widget::{
     Space, button, column, container, float, image, mouse_area, row, scrollable, stack, svg, text,
@@ -279,14 +279,11 @@ impl NotifyUiState {
                     ..Default::default()
                 });
 
-            let left_plate = stack![
-                sekai_slanted_plate_strip(92.0, CARD_H - 8.0, plate_top, plate_bot, c),
-                container(icon_sticker)
-                    .width(84.0)
-                    .height(CARD_H - 8.0)
-                    .center_x(84.0)
-                    .center_y(CARD_H - 8.0),
-            ];
+            let icon_slot = container(icon_sticker)
+                .width(86.0)
+                .height(CARD_H - 4.0)
+                .center_x(86.0)
+                .center_y(CARD_H - 4.0);
 
             let summary = compact(&t.item.summary, 30);
             let body = compact(&t.item.body, 66);
@@ -357,51 +354,31 @@ impl NotifyUiState {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .padding(iced::Padding {
-                    top: 8.0,
-                    right: 12.0,
-                    bottom: 8.0,
-                    left: 6.0,
+                    top: 10.0,
+                    right: 16.0,
+                    bottom: 12.0,
+                    left: 16.0,
                 })
                 .align_y(Alignment::Center);
 
-            // SekaiPop raised dark-enamel toast card (outline -> crisp white inner ring -> dark surface + slanted left plate)
-            let face = container(
-                row![left_plate, right_body]
+            // SekaiPop raised dark-enamel toast card with true rounded left slanted halftone plate (zero sharp corners!)
+            let is_crit = t.item.urgency >= 2;
+            let bg = sekai_toast_bg(CARD_H, 86.0, plate_top, plate_bot, is_crit, c);
+            let fg = container(
+                row![icon_slot, right_body]
                     .spacing(0)
                     .align_y(Alignment::Center)
-                    .height(Length::Fill),
+                    .height(CARD_H - 4.0),
             )
             .width(Length::Fill)
-            .height(CARD_H - 8.0)
-            .clip(true)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(c.surface)),
-                border: Border {
-                    color: c.ring_white,
-                    width: 2.2,
-                    radius: 20.0.into(),
-                },
-                ..Default::default()
+            .height(CARD_H)
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 4.0,
+                bottom: 4.0,
+                left: 4.0,
             });
-
-            let is_crit = t.item.urgency >= 2;
-            let card = container(face)
-                .width(Length::Fill)
-                .padding(if is_crit { 2.8 } else { 2.0 })
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(if is_crit { c.coral } else { c.line })),
-                    border: Border {
-                        color: if is_crit { c.coral } else { c.line },
-                        width: if is_crit { 2.0 } else { 1.6 },
-                        radius: 22.0.into(),
-                    },
-                    shadow: Shadow {
-                        color: c.line_shadow,
-                        offset: Vector::new(0.0, 4.5),
-                        blur_radius: 0.0,
-                    },
-                    ..Default::default()
-                });
+            let card = stack![bg, fg].width(Length::Fill).height(CARD_H);
 
             let sx = t.slide_x;
             let interactive = mouse_area(card)

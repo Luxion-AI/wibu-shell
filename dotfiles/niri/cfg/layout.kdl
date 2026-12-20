@@ -10,13 +10,13 @@
             proportion 0.66667
         }
 
-        focus-ring { // sekaipop:apptheme:niri
+        focus-ring { // wibu-shell:niri:focus-ring
             width 3
             active-gradient from="#6ee6e3" to="#b2c8e8" angle=45
             inactive-color "#166d6c"
         }
 
-        shadow { // sekaipop:niri:shadow
+        shadow { // wibu-shell:niri:shadow
             on
             softness 32
             spread 4

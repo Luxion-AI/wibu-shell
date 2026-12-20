@@ -5,7 +5,6 @@ binds {
 
     // ─── Bantuan / Daftar Shortcut ───
     Mod+Slash                           hotkey-overlay-title="Tampilkan Daftar Keybind Niri" { show-hotkey-overlay; }
-    Mod+Shift+Slash                     hotkey-overlay-title="Wibu CheatSheet" { spawn "qs" "-c" "sekaipop" "ipc" "call" "cheatsheet" "toggle"; }
 
     // ─── Aplikasi Utama ───
     Mod+Return                          hotkey-overlay-title="Terminal (Alacritty)" { spawn "alacritty"; }
@@ -13,33 +12,34 @@ binds {
     Mod+E                               hotkey-overlay-title="File Manager (Thunar)" { spawn "thunar"; }
     Mod+Shift+E                         hotkey-overlay-title="Text Editor (Zed)" { spawn "zeditor"; }
 
-    // ─── Wibu-Shell ───
-    Mod+Space                           hotkey-overlay-title="Wibu App Launcher" { spawn "qs" "-c" "sekaipop" "ipc" "call" "applauncher" "toggle"; }
-    Mod+A                               hotkey-overlay-title="Wibu Quick Panel (Phone)" { spawn "qs" "-c" "sekaipop" "ipc" "call" "quickpanel" "toggle"; }
-    Mod+S                               hotkey-overlay-title="Wibu Settings" { spawn "qs" "-c" "sekaipop" "ipc" "call" "settings" "toggle"; }
-    Mod+D                               hotkey-overlay-title="Wibu Edit Desktop" { spawn "qs" "-c" "sekaipop" "ipc" "call" "desktopedit" "toggle"; }
-    Mod+Shift+W                         hotkey-overlay-title="Wibu Wallpaper Selector" { spawn "skwd-wall-v2"; }
-    Mod+Shift+T                         hotkey-overlay-title="Wibu Theme Picker" { spawn "qs" "-c" "sekaipop" "ipc" "call" "theme" "toggle"; }
-    Mod+Shift+L                         hotkey-overlay-title="Wibu Lock Screen" { spawn "qs" "-c" "sekaipop" "ipc" "call" "lock" "lock"; }
-    Mod+P                               hotkey-overlay-title="Wibu Region Screenshot" { spawn "qs" "-c" "sekaipop" "ipc" "call" "region" "screenshot"; }
-    Mod+G                               hotkey-overlay-title="Wibu MC Tablet (Alstore)" { spawn "qs" "-c" "sekaipop" "ipc" "call" "minecraft" "toggle"; }
-    Mod+Shift+C                         hotkey-overlay-title="Wibu Control Center" { spawn "qs" "-c" "sekaipop" "ipc" "call" "controlcenter" "toggle"; }
-    Mod+Alt+C                           hotkey-overlay-title="Wibu Control Hub (Rust/Iced)" { spawn "wibu-ui"; }
-    Mod+Alt+B                           hotkey-overlay-title="Wibu Top Bar (Rust/Iced)" { spawn "wibu-ui" "bar"; }
-    Mod+Alt+Space                       hotkey-overlay-title="Wibu App Launcher (Rust/Iced)" { spawn "wibu-ui" "launcher"; }
+    // ─── Wibu-Shell (100% Native Rust) ───
+    Mod+Space                           hotkey-overlay-title="Wibu App Launcher" { spawn "wibu-ctl" "ui" "launcher"; }
+    Mod+A                               hotkey-overlay-title="Wibu Control Hub (Phone)" { spawn "wibu-ctl" "ui" "panel"; }
+    Mod+Shift+C                         hotkey-overlay-title="Wibu Control Hub" { spawn "wibu-ctl" "ui" "panel"; }
+    Mod+Alt+C                           hotkey-overlay-title="Wibu Control Hub" { spawn "wibu-ctl" "ui" "panel"; }
+    Mod+G                               hotkey-overlay-title="Wibu MC Tablet" { spawn "wibu-ctl" "ui" "mc"; }
+    Mod+Alt+B                           hotkey-overlay-title="Wibu Top Bar" { spawn "wibu-ctl" "ui" "bar"; }
+    Mod+Alt+D                           hotkey-overlay-title="Wibu Dock" { spawn "wibu-ctl" "ui" "dock"; }
+    Mod+Alt+Space                       hotkey-overlay-title="Wibu App Launcher" { spawn "wibu-ctl" "ui" "launcher"; }
+    Mod+Shift+W                         hotkey-overlay-title="Wibu Wallpaper Selector" { spawn "wibu-ctl" "wallpaper"; }
+    Mod+Shift+L                         hotkey-overlay-title="Wibu Lock Screen" { spawn "wibu-ctl" "lock"; }
+    Mod+P                               hotkey-overlay-title="Wibu Region Screenshot" { spawn "wibu-ctl" "screenshot"; }
+    Mod+Shift+T                         hotkey-overlay-title="Wibu Screenshot OCR (Copy Text)" { spawn "wibu-ctl" "screenshot" "--ocr"; }
+    Mod+Alt+P                           hotkey-overlay-title="Wibu Color Picker" { spawn "wibu-ctl" "pick-color"; }
+    Mod+Alt+R                           hotkey-overlay-title="Wibu Screen Recorder" { spawn "wibu-ctl" "record"; }
 
-    // ─── Media, Volume & Brightness ───
-    XF86AudioRaiseVolume                allow-when-locked=true { spawn "wpctl" "set-volume" "-l" "1.0" "@DEFAULT_AUDIO_SINK@" "5%+"; }
-    XF86AudioLowerVolume                allow-when-locked=true { spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "5%-"; }
-    XF86AudioMute                       allow-when-locked=true { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SINK@" "toggle"; }
-    XF86AudioMicMute                    allow-when-locked=true { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SOURCE@" "toggle"; }
+    // ─── Media, Volume & Brightness (Native Wibu OSD) ───
+    XF86AudioRaiseVolume                allow-when-locked=true { spawn "wibu-ctl" "osd" "volume-up"; }
+    XF86AudioLowerVolume                allow-when-locked=true { spawn "wibu-ctl" "osd" "volume-down"; }
+    XF86AudioMute                       allow-when-locked=true { spawn "wibu-ctl" "osd" "volume-mute"; }
+    XF86AudioMicMute                    allow-when-locked=true { spawn "wibu-ctl" "osd" "mic-mute"; }
     XF86AudioNext                       allow-when-locked=true { spawn "playerctl" "next"; }
     XF86AudioPrev                       allow-when-locked=true { spawn "playerctl" "previous"; }
     XF86AudioPlay                       allow-when-locked=true { spawn "playerctl" "play-pause"; }
     XF86AudioPause                      allow-when-locked=true { spawn "playerctl" "stop"; }
 
-    XF86MonBrightnessUp                 allow-when-locked=true { spawn "qs" "-c" "sekaipop" "ipc" "call" "osd" "brightnessUp"; }
-    XF86MonBrightnessDown               allow-when-locked=true { spawn "qs" "-c" "sekaipop" "ipc" "call" "osd" "brightnessDown"; }
+    XF86MonBrightnessUp                 allow-when-locked=true { spawn "wibu-ctl" "osd" "brightness-up"; }
+    XF86MonBrightnessDown               allow-when-locked=true { spawn "wibu-ctl" "osd" "brightness-down"; }
 
     // ─── Window, Fokus & Overview ───
     Mod+Q                               { close-window; }
@@ -143,12 +143,12 @@ binds {
     Mod+M                               { maximize-window-to-edges; }
 
     // ─── Screenshot ───
-    Print                               hotkey-overlay-title="Wibu Region Screenshot" { spawn "qs" "-c" "sekaipop" "ipc" "call" "region" "screenshot"; }
-    Shift+Print                         { screenshot-screen; }
+    Print                               hotkey-overlay-title="Wibu Region Screenshot" { spawn "wibu-ctl" "screenshot"; }
+    Shift+Print                         hotkey-overlay-title="Wibu Fullscreen Screenshot" { spawn "wibu-ctl" "screenshot" "--fullscreen"; }
     Alt+Print                           { screenshot-window; }
 
     // ─── Emergency & Power ───
-    XF86PowerOff                        allow-when-locked=true repeat=false hotkey-overlay-title="Wibu Power Menu (Rust/Iced)" { spawn "wibu-ui" "powermenu"; }
+    XF86PowerOff                        allow-when-locked=true repeat=false hotkey-overlay-title="Wibu Power Menu" { spawn "wibu-ctl" "ui" "powermenu"; }
     Mod+Escape                          allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
     Mod+Ctrl+P                          { power-off-monitors; }
     Ctrl+Alt+Delete                     { quit; }

@@ -67,7 +67,9 @@ pub(crate) fn init_font_system() -> FontSystem {
         .map(std::path::PathBuf::from)
         .unwrap_or_default();
     let fast_fonts = [
+        home.join(".local/share/fonts/wibu-google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf"),
         home.join(".local/share/fonts/sekaipop-google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf"),
+        std::path::PathBuf::from("/usr/share/fonts/TTF/MaterialSymbolsRounded[FILL,GRAD,opsz,wght].ttf"),
         std::path::PathBuf::from("/usr/share/fonts/noto/NotoSans-Regular.ttf"),
         std::path::PathBuf::from("/usr/share/fonts/TTF/DejaVuSans.ttf"),
         std::path::PathBuf::from("/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"),
@@ -799,6 +801,51 @@ pub(crate) fn draw_text_into(
     let ph = pixmap.height() as i32;
     let ox = x.round() as i32;
     let oy = y.round() as i32;
+    let max_x = (x + w).ceil() as i32;
+    let max_y = (y + h).ceil() as i32;
+    let data = pixmap.data_mut();
+
+    buffer.draw(font_system, swash_cache, color, |gx, gy, _, _, c| {
+        let px = ox + gx;
+        let py = oy + gy;
+        if px < 0 || py < 0 || px >= pw || py >= ph || px >= max_x || py >= max_y {
+            return;
+        }
+        let a = c.a();
+        if a == 0 {
+            return;
+        }
+        let idx_pixel = (py as usize) * (pw as usize) + (px as usize);
+        blend_premul_pixel(&mut data[idx_pixel * 4..idx_pixel * 4 + 4], c.r(), c.g(), c.b(), a);
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_icon_into(
+    font_system: &mut FontSystem,
+    swash_cache: &mut SwashCache,
+    pixmap: &mut Pixmap,
+    glyph: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    font_size: f32,
+    color: TextColor,
+) {
+    let mut buffer = Buffer::new(font_system, Metrics::new(font_size, font_size * 1.05));
+    buffer.set_wrap(font_system, Wrap::None);
+    buffer.set_size(font_system, Some(w), Some(h));
+    let attrs = Attrs::new()
+        .family(Family::Name("Material Symbols Rounded"))
+        .weight(Weight::SEMIBOLD);
+    buffer.set_text(font_system, glyph, &attrs, Shaping::Advanced, Some(Align::Center));
+    buffer.shape_until_scroll(font_system, false);
+
+    let pw = pixmap.width() as i32;
+    let ph = pixmap.height() as i32;
+    let ox = x.round() as i32;
+    let oy = (y + (h - font_size) * 0.5).round() as i32;
     let max_x = (x + w).ceil() as i32;
     let max_y = (y + h).ceil() as i32;
     let data = pixmap.data_mut();

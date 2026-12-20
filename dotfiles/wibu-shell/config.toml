@@ -4,6 +4,8 @@
 # "2.5d" (subtle ROG bezel tilt), "minimal", or "flat"
 depth_effect = "2.5d"
 osd_timeout_ms = 1600
+auto_show_bar = true
+auto_show_dock = true
 renderer = "tiny-skia"
 
 [repo]

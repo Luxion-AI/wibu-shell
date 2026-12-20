@@ -1,6 +1,5 @@
 // ────────────── Startup Applications ──────────────
 // https://github.com/YaLTeR/niri/wiki/Configuration:-Miscellaneous#spawn-sh-at-startup
 
-spawn-at-startup "qs" "-c" "sekaipop"
 spawn-at-startup "easyeffects" "--service-mode"
-spawn-at-startup "wibud"
+spawn-at-startup "systemctl" "--user" "start" "wibud.service" "wibu-ui.service"
