@@ -1,3 +1,4 @@
+use crate::anim::PopupAnim;
 use crate::config::{ActiveAppIcon, load_app_icon_handle, match_app_icon_path};
 use crate::desktop_info::DesktopExtras;
 use crate::sekai::{
@@ -6,7 +7,7 @@ use crate::sekai::{
 };
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::widget::{
-    Space, button, column, container, float, image, mouse_area, row, svg, text,
+    Space, button, column, container, float, image, mouse_area, row, stack, svg, text,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Point, Radians,
@@ -19,10 +20,10 @@ use wibu_proto::{AppEntry, NiriSnapshot, ThemePalette};
 
 /// Generous width & headroom so the inline album-art media strip + tooltip strip + wave hover never clip.
 pub const DOCK_SZ: (u32, u32) = (1520, 152);
-pub const DOCK_POPUP_SZ: (u32, u32) = (1520, 560);
+/// Full-screen click-outside area while a Dock popup (Clipboard / Timer) is visible.
+pub const DOCK_POPUP_SZ: (u32, u32) = (1920, 1080);
 pub const DOCK_HOT_STRIP_H: i32 = 14;
 const DOCK_HIDDEN_Y: f32 = 104.0;
-const POPUP_OPEN_SECS: f32 = 0.22;
 const AUTO_HIDE_GRACE: Duration = Duration::from_millis(950);
 
 const BASE_KEY: f32 = 44.0;
@@ -197,6 +198,7 @@ impl DockTimerState {
 
 #[derive(Debug, Clone)]
 pub enum DockMsg {
+    Noop,
     PointerEnter,
     PointerExit,
     HoverKey(Option<String>),
@@ -236,6 +238,13 @@ pub struct DockAppItem {
     pub is_focused: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DockTickOutcome {
+    pub sank_to_hidden: bool,
+    pub popup_just_opened: Option<DockPopup>,
+    pub popup_just_closed: bool,
+}
+
 pub struct DockState {
     pub pinned: bool,
     pub hovering: bool,
@@ -244,9 +253,7 @@ pub struct DockState {
     pub y_offset: f32,
     target_y: f32,
     pub eq_phase: f32,
-    pub popup: DockPopup,
-    pub popup_y: f32,
-    popup_started: Option<Instant>,
+    pub popup_anim: PopupAnim<DockPopup>,
     pub clip_entries: Vec<ClipEntry>,
     pub clip_missing: bool,
     pub timer: DockTimerState,
@@ -273,9 +280,7 @@ impl DockState {
             y_offset: DOCK_HIDDEN_Y,
             target_y: DOCK_HIDDEN_Y,
             eq_phase: 0.0,
-            popup: DockPopup::None,
-            popup_y: 0.0,
-            popup_started: None,
+            popup_anim: PopupAnim::new(0.30, 0.20, 0.14, 1.02),
             clip_entries: Vec::new(),
             clip_missing: false,
             timer: DockTimerState::default(),
@@ -287,8 +292,20 @@ impl DockState {
         }
     }
 
+    pub fn visible_popup(&self) -> DockPopup {
+        self.popup_anim.visible().unwrap_or(DockPopup::None)
+    }
+
+    pub fn active_popup(&self) -> DockPopup {
+        self.popup_anim.highlighted().unwrap_or(DockPopup::None)
+    }
+
+    pub fn has_popup(&self) -> bool {
+        self.popup_anim.is_active()
+    }
+
     pub fn surface_size(&self) -> (u32, u32) {
-        if self.popup != DockPopup::None {
+        if self.popup_anim.is_active() {
             DOCK_POPUP_SZ
         } else {
             DOCK_SZ
@@ -296,16 +313,15 @@ impl DockState {
     }
 
     pub fn set_popup(&mut self, next: DockPopup) {
-        if self.popup == next {
-            self.popup = DockPopup::None;
-            self.popup_started = None;
-            self.popup_y = 0.0;
-        } else {
-            self.popup = next;
-            self.popup_y = 22.0;
-            self.popup_started = Some(Instant::now());
+        let now = Instant::now();
+        if next == DockPopup::None {
+            self.popup_anim.close(now);
+            return;
+        }
+        let opened = self.popup_anim.toggle(next, now);
+        if self.popup_anim.highlighted().is_some() {
             self.start_reveal();
-            if next == DockPopup::Timer {
+            if opened == Some(DockPopup::Timer) || next == DockPopup::Timer {
                 if self.timer.timer_running {
                     self.timer.tab = TimerTab::Timer;
                 } else if self.timer.pomo_running {
@@ -317,10 +333,12 @@ impl DockState {
         }
     }
 
+    pub fn close_popup_smooth(&mut self) -> bool {
+        self.popup_anim.close(Instant::now())
+    }
+
     pub fn close_popup(&mut self) {
-        self.popup = DockPopup::None;
-        self.popup_started = None;
-        self.popup_y = 0.0;
+        self.popup_anim.close_instant();
     }
 
     pub fn clear_icon_cache(&mut self) {
@@ -329,9 +347,9 @@ impl DockState {
 
     pub fn has_active_animation(&self) -> bool {
         if (self.y_offset - self.target_y).abs() > 0.25
-            || self.popup_started.is_some()
+            || self.popup_anim.is_animating()
             || (!self.pinned
-                && self.popup == DockPopup::None
+                && !self.popup_anim.is_active()
                 && !self.hovering
                 && self.leave_at.is_some()
                 && !self.hidden)
@@ -363,7 +381,7 @@ impl DockState {
     }
 
     pub fn start_hide(&mut self) {
-        if self.pinned || self.popup != DockPopup::None {
+        if self.pinned || self.popup_anim.is_active() {
             return;
         }
         if (self.target_y - DOCK_HIDDEN_Y).abs() > 0.1 {
@@ -381,7 +399,7 @@ impl DockState {
     pub fn on_pointer_exit(&mut self) {
         self.hovering = false;
         self.hovered_key = None;
-        if !self.pinned && self.popup == DockPopup::None {
+        if !self.pinned && !self.popup_anim.is_active() {
             self.leave_at = Some(Instant::now());
         }
     }
@@ -390,7 +408,7 @@ impl DockState {
         self.pinned = !self.pinned;
         if self.pinned {
             self.start_reveal();
-        } else if !self.hovering && self.popup == DockPopup::None {
+        } else if !self.hovering && !self.popup_anim.is_active() {
             self.leave_at = Some(Instant::now());
         }
     }
@@ -410,8 +428,8 @@ impl DockState {
         keys
     }
 
-    /// Returns `true` when auto-hide finishes sinking (caller shrinks Wayland input region).
-    pub fn step_animation(&mut self, now: Instant) -> bool {
+    /// Advances dock hover/reveal & popup transitions.
+    pub fn step_animation(&mut self, now: Instant) -> DockTickOutcome {
         let dt = now
             .saturating_duration_since(self.last_tick)
             .as_secs_f32()
@@ -439,8 +457,13 @@ impl DockState {
             }
         }
 
+        let pop_res = self.popup_anim.tick(now);
+        if pop_res.just_closed && !self.pinned && !self.hovering {
+            self.leave_at = Some(now);
+        }
+
         if !self.pinned
-            && self.popup == DockPopup::None
+            && !self.popup_anim.is_active()
             && !self.hovering
             && !self.hidden
             && let Some(t_leave) = self.leave_at
@@ -450,17 +473,7 @@ impl DockState {
             self.start_hide();
         }
 
-        if let Some(t0) = self.popup_started {
-            let t = (now.saturating_duration_since(t0).as_secs_f32() / POPUP_OPEN_SECS).clamp(0.0, 1.0);
-            let inv = t - 1.0;
-            let k = 1.0 + 1.45 * inv.powi(3) + 0.45 * inv.powi(2);
-            self.popup_y = (1.0 - k) * 22.0;
-            if t >= 1.0 {
-                self.popup_started = None;
-                self.popup_y = 0.0;
-            }
-        }
-
+        let mut sank_to_hidden = false;
         // Smooth, unbreakable continuous chase toward target_y (ZERO jump/teleport on repeated hover!)
         let diff = self.target_y - self.y_offset;
         if diff.abs() > 0.25 {
@@ -471,10 +484,15 @@ impl DockState {
             self.y_offset = self.target_y;
             if self.target_y >= DOCK_HIDDEN_Y - 0.5 && !self.hidden {
                 self.hidden = true;
-                return true;
+                sank_to_hidden = true;
             }
         }
-        false
+
+        DockTickOutcome {
+            sank_to_hidden,
+            popup_just_opened: pop_res.just_opened,
+            popup_just_closed: pop_res.just_closed,
+        }
     }
 
     fn resolve_icon(&mut self, apps: &[AppEntry], key: &str, direct_path: Option<&str>) -> ActiveAppIcon {
@@ -632,11 +650,12 @@ impl DockState {
             c,
             DockMsg::ToolMcTablet,
         ));
+        let active_pop = self.active_popup();
         bar_row = bar_row.push(self.tool_key(
             "tool:clipboard",
             "\u{e14d}",
             c.pink,
-            self.popup == DockPopup::Clipboard,
+            active_pop == DockPopup::Clipboard,
             c,
             DockMsg::ToolClipboard,
         ));
@@ -644,7 +663,7 @@ impl DockState {
             "tool:timer",
             "\u{e425}",
             c.green,
-            self.popup == DockPopup::Timer || self.timer.any_running(),
+            active_pop == DockPopup::Timer || self.timer.any_running(),
             c,
             DockMsg::ToolTimer,
         ));
@@ -880,14 +899,23 @@ impl DockState {
             }),
         });
 
-        let popup_el: Option<Element<'a, DockMsg>> = match self.popup {
+        let vis_pop = self.visible_popup();
+        let popup_el: Option<Element<'a, DockMsg>> = match vis_pop {
             DockPopup::None => None,
-            DockPopup::Clipboard => Some(self.view_clipboard_popup(c)),
-            DockPopup::Timer => Some(self.view_timer_popup(c)),
+            DockPopup::Clipboard => Some(
+                mouse_area(self.view_clipboard_popup(c))
+                    .on_press(DockMsg::Noop)
+                    .into(),
+            ),
+            DockPopup::Timer => Some(
+                mouse_area(self.view_timer_popup(c))
+                    .on_press(DockMsg::Noop)
+                    .into(),
+            ),
         };
 
         let tip_strip: Element<'a, DockMsg> = if let Some(card) = popup_el {
-            let py = self.popup_y;
+            let py = self.popup_anim.slide_y(44.0);
             float(card).translate(move |_, _| Vector::new(0.0, py)).into()
         } else {
             let inner_tip: Element<'a, DockMsg> = if let Some(lbl) = hovered_label {
@@ -908,7 +936,16 @@ impl DockState {
         };
 
         let dy = self.y_offset;
-        let dock_stack = column![tip_strip, pill]
+        let pill_wrapped: Element<'a, DockMsg> = if self.popup_anim.is_active() {
+            mouse_area(pill)
+                .on_press(DockMsg::Noop)
+                .on_enter(DockMsg::PointerEnter)
+                .on_exit(DockMsg::PointerExit)
+                .into()
+        } else {
+            pill.into()
+        };
+        let dock_stack = column![tip_strip, pill_wrapped]
             .spacing(6)
             .align_x(Alignment::Center);
 
@@ -927,14 +964,33 @@ impl DockState {
         )
         .translate(move |_, _| Vector::new(0.0, dy));
 
-        mouse_area(
-            container(dock_wrap)
+        if self.popup_anim.is_active() {
+            let dim_a = 0.12 * self.popup_anim.progress.clamp(0.0, 1.0);
+            let dismiss_bg = mouse_area(
+                container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| {
+                    container::Style {
+                        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, dim_a))),
+                        ..Default::default()
+                    }
+                }),
+            )
+            .on_press(DockMsg::ClosePopup)
+            .on_right_press(DockMsg::ClosePopup);
+
+            stack![dismiss_bg, dock_wrap]
                 .width(Length::Fill)
-                .height(Length::Fill),
-        )
-        .on_enter(DockMsg::PointerEnter)
-        .on_exit(DockMsg::PointerExit)
-        .into()
+                .height(Length::Fill)
+                .into()
+        } else {
+            mouse_area(
+                container(dock_wrap)
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_enter(DockMsg::PointerEnter)
+            .on_exit(DockMsg::PointerExit)
+            .into()
+        }
     }
 
     fn tool_key<'a>(

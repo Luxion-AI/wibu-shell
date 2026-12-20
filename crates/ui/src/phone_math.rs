@@ -359,6 +359,15 @@ impl PhoneProjection {
 
     pub fn screen_to_face(&self, sx: f32, sy: f32) -> Option<(f32, f32)> {
         let (fw, fh) = self.orientation.dims();
+        let (fx, fy) = self.screen_to_face_unclamped(sx, sy)?;
+        if (0.0..=fw).contains(&fx) && (0.0..=fh).contains(&fy) {
+            Some((fx, fy))
+        } else {
+            None
+        }
+    }
+
+    pub fn screen_to_face_unclamped(&self, sx: f32, sy: f32) -> Option<(f32, f32)> {
         let h = &self.inv_face_h;
         let u = h[0][0] * sx + h[0][1] * sy + h[0][2];
         let v = h[1][0] * sx + h[1][1] * sy + h[1][2];
@@ -366,13 +375,28 @@ impl PhoneProjection {
         if q.abs() <= 1e-5 {
             return None;
         }
-        let fx = u / q;
-        let fy = v / q;
-        if (0.0..=fw).contains(&fx) && (0.0..=fh).contains(&fy) {
-            Some((fx, fy))
-        } else {
-            None
+        Some((u / q, v / q))
+    }
+
+    /// Returns `true` if screen point `(sx, sy)` falls on the 3D phone chassis (front bezel,
+    /// side walls, or back edge) with a small generous margin so edge clicks never mis-dismiss.
+    pub fn is_inside_chassis(&self, sx: f32, sy: f32) -> bool {
+        let (fw, fh) = self.orientation.dims();
+        if let Some((fx, fy)) = self.screen_to_face_unclamped(sx, sy)
+            && (-28.0..=fw + 36.0).contains(&fx)
+            && (-28.0..=fh + 28.0).contains(&fy)
+        {
+            return true;
         }
+        // Also check projected back-plane quad so tilted 3D thickness walls count as inside.
+        let pad = 16.0;
+        let quad = [
+            self.project(-pad, -pad, -THICKNESS),
+            self.project(fw + pad, -pad, -THICKNESS),
+            self.project(fw + pad, fh + pad, -THICKNESS),
+            self.project(-pad, fh + pad, -THICKNESS),
+        ];
+        point_in_convex_quad(sx, sy, quad)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -450,6 +474,25 @@ impl PhoneProjection {
             self.project(x + w, y0, z_start),
         ]
     }
+}
+
+fn point_in_convex_quad(px: f32, py: f32, q: [(f32, f32); 4]) -> bool {
+    let mut pos = false;
+    let mut neg = false;
+    for i in 0..4 {
+        let (ax, ay) = q[i];
+        let (bx, by) = q[(i + 1) % 4];
+        let cross = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+        if cross > 0.0 {
+            pos = true;
+        } else if cross < 0.0 {
+            neg = true;
+        }
+        if pos && neg {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -535,5 +578,26 @@ mod tests {
         assert!((y0 - 208.0).abs() < 0.01, "y0={y0}");
         assert!((x1 - 1340.0).abs() < 0.01, "x1={x1}");
         assert!((y1 - 928.0).abs() < 0.01, "y1={y1}");
+    }
+
+    #[test]
+    fn chassis_hit_test_distinguishes_body_and_outside() {
+        let proj = build_projection_oriented(
+            PhoneViewTransform {
+                orientation: PhoneOrientation::Portrait,
+                pose: PhonePose::default(),
+                peek_fraction: 0.90,
+                x_shift: 0.0,
+                y_lift: 0.0,
+                pad: 16.0,
+            },
+            740.0,
+            840.0,
+            false,
+        );
+        let (cx, cy) = proj.project(FACE_W * 0.5, FACE_H * 0.5, 0.0);
+        assert!(proj.is_inside_chassis(cx, cy));
+        assert!(!proj.is_inside_chassis(4.0, 4.0));
+        assert!(!proj.is_inside_chassis(736.0, 12.0));
     }
 }

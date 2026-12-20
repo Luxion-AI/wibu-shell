@@ -1,20 +1,28 @@
 use crate::config::{ActiveAppIcon, local_calendar_info_offset, local_hm_and_date};
 use crate::desktop_info::DesktopExtras;
+use crate::eq_widget::{
+    EqCurvePreset, PresetCategory, eq_graph_widget, interactive_seek_slider, preamp_slider,
+};
 use crate::sekai::{
-    SekaiPalette, sekai_card, sekai_chip_pill, sekai_compass, sekai_diamond, sekai_diamond_slider,
-    sekai_glossy_tile, sekai_month_diamonds, sekai_pill_btn, sekai_plate as sekai_hero_plate,
-    sekai_segment_switch, sekai_slanted_gauge, sekai_tilted_stamp, sekai_uv_dots, sticker_text,
+    SekaiPalette, sekai_card, sekai_chip_pill, sekai_compass, sekai_diamond, sekai_glossy_tile,
+    sekai_month_diamonds, sekai_pill_btn, sekai_plate as sekai_hero_plate, sekai_segment_switch,
+    sekai_slanted_gauge, sekai_tilted_stamp, sekai_uv_dots, sticker_text,
 };
 use crate::theme::hex_color;
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
-use iced::widget::{Space, button, column, container, float, row, rule, text};
+use iced::widget::{
+    Space, button, column, container, float, mouse_area, row, rule, scrollable, stack, text,
+    text_input,
+};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Point, Radians,
     Rectangle, Shadow, Size, Vector,
 };
 use std::time::Instant;
-use wibu_proto::{LaptopStatus, NiriSnapshot, NotificationSnapshot, ThemePalette};
+use wibu_proto::{
+    AudioSnapshot, LaptopStatus, NiriSnapshot, NotificationSnapshot, ThemePalette,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub enum PowerAction {
@@ -41,6 +49,8 @@ pub enum BarPopup {
 
 #[derive(Debug, Clone)]
 pub enum ViewAction {
+    Noop,
+    CloseBarPopup,
     SetPowerMode(String),
     SetFanMode(String),
     SetKbdRgb(u8, u8, u8, u8),
@@ -52,6 +62,19 @@ pub enum ViewAction {
     MediaToggle,
     MediaPrev,
     MediaNext,
+    MediaSeek(f32),
+    MediaCyclePlayer,
+    MediaSelectPlayer(String),
+    MediaToggleEq,
+    MediaSetEqTab(u8),
+    MediaToggleBypass,
+    MediaLoadPreset(String),
+    MediaSetBand(usize, f32, bool),
+    MediaSetPreamp(f32, bool),
+    MediaApplyCurve(EqCurvePreset),
+    MediaPresetSearch(String),
+    MediaPresetCategory(PresetCategory),
+    MediaOpenEasyEffects,
     ToggleMic,
     CyclePowerMode,
     ToggleBarPopup(BarPopup),
@@ -833,8 +856,18 @@ pub struct BarViewArgs<'a> {
     pub active_icon: &'a ActiveAppIcon,
     pub album_art: Option<&'a iced::widget::image::Handle>,
     pub eq_phase: f32,
-    pub popup: BarPopup,
+    /// Popup currently being rendered (remains set while gliding closed).
+    pub popup_visible: BarPopup,
+    /// Logically active popup for Top Bar pill highlight (clears immediately on close).
+    pub popup_highlighted: BarPopup,
     pub popup_y: f32,
+    /// Normalized animation progress (`0.0..=1.0`, clamped for subtle dim backdrop).
+    pub popup_progress: f32,
+    pub audio: &'a AudioSnapshot,
+    pub media_eq_open: bool,
+    pub media_eq_tab: u8,
+    pub media_preset_query: &'a str,
+    pub media_preset_cat: PresetCategory,
     pub weather_tab: u8,
     pub weather_hourly: bool,
     pub cal_month_offset: i32,
@@ -894,10 +927,11 @@ fn build_bar_popup<'a, M: Clone + 'a>(
 ) -> Option<Element<'a, M>> {
     let c = SekaiPalette::from_theme(args.palette);
 
-    match args.popup {
+    match args.popup_visible {
         BarPopup::None => None,
         BarPopup::Media => {
             let ex = args.extras;
+            let ee = &args.audio.easyeffects;
             let player_lbl = if ex.media_player.is_empty() {
                 "MEDIA".to_string()
             } else {
@@ -909,52 +943,143 @@ fn build_bar_popup<'a, M: Clone + 'a>(
             let (plate_top, plate_bot, hero_accent) = if is_spotify {
                 (c.peach_top, c.peach_bot, c.peach_top)
             } else {
-                (mix_col(c.accent_mint, c.peach_top, 0.28), mix_col(c.accent_cyan, c.peach_bot, 0.25), c.accent_mint)
+                (
+                    mix_col(c.accent_mint, c.peach_top, 0.28),
+                    mix_col(c.accent_cyan, c.peach_bot, 0.25),
+                    c.accent_mint,
+                )
             };
 
-            // Top player source strip: warm yellow diamond badge + secondary dot pill
-            let source_badge = container(
+            // Top player source strip: clickable source badge + multi-player dots + PipeWire Hi-Fi spec badge
+            let source_badge = button(
+                container(
+                    row![
+                        sekai_diamond(10.0, c.surface, c.on_accent),
+                        text(player_lbl).font(BOLD_FONT).size(11.5).color(c.on_accent),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 12])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.yellow)),
+                    border: Border {
+                        color: c.line,
+                        width: 1.8,
+                        radius: 10.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: c.line_shadow,
+                        offset: Vector::new(0.0, 2.0),
+                        blur_radius: 0.0,
+                    },
+                    ..Default::default()
+                }),
+            )
+            .padding(0)
+            .style(|_, _| button::Style::default())
+            .on_press(map_msg(ViewAction::MediaCyclePlayer));
+
+            let mut players_dots = row![].spacing(5).align_y(Alignment::Center);
+            if ex.media_players.len() > 1 {
+                for pl in ex.media_players.iter().take(4) {
+                    let is_cur = pl.eq_ignore_ascii_case(&ex.media_player)
+                        || pl.starts_with(&ex.media_player);
+                    let pl_name = pl.clone();
+                    players_dots = players_dots.push(
+                        button(
+                            container(sekai_diamond(
+                                if is_cur { 9.0 } else { 7.0 },
+                                if is_cur { c.accent_mint } else { c.ink_sub },
+                                Color::TRANSPARENT,
+                            ))
+                            .width(26)
+                            .height(24)
+                            .center_x(26)
+                            .center_y(24)
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(if is_cur {
+                                    c.chip_fill
+                                } else {
+                                    c.surface_hover
+                                })),
+                                border: Border {
+                                    color: if is_cur {
+                                        c.accent_mint
+                                    } else {
+                                        Color { a: 0.45, ..c.surface_divider }
+                                    },
+                                    width: 1.4,
+                                    radius: 9.0.into(),
+                                },
+                                ..Default::default()
+                            }),
+                        )
+                        .padding(0)
+                        .style(|_, _| button::Style::default())
+                        .on_press(map_msg(ViewAction::MediaSelectPlayer(pl_name))),
+                    );
+                }
+            } else {
+                players_dots = players_dots.push(
+                    container(sekai_diamond(8.0, c.accent_mint, Color::TRANSPARENT))
+                        .width(28)
+                        .height(24)
+                        .center_x(28)
+                        .center_y(24)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c.surface_hover)),
+                            border: Border {
+                                color: Color { a: 0.45, ..c.surface_divider },
+                                width: 1.4,
+                                radius: 10.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                );
+            }
+
+            let khz = (ee.sample_rate.max(44100) as f32) / 1000.0;
+            let khz_str = if (khz - khz.round()).abs() < 0.05 {
+                format!("{}kHz", khz.round() as u32)
+            } else {
+                format!("{khz:.1}kHz")
+            };
+            let fmt_str = if ee.sample_format.is_empty() {
+                "32f"
+            } else {
+                ee.sample_format.as_str()
+            };
+            let hifi_badge = container(
                 row![
-                    sekai_diamond(10.0, c.surface, c.on_accent),
-                    text(player_lbl).font(BOLD_FONT).size(11.5).color(c.on_accent),
+                    ms_icon_box("\u{E023}", 12.5, c.accent_mint, 13.0, 13.0),
+                    text(format!("{khz_str} · {fmt_str}"))
+                        .font(BOLD_FONT)
+                        .size(10.0)
+                        .color(c.ink),
                 ]
-                .spacing(6)
+                .spacing(4)
                 .align_y(Alignment::Center),
             )
-            .padding([4, 12])
+            .padding([4, 9])
             .style(move |_| container::Style {
-                background: Some(Background::Color(c.yellow)),
+                background: Some(Background::Color(c.surface_hover)),
                 border: Border {
-                    color: c.line,
-                    width: 1.8,
-                    radius: 10.0.into(),
-                },
-                shadow: Shadow {
-                    color: c.line_shadow,
-                    offset: Vector::new(0.0, 2.0),
-                    blur_radius: 0.0,
+                    color: Color { a: 0.45, ..c.surface_divider },
+                    width: 1.2,
+                    radius: 9.0.into(),
                 },
                 ..Default::default()
             });
 
-            let dot_pill = container(sekai_diamond(8.0, c.accent_mint, Color::TRANSPARENT))
-                .width(30)
-                .height(24)
-                .center_x(30)
-                .center_y(24)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(c.surface_hover)),
-                    border: Border {
-                        color: Color { a: 0.45, ..c.surface_divider },
-                        width: 1.4,
-                        radius: 10.0.into(),
-                    },
-                    ..Default::default()
-                });
-
-            let top_strip = row![source_badge, dot_pill]
-                .spacing(8)
-                .align_y(Alignment::Center);
+            let top_strip = row![
+                source_badge,
+                players_dots,
+                Space::new().width(Length::Fill),
+                hifi_badge,
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center);
 
             // Framed album art (double white+dark rim + shadow)
             let art_img: Element<'a, M> = if let Some(h) = args.album_art {
@@ -1006,7 +1131,7 @@ fn build_bar_popup<'a, M: Clone + 'a>(
             let title = if ex.media_title.is_empty() {
                 "Nothing Playing".into()
             } else {
-                truncate_chars(&ex.media_title, 22)
+                truncate_chars(&ex.media_title, 24)
             };
             let artist = if ex.media_artist.is_empty() {
                 if ex.media_player.is_empty() {
@@ -1015,7 +1140,7 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                     ex.media_player.clone()
                 }
             } else {
-                truncate_chars(&ex.media_artist, 24)
+                truncate_chars(&ex.media_artist, 26)
             };
 
             let status_badge = sekai_chip_pill(
@@ -1046,23 +1171,23 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                     Space::new().height(4),
                     text(title)
                         .font(BOLD_FONT)
-                        .size(19.0)
+                        .size(18.5)
                         .color(c.on_accent)
                         .line_height(1.05),
                     text(artist)
-                        .size(12.5)
+                        .size(12.2)
                         .color(Color { a: 0.80, ..c.on_accent }),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
             ]
-            .spacing(14)
+            .spacing(13)
             .padding([10, 14])
             .align_y(Alignment::Center);
 
-            let plate = sekai_hero_plate(plate_inner.into(), 118.0, plate_top, plate_bot, 18.0, c);
+            let plate = sekai_hero_plate(plate_inner.into(), 114.0, plate_top, plate_bot, 18.0, c);
 
-            // Progress row: double-outlined left time pill + diamond slider + right time pill
+            // Interactive seekable diamond progress row
             let frac = if ex.media_len_secs > 0 {
                 (ex.media_pos_secs as f32 / ex.media_len_secs as f32).clamp(0.0, 1.0)
             } else {
@@ -1096,22 +1221,34 @@ fn build_bar_popup<'a, M: Clone + 'a>(
             );
             let prog_row = row![
                 pos_pill,
-                sekai_diamond_slider(frac, hero_accent, c.surface_hover, c.line),
+                interactive_seek_slider(frac, hero_accent, c.surface_hover, c.line, move |f| {
+                    map_msg(ViewAction::MediaSeek(f))
+                }),
                 len_pill,
             ]
             .spacing(8)
             .align_y(Alignment::Center);
 
-            // 5 tactile double-outlined Pill controls matching Image 0!
+            // 5 tactile double-outlined Pill controls — left button toggles Audiophile EQ Studio!
             let eq_btn = container(sekai_pill_btn(
-                ms_icon_box("\u{E429}", 17.0, c.ring_white, 18.0, 18.0),
-                Background::Color(c.chip_fill),
+                ms_icon_box(
+                    "\u{E429}",
+                    17.5,
+                    if args.media_eq_open { c.on_accent } else { c.ring_white },
+                    18.0,
+                    18.0,
+                ),
+                if args.media_eq_open {
+                    v_grad(c.accent_mint, c.accent_cyan)
+                } else {
+                    Background::Color(c.chip_fill)
+                },
                 12.0,
                 [7, 6],
                 c,
-                map_msg(ViewAction::OpenHub),
+                map_msg(ViewAction::MediaToggleEq),
             ))
-            .width(38);
+            .width(40);
             let prev_btn = container(sekai_pill_btn(
                 ms_icon_box("\u{E045}", 22.0, c.ring_white, 24.0, 22.0),
                 Background::Color(c.chip_fill),
@@ -1154,26 +1291,420 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                 map_msg(ViewAction::MediaNext),
             ))
             .width(56);
-            let open_btn = container(sekai_pill_btn(
+            let ee_gui_btn = container(sekai_pill_btn(
                 ms_icon_box("\u{E89E}", 17.0, c.ring_white, 18.0, 18.0),
                 Background::Color(c.chip_fill),
                 12.0,
                 [7, 6],
                 c,
-                map_msg(ViewAction::OpenLauncher),
+                map_msg(ViewAction::MediaOpenEasyEffects),
             ))
-            .width(38);
+            .width(40);
 
-            let controls = row![eq_btn, prev_btn, play_btn, next_btn, open_btn]
+            let controls = row![eq_btn, prev_btn, play_btn, next_btn, ee_gui_btn]
                 .spacing(7)
                 .align_y(Alignment::Center);
 
-            let card = sekai_card(
-                column![top_strip, plate, prog_row, controls].spacing(11).into(),
-                366.0,
-                14,
+            // Always-visible compact EasyEffects DSP Status Strip
+            let dsp_active = ee.running && !ee.bypassed;
+            let bypass_pill = container(sekai_pill_btn(
+                row![
+                    sekai_diamond(
+                        6.5,
+                        if dsp_active { c.on_accent } else { c.coral },
+                        Color::TRANSPARENT,
+                    ),
+                    text(if dsp_active { "DSP ON" } else { "BYPASS" })
+                        .font(BOLD_FONT)
+                        .size(10.5)
+                        .color(if dsp_active { c.on_accent } else { c.ring_white }),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center)
+                .into(),
+                if dsp_active {
+                    v_grad(c.accent_mint, c.accent_cyan)
+                } else {
+                    Background::Color(c.chip_fill)
+                },
+                11.0,
+                [5, 8],
                 c,
-            );
+                map_msg(ViewAction::MediaToggleBypass),
+            ))
+            .width(92);
+
+            let active_preset_lbl = if ee.active_preset.is_empty() {
+                "EasyEffects Preset".to_string()
+            } else {
+                truncate_chars(&ee.active_preset, 22)
+            };
+            let preset_chip = button(
+                container(
+                    row![
+                        ms_icon_box("\u{E01D}", 14.0, c.accent_mint, 15.0, 15.0),
+                        text(active_preset_lbl)
+                            .font(BOLD_FONT)
+                            .size(11.0)
+                            .color(c.ink),
+                        Space::new().width(Length::Fill),
+                        text(if args.media_eq_open { "▴" } else { "▾" })
+                            .font(BOLD_FONT)
+                            .size(11.0)
+                            .color(c.accent_mint),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([6, 10])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.surface_hover)),
+                    border: Border {
+                        color: Color { a: 0.45, ..c.surface_divider },
+                        width: 1.3,
+                        radius: 11.0.into(),
+                    },
+                    ..Default::default()
+                }),
+            )
+            .width(Length::Fill)
+            .padding(0)
+            .style(|_, _| button::Style::default())
+            .on_press(map_msg(ViewAction::MediaToggleEq));
+
+            let dsp_strip = row![bypass_pill, preset_chip]
+                .spacing(8)
+                .align_y(Alignment::Center);
+
+            let mut main_col = column![top_strip, plate, prog_row, controls, dsp_strip].spacing(10);
+
+            // Expandable Audiophile EQ & EasyEffects Preset Studio
+            if args.media_eq_open {
+                let preset_count_lbl = if ee.presets.is_empty() {
+                    "Presets".to_string()
+                } else {
+                    format!("Presets ({})", ee.presets.len())
+                };
+                // Keep static-str labels for sekai_segment_switch while showing count neatly
+                let eq_tabs = sekai_segment_switch(
+                    vec![
+                        ("10-Band EQ", args.media_eq_tab == 0, map_msg(ViewAction::MediaSetEqTab(0))),
+                        ("EasyEffects Presets", args.media_eq_tab == 1, map_msg(ViewAction::MediaSetEqTab(1))),
+                    ],
+                    c,
+                );
+
+                let studio_body: Element<'a, M> = if args.media_eq_tab == 0 {
+                    let bands = if ee.bands.len() >= 10 {
+                        ee.bands.clone()
+                    } else {
+                        [32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0]
+                            .into_iter()
+                            .map(|freq| wibu_proto::EqBand { freq, gain: 0.0, q: 1.414 })
+                            .collect()
+                    };
+                    let graph = eq_graph_widget(bands, !dsp_active, c, move |idx, gain, commit| {
+                        map_msg(ViewAction::MediaSetBand(idx, gain, commit))
+                    });
+
+                    let preamp_row = container(
+                        row![
+                            text("PREAMP")
+                                .font(BOLD_FONT)
+                                .size(9.5)
+                                .color(c.ink_sub)
+                                .width(52),
+                            preamp_slider(ee.input_gain, c, move |db, commit| {
+                                map_msg(ViewAction::MediaSetPreamp(db, commit))
+                            }),
+                            text(format!("{:+.1} dB", ee.input_gain))
+                                .font(BOLD_FONT)
+                                .size(10.5)
+                                .color(c.ink)
+                                .width(54)
+                                .align_x(iced::alignment::Horizontal::Right),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([5, 10])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c.surface_hover)),
+                        border: Border {
+                            color: Color { a: 0.30, ..c.surface_divider },
+                            width: 1.0,
+                            radius: 11.0.into(),
+                        },
+                        ..Default::default()
+                    });
+
+                    let mut curve_row = row![].spacing(5).align_y(Alignment::Center);
+                    for curve in EqCurvePreset::ALL {
+                        curve_row = curve_row.push(
+                            button(
+                                container(
+                                    text(curve.label())
+                                        .font(BOLD_FONT)
+                                        .size(10.0)
+                                        .color(c.ink),
+                                )
+                                .width(Length::Fill)
+                                .center_x(Length::Fill)
+                                .padding([5, 4]),
+                            )
+                            .width(Length::Fill)
+                            .padding(0)
+                            .style(move |_, st| {
+                                let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
+                                button::Style {
+                                    background: Some(Background::Color(if hov {
+                                        mix_col(c.surface_hover, c.accent_mint, 0.25)
+                                    } else {
+                                        c.chip_fill
+                                    })),
+                                    border: Border {
+                                        color: if hov { c.accent_mint } else { Color { a: 0.45, ..c.surface_divider } },
+                                        width: 1.2,
+                                        radius: 9.0.into(),
+                                    },
+                                    text_color: c.ink,
+                                    ..Default::default()
+                                }
+                            })
+                            .on_press(map_msg(ViewAction::MediaApplyCurve(curve))),
+                        );
+                    }
+
+                    let chain_hint = if ee.active_plugins.is_empty() {
+                        "Drag/scroll band · Right-click reset".to_string()
+                    } else {
+                        let chain = ee
+                            .active_plugins
+                            .iter()
+                            .map(|p| p.split('#').next().unwrap_or(p))
+                            .collect::<Vec<_>>()
+                            .join(" → ");
+                        format!("Chain: {chain}")
+                    };
+                    let footer = text(truncate_chars(&chain_hint, 52))
+                        .size(9.5)
+                        .color(c.ink_sub);
+
+                    column![graph, preamp_row, curve_row, footer]
+                        .spacing(7)
+                        .into()
+                } else {
+                    // Presets Browser Tab: Most-Used Quick Grid + Search + Category Chips + Scrollable List
+                    let mut pcol = column![].spacing(7);
+
+                    if !ee.most_used.is_empty() {
+                        let mut fav_r1 = row![].spacing(6);
+                        let mut fav_r2 = row![].spacing(6);
+                        for (i, fav) in ee.most_used.iter().take(4).enumerate() {
+                            let is_act = ee.active_preset == *fav;
+                            let fav_clone = fav.clone();
+                            let chip = button(
+                                container(
+                                    row![
+                                        sekai_diamond(
+                                            6.0,
+                                            if is_act { c.on_accent } else { c.accent_mint },
+                                            Color::TRANSPARENT,
+                                        ),
+                                        text(truncate_chars(fav, 19))
+                                            .font(BOLD_FONT)
+                                            .size(10.2)
+                                            .color(if is_act { c.on_accent } else { c.ink }),
+                                    ]
+                                    .spacing(5)
+                                    .align_y(Alignment::Center),
+                                )
+                                .width(Length::Fill)
+                                .padding([5, 8]),
+                            )
+                            .width(Length::Fill)
+                            .padding(0)
+                            .style(move |_, st| {
+                                let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
+                                button::Style {
+                                    background: Some(if is_act {
+                                        v_grad(c.accent_mint, c.accent_cyan)
+                                    } else if hov {
+                                        Background::Color(mix_col(c.surface_hover, c.accent_mint, 0.22))
+                                    } else {
+                                        Background::Color(c.chip_fill)
+                                    }),
+                                    border: Border {
+                                        color: if is_act { c.ring_white } else { Color { a: 0.45, ..c.surface_divider } },
+                                        width: 1.3,
+                                        radius: 10.0.into(),
+                                    },
+                                    text_color: c.ink,
+                                    ..Default::default()
+                                }
+                            })
+                            .on_press(map_msg(ViewAction::MediaLoadPreset(fav_clone)));
+                            if i < 2 {
+                                fav_r1 = fav_r1.push(chip);
+                            } else {
+                                fav_r2 = fav_r2.push(chip);
+                            }
+                        }
+                        pcol = pcol.push(
+                            text(format!("MOST USED · {preset_count_lbl}"))
+                                .font(BOLD_FONT)
+                                .size(9.5)
+                                .color(c.ink_sub),
+                        );
+                        pcol = pcol.push(fav_r1);
+                        if ee.most_used.len() > 2 {
+                            pcol = pcol.push(fav_r2);
+                        }
+                    }
+
+                    // Search box
+                    let search = text_input("Cari preset EasyEffects...", args.media_preset_query)
+                        .on_input(move |s| map_msg(ViewAction::MediaPresetSearch(s)))
+                        .padding([6, 11])
+                        .size(11.5)
+                        .style(move |_, _| text_input::Style {
+                            background: Background::Color(c.chip_fill),
+                            border: Border {
+                                color: Color { a: 0.55, ..c.surface_divider },
+                                width: 1.4,
+                                radius: 10.0.into(),
+                            },
+                            icon: c.accent_mint,
+                            placeholder: c.ink_sub,
+                            value: c.ink,
+                            selection: Color { a: 0.35, ..c.accent_cyan },
+                        });
+                    pcol = pcol.push(search);
+
+                    // Category filter pills
+                    let mut cat_row = row![].spacing(5);
+                    for cat in PresetCategory::ALL {
+                        let on = args.media_preset_cat == cat;
+                        cat_row = cat_row.push(
+                            button(
+                                container(
+                                    text(cat.label())
+                                        .font(BOLD_FONT)
+                                        .size(10.0)
+                                        .color(if on { c.on_accent } else { c.ink_sub }),
+                                )
+                                .width(Length::Fill)
+                                .center_x(Length::Fill)
+                                .padding([4, 4]),
+                            )
+                            .width(Length::Fill)
+                            .padding(0)
+                            .style(move |_, _| button::Style {
+                                background: Some(Background::Color(if on {
+                                    c.accent_mint
+                                } else {
+                                    c.surface_hover
+                                })),
+                                border: Border {
+                                    color: if on { c.line } else { Color::TRANSPARENT },
+                                    width: if on { 1.2 } else { 0.0 },
+                                    radius: 8.0.into(),
+                                },
+                                text_color: c.ink,
+                                ..Default::default()
+                            })
+                            .on_press(map_msg(ViewAction::MediaPresetCategory(cat))),
+                        );
+                    }
+                    pcol = pcol.push(cat_row);
+
+                    // Filtered scrollable preset list
+                    let q_low = args.media_preset_query.trim().to_ascii_lowercase();
+                    let mut list_col = column![].spacing(4);
+                    let mut matched_n = 0usize;
+                    for name in &ee.presets {
+                        if !args.media_preset_cat.matches(name) {
+                            continue;
+                        }
+                        if !q_low.is_empty() && !name.to_ascii_lowercase().contains(&q_low) {
+                            continue;
+                        }
+                        matched_n += 1;
+                        let is_act = ee.active_preset == *name;
+                        let name_clone = name.clone();
+                        list_col = list_col.push(
+                            button(
+                                container(
+                                    row![
+                                        sekai_diamond(
+                                            6.5,
+                                            if is_act { c.on_accent } else { c.accent_mint },
+                                            Color::TRANSPARENT,
+                                        ),
+                                        text(truncate_chars(name, 38))
+                                            .font(BOLD_FONT)
+                                            .size(11.0)
+                                            .color(if is_act { c.on_accent } else { c.ink }),
+                                        Space::new().width(Length::Fill),
+                                        text(if is_act { "ACTIVE" } else { "" })
+                                            .font(BOLD_FONT)
+                                            .size(9.0)
+                                            .color(c.on_accent),
+                                    ]
+                                    .spacing(7)
+                                    .align_y(Alignment::Center),
+                                )
+                                .width(Length::Fill)
+                                .padding([6, 10]),
+                            )
+                            .width(Length::Fill)
+                            .padding(0)
+                            .style(move |_, st| {
+                                let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
+                                button::Style {
+                                    background: Some(if is_act {
+                                        v_grad(c.accent_mint, c.accent_cyan)
+                                    } else if hov {
+                                        Background::Color(mix_col(c.surface_hover, c.accent_mint, 0.20))
+                                    } else {
+                                        Background::Color(c.surface_hover)
+                                    }),
+                                    border: Border {
+                                        color: if is_act { c.ring_white } else { Color::TRANSPARENT },
+                                        width: if is_act { 1.3 } else { 0.0 },
+                                        radius: 9.0.into(),
+                                    },
+                                    text_color: c.ink,
+                                    ..Default::default()
+                                }
+                            })
+                            .on_press(map_msg(ViewAction::MediaLoadPreset(name_clone))),
+                        );
+                    }
+                    if matched_n == 0 {
+                        list_col = list_col.push(
+                            container(
+                                text("Tidak ada preset yang cocok")
+                                    .size(11.0)
+                                    .color(c.ink_sub),
+                            )
+                            .width(Length::Fill)
+                            .center_x(Length::Fill)
+                            .padding([16, 8]),
+                        );
+                    }
+                    pcol = pcol.push(scrollable(list_col).height(Length::Fixed(164.0)));
+                    pcol.into()
+                };
+
+                main_col = main_col.push(eq_tabs).push(studio_body);
+            }
+
+            let card_w = if args.media_eq_open { 424.0 } else { 382.0 };
+            let card = mouse_area(sekai_card(main_col.into(), card_w, 14, c))
+                .on_press(map_msg(ViewAction::Noop));
             Some(
                 container(card)
                     .width(Length::Fill)
@@ -1182,7 +1713,7 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                         top: 0.0,
                         right: 0.0,
                         bottom: 0.0,
-                        left: 10.0,
+                        left: 18.0,
                     })
                     .into(),
             )
@@ -1453,12 +1984,13 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                 .spacing(8)
                 .align_y(Alignment::Center);
 
-            let card = sekai_card(
+            let card = mouse_area(sekai_card(
                 column![plate, weekday_bar, grid, nav_row].spacing(10).into(),
                 350.0,
                 14,
                 c,
-            );
+            ))
+            .on_press(map_msg(ViewAction::Noop));
             Some(
                 container(card)
                     .width(Length::Fill)
@@ -1974,7 +2506,8 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                     .into()
             };
 
-            let card = sekai_card(column![top_tabs, body].spacing(10).into(), 356.0, 13, c);
+            let card = mouse_area(sekai_card(column![top_tabs, body].spacing(10).into(), 356.0, 13, c))
+                .on_press(map_msg(ViewAction::Noop));
             Some(
                 container(card)
                     .width(Length::Fill)
@@ -2131,7 +2664,7 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                 map_msg(ViewAction::RunCommand("monitor")),
             );
 
-            let card = sekai_card(
+            let card = mouse_area(sekai_card(
                 column![
                     row![cpu_plate, mem_plate].spacing(10),
                     gauge_block("CPU UTILIZATION", ex.cpu_pct, cpu_col),
@@ -2144,14 +2677,15 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                 352.0,
                 14,
                 c,
-            );
+            ))
+            .on_press(map_msg(ViewAction::Noop));
             Some(
                 container(card)
                     .width(Length::Fill)
                     .align_x(Alignment::End)
                     .padding(iced::Padding {
                         top: 0.0,
-                        right: 10.0,
+                        right: 18.0,
                         bottom: 0.0,
                         left: 0.0,
                     })
@@ -2328,7 +2862,7 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                 map_msg(ViewAction::OpenHub),
             );
 
-            let card = sekai_card(
+            let card = mouse_area(sekai_card(
                 column![
                     plate,
                     gauge_box,
@@ -2346,14 +2880,15 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                 350.0,
                 14,
                 c,
-            );
+            ))
+            .on_press(map_msg(ViewAction::Noop));
             Some(
                 container(card)
                     .width(Length::Fill)
                     .align_x(Alignment::End)
                     .padding(iced::Padding {
                         top: 0.0,
-                        right: 10.0,
+                        right: 18.0,
                         bottom: 0.0,
                         left: 0.0,
                     })
@@ -2361,20 +2896,21 @@ fn build_bar_popup<'a, M: Clone + 'a>(
             )
         }
         BarPopup::Notifications => {
-            let card = crate::notify::view_notify_history(
+            let card = mouse_area(crate::notify::view_notify_history(
                 args.palette,
                 args.notifications,
                 map_msg(ViewAction::NotifyToggleDnd),
                 map_msg(ViewAction::NotifyClear),
                 move |id| map_msg(ViewAction::NotifyDismiss(id)),
-            );
+            ))
+            .on_press(map_msg(ViewAction::Noop));
             Some(
                 container(card)
                     .width(Length::Fill)
                     .align_x(Alignment::End)
                     .padding(iced::Padding {
                         top: 0.0,
-                        right: 80.0,
+                        right: 88.0,
                         bottom: 0.0,
                         left: 0.0,
                     })
@@ -2423,8 +2959,9 @@ where
         active_icon,
         album_art,
         eq_phase,
-        popup,
+        popup_highlighted: popup,
         popup_y,
+        popup_progress,
         ..
     } = &args;
     let dark = hex_color(&palette.sticker_border);
@@ -2847,11 +3384,23 @@ where
         .align_y(Alignment::Center),
     )
     .height(56)
-    .padding([3, 4])
+    .padding([3, 16])
     .width(Length::Fill);
 
     if let Some(pop) = build_bar_popup(&args, map_msg) {
         let dy = *popup_y;
+        let dim_a = 0.12 * popup_progress.clamp(0.0, 1.0);
+        let dismiss_bg = mouse_area(
+            container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| {
+                container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, dim_a))),
+                    ..Default::default()
+                }
+            }),
+        )
+        .on_press(map_msg(ViewAction::CloseBarPopup))
+        .on_right_press(map_msg(ViewAction::CloseBarPopup));
+
         let anim_pop: Element<'a, M> = float(
             container(pop).padding(iced::Padding {
                 top: 6.0,
@@ -2862,7 +3411,14 @@ where
         )
         .translate(move |_, _| Vector::new(0.0, dy))
         .into();
-        column![bar_row, anim_pop]
+
+        // Clip popup layer cleanly beneath bar_row so sliding in/out tucks smoothly behind the Top Bar.
+        let popup_stage = container(stack![dismiss_bg, anim_pop])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true);
+
+        column![bar_row, popup_stage]
             .width(Length::Fill)
             .height(Length::Fill)
             .into()

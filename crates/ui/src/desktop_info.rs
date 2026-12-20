@@ -22,6 +22,7 @@ pub struct ForecastHour {
 
 #[derive(Debug, Clone, Default)]
 pub struct DesktopExtras {
+    pub media_players: Vec<String>,
     pub media_player: String,
     pub media_title: String,
     pub media_artist: String,
@@ -476,10 +477,31 @@ pub fn refresh_weather_cache(force: bool) {
 }
 
 pub fn gather_extras() -> DesktopExtras {
+    gather_extras_for_player(None)
+}
+
+pub fn gather_extras_for_player(preferred_player: Option<&str>) -> DesktopExtras {
     let mut ex = DesktopExtras::default();
 
+    // Enumerate active MPRIS players so Now Playing can cycle between e.g. Spotify & Firefox
+    if let Some(list) = run_cmd("playerctl", &["-l"]) {
+        ex.media_players = list
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+
     // MPRIS via playerctl (preserve empty leading fields)
-    if let Ok(out) = Command::new("playerctl")
+    let mut meta_cmd = Command::new("playerctl");
+    if let Some(pref) = preferred_player
+        && !pref.is_empty()
+        && ex.media_players.iter().any(|p| p == pref)
+    {
+        meta_cmd.args(["-p", pref]);
+    }
+    if let Ok(out) = meta_cmd
         .args([
             "metadata",
             "--format",

@@ -419,6 +419,43 @@ fn run() -> Result<i32> {
         ["laptop", "set-brightness", p] => {
             (Request::LaptopSetBrightness { percent: p.parse()? }, true)
         }
+        ["laptop", "set-webcam", v] => {
+            (Request::LaptopSetWebcam { enabled: parse_bool(v) }, true)
+        }
+        ["audio", "status"] => (Request::AudioStatus, false),
+        ["audio", "bypass", v] => (
+            Request::AudioSetEasyEffectsBypass {
+                bypassed: parse_bool(v),
+            },
+            false,
+        ),
+        ["audio", "preset", name] => (
+            Request::AudioLoadEasyEffectsPreset {
+                name: (*name).into(),
+            },
+            false,
+        ),
+        ["sys", "status"] => (Request::SysControlStatus, false),
+        ["sys", "night-light", "off"] => (
+            Request::NightLightSet {
+                enabled: false,
+                temp_k: 6500,
+            },
+            false,
+        ),
+        ["sys", "night-light", k] => (
+            Request::NightLightSet {
+                enabled: true,
+                temp_k: k.parse().unwrap_or(4200),
+            },
+            false,
+        ),
+        ["sys", "caffeine", v] => (
+            Request::CaffeineSet {
+                enabled: parse_bool(v),
+            },
+            false,
+        ),
         ["theme", "palette"] => (Request::ThemePalette, false),
         ["theme", "sync"] => (Request::ThemeSync, false),
         ["launcher", "list"] => (Request::LauncherList, false),

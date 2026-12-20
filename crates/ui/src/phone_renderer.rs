@@ -17,6 +17,9 @@ const CHASSIS_PAD: f32 = 16.0;
 pub enum PhoneUiEvent {
     HoverFace(Option<(f32, f32)>),
     ClickFace(f32, f32),
+    DragFace(f32),
+    Release,
+    ClickOutside,
     ScrollWheel(f32),
 }
 
@@ -332,13 +335,18 @@ pub struct PhoneScreenShader {
     pub pixels: Arc<Vec<u8>>,
 }
 
+#[derive(Default)]
+pub struct PhoneShaderState {
+    dragging: bool,
+}
+
 impl shader::Program<PhoneUiEvent> for PhoneScreenShader {
-    type State = ();
+    type State = PhoneShaderState;
     type Primitive = PhoneScreenPrimitive;
 
     fn update(
         &self,
-        _state: &mut Self::State,
+        state: &mut Self::State,
         event: &Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -358,16 +366,37 @@ impl shader::Program<PhoneUiEvent> for PhoneScreenShader {
         );
         match event {
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if state.dragging
+                    && let Some(p) = cursor.position_in(bounds)
+                    && let Some((fx, _fy)) = proj.screen_to_face_unclamped(p.x, p.y)
+                {
+                    let (fw, _fh) = self.orientation.dims();
+                    return Some(
+                        Action::publish(PhoneUiEvent::DragFace(fx.clamp(0.0, fw))).and_capture(),
+                    );
+                }
                 let face = cursor
                     .position_in(bounds)
                     .and_then(|p| proj.screen_to_face(p.x, p.y));
                 Some(Action::publish(PhoneUiEvent::HoverFace(face)))
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                if let Some(p) = cursor.position_in(bounds)
-                    && let Some((fx, fy)) = proj.screen_to_face(p.x, p.y)
-                {
-                    return Some(Action::publish(PhoneUiEvent::ClickFace(fx, fy)).and_capture());
+                if let Some(p) = cursor.position_in(bounds) {
+                    if let Some((fx, fy)) = proj.screen_to_face(p.x, p.y) {
+                        state.dragging = true;
+                        return Some(Action::publish(PhoneUiEvent::ClickFace(fx, fy)).and_capture());
+                    }
+                    if !proj.is_inside_chassis(p.x, p.y) {
+                        state.dragging = false;
+                        return Some(Action::publish(PhoneUiEvent::ClickOutside).and_capture());
+                    }
+                }
+                None
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if state.dragging {
+                    state.dragging = false;
+                    return Some(Action::publish(PhoneUiEvent::Release));
                 }
                 None
             }

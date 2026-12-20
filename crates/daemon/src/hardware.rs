@@ -432,6 +432,13 @@ pub async fn set_fn_lock(enabled: bool) -> Result<LaptopStatus> {
     Ok(gather_status().await)
 }
 
+pub async fn set_webcam(enabled: bool) -> Result<LaptopStatus> {
+    let conn = Connection::system().await.context("system dbus")?;
+    conn.call_method(Some(TCC_BUS), TCC_PATH, Some(TCC_BUS), "SetWebcamSWStatus", &(enabled,))
+        .await?;
+    Ok(gather_status().await)
+}
+
 pub fn pick_charge_thresholds(start: i32, end: i32, s_choices: &[i32], e_choices: &[i32]) -> (i32, i32) {
     let e = if e_choices.is_empty() || e_choices.contains(&end) {
         end

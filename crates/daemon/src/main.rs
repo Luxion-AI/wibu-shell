@@ -1,15 +1,19 @@
 mod apps;
+mod audio;
 mod hardware;
+mod net;
 mod niri;
 mod notifications;
 mod polkit;
 mod theming;
 
 use anyhow::Result;
+use audio::AudioStore;
+use net::SysControlStore;
 use notifications::NotifyStore;
 use polkit::PolkitStore;
 use serde_json::json;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -21,6 +25,8 @@ struct DaemonCtx {
     niri: Arc<RwLock<NiriSnapshot>>,
     notifs: Arc<RwLock<NotifyStore>>,
     polkit: Arc<RwLock<PolkitStore>>,
+    audio: Arc<Mutex<AudioStore>>,
+    sysctl: Arc<Mutex<SysControlStore>>,
     started: Instant,
 }
 
@@ -38,6 +44,8 @@ async fn main() -> Result<()> {
         niri: Arc::new(RwLock::new(NiriSnapshot::default())),
         notifs: Arc::new(RwLock::new(NotifyStore::load())),
         polkit: Arc::new(RwLock::new(PolkitStore::default())),
+        audio: Arc::new(Mutex::new(AudioStore::default())),
+        sysctl: Arc::new(Mutex::new(SysControlStore::default())),
         started: Instant::now(),
     };
     tokio::spawn(niri::run_event_loop(ctx.niri.clone()));
@@ -129,6 +137,259 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
             Ok(s) => Response::LaptopStatus(s),
             Err(e) => Response::Error { message: e.to_string() },
         },
+        Request::LaptopSetWebcam { enabled } => match hardware::set_webcam(enabled).await {
+            Ok(s) => Response::LaptopStatus(s),
+            Err(e) => Response::Error { message: e.to_string() },
+        },
+        Request::AudioStatus => {
+            let store = ctx.audio.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("audio mutex");
+                audio::gather_audio_snapshot(&mut g)
+            })
+            .await
+            {
+                Ok(snap) => Response::AudioStatus(snap),
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::AudioSetEasyEffectsBypass { bypassed } => {
+            let store = ctx.audio.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("audio mutex");
+                audio::set_bypass(&mut g, bypassed)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::AudioStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::AudioLoadEasyEffectsPreset { name } => {
+            let store = ctx.audio.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("audio mutex");
+                audio::load_preset(&mut g, &name)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::AudioStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::AudioApplyEq {
+            input_gain,
+            bands,
+            save_as,
+        } => {
+            let store = ctx.audio.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("audio mutex");
+                audio::apply_eq(&mut g, input_gain, &bands, save_as.as_deref())
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::AudioStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::AudioSetDefaultSink { name } => {
+            let store = ctx.audio.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("audio mutex");
+                audio::set_default_sink(&mut g, &name)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::AudioStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::AudioSetDefaultSource { name } => {
+            let store = ctx.audio.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("audio mutex");
+                audio::set_default_source(&mut g, &name)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::AudioStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::AudioSetSourceVolume { percent } => {
+            let store = ctx.audio.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("audio mutex");
+                audio::set_source_volume(&mut g, percent)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::AudioStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::AudioSetStreamVolume { id, percent } => {
+            let store = ctx.audio.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("audio mutex");
+                audio::set_stream_volume(&mut g, id, percent)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::AudioStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::AudioToggleStreamMute { id } => {
+            let store = ctx.audio.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("audio mutex");
+                audio::toggle_stream_mute(&mut g, id)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::AudioStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::SysControlStatus => {
+            let store = ctx.sysctl.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("sysctl mutex");
+                net::gather_sys_control(&mut g)
+            })
+            .await
+            {
+                Ok(snap) => Response::SysControlStatus(snap),
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::WifiSetEnabled { enabled } => {
+            let store = ctx.sysctl.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("sysctl mutex");
+                net::wifi_set_enabled(&mut g, enabled)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::SysControlStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::WifiScan => {
+            let store = ctx.sysctl.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("sysctl mutex");
+                net::wifi_scan(&mut g)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::SysControlStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::WifiConnect { ssid } => {
+            let store = ctx.sysctl.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("sysctl mutex");
+                net::wifi_connect(&mut g, &ssid)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::SysControlStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::WifiDisconnect => {
+            let store = ctx.sysctl.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("sysctl mutex");
+                net::wifi_disconnect(&mut g)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::SysControlStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::BtSetEnabled { enabled } => {
+            let store = ctx.sysctl.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("sysctl mutex");
+                net::bt_set_enabled(&mut g, enabled)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::SysControlStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::BtToggleDevice { mac, connect } => {
+            let store = ctx.sysctl.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("sysctl mutex");
+                net::bt_toggle_device(&mut g, &mac, connect)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::SysControlStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::NightLightSet { enabled, temp_k } => {
+            let store = ctx.sysctl.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("sysctl mutex");
+                net::night_light_set(&mut g, enabled, temp_k)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::SysControlStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::CaffeineSet { enabled } => {
+            let store = ctx.sysctl.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("sysctl mutex");
+                net::caffeine_set(&mut g, enabled)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::SysControlStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::AirplaneSet { enabled } => {
+            let store = ctx.sysctl.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("sysctl mutex");
+                net::airplane_set(&mut g, enabled)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::SysControlStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
         Request::ThemePalette => Response::ThemePalette(theming::load_palette()),
         Request::ThemeSync => match theming::sync_apps() {
             Ok(p) => Response::ThemePalette(p),

@@ -1,14 +1,17 @@
+use crate::anim::{PopupAnim, ScrimAnim, ease_in_cubic, ease_out_back};
 use crate::config::{
     ActiveAppIcon, UiConfig, load_app_icon_handle, load_ui_config, match_app_icon_path,
 };
 use crate::desktop_info::{
-    DesktopExtras, gather_extras, refresh_weather_cache, refresh_weather_cache_if_stale,
+    DesktopExtras, gather_extras, gather_extras_for_player, refresh_weather_cache,
+    refresh_weather_cache_if_stale,
 };
 use crate::dock::{
     ClipEntry, DOCK_HOT_STRIP_H, DOCK_SZ, DockMsg, DockPopup, DockState, PomoPhase,
     copy_cliphist_entry, delete_cliphist_entry, load_cliphist_sync,
 };
-use crate::hub_screen::{HubHit, HubPhoneState};
+use crate::eq_widget::PresetCategory;
+use crate::hub_screen::{HubData, HubHit, HubPhoneState, HubTab};
 use crate::ipc::{fetch_all_sync, fetch_apps_sync, rpc};
 use crate::launcher::{LauncherFilter, LauncherState};
 use crate::mc_tablet::{MC_LAYER_SZ, McMsg, McOutcome, McTabletState};
@@ -27,9 +30,9 @@ use crate::sticker_ui::{BarPopup, BarViewArgs, OsdState, ViewAction, view_bar, v
 use crate::{handle_hub_key, handle_launcher_key, handle_power_key, run_desktop_cmd, run_power_action};
 use iced::futures::SinkExt;
 use iced::keyboard;
-use iced::widget::{Space, canvas};
+use iced::widget::{Space, canvas, container, mouse_area, stack};
 use iced::window::Id;
-use iced::{Color, Element, Subscription, Task};
+use iced::{Alignment, Background, Color, Element, Length, Padding, Subscription, Task};
 use iced_layershell::actions::ActionCallback;
 use iced_layershell::build_pattern::daemon;
 use iced_layershell::reexport::{
@@ -43,20 +46,21 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use wibu_proto::{
-    AppEntry, LaptopStatus, NiriSnapshot, NotificationSnapshot, PolkitPromptInfo, Request,
-    Response, ThemePalette, ui_socket_path,
+    AppEntry, AudioSnapshot, LaptopStatus, NiriSnapshot, NotificationSnapshot, PolkitPromptInfo,
+    Request, Response, SystemControlSnapshot, ThemePalette, ui_socket_path,
 };
 
 const LAUNCHER_SZ: (u32, u32) = (740, 840);
 const HUB_SZ: (u32, u32) = (920, 560);
 const POWER_SZ: (u32, u32) = (1360, 1080);
 const OSD_SZ: (u32, u32) = (400, 176);
-const BAR_SZ: (u32, u32) = (1896, 56);
-const BAR_POPUP_H: u32 = 590;
+const SCRIM_SZ: (u32, u32) = (1920, 1080);
+const BAR_SZ: (u32, u32) = (1920, 56);
+const BAR_POPUP_H: u32 = 1076;
 const BAR_ACTIVE_TOP: i32 = 4;
 const BAR_HIDDEN_TOP: i32 = -64;
-const BAR_OPEN_SECS: f32 = 0.26;
-const BAR_CLOSE_SECS: f32 = 0.18;
+const BAR_OPEN_SECS: f32 = 0.32;
+const BAR_CLOSE_SECS: f32 = 0.22;
 
 #[to_layer_message(multi)]
 #[derive(Debug, Clone)]
@@ -65,6 +69,8 @@ enum DaemonMsg {
     WindowOpened(Id),
     IpcRequest(Request),
     AnimTick(Instant),
+    ScrimTick,
+    ClickOutside,
     BarTick,
     DockTick,
     DockClockTick(u64),
@@ -81,6 +87,8 @@ enum DaemonMsg {
     NiriEvent,
     NiriLoaded(NiriSnapshot),
     DataLoaded(ThemePalette, LaptopStatus, NiriSnapshot),
+    AudioLoaded(AudioSnapshot),
+    SysControlLoaded(SystemControlSnapshot),
     ExtrasLoaded(DesktopExtras),
     AppsRefreshed(Vec<AppEntry>),
     Action(ViewAction),
@@ -111,6 +119,8 @@ struct WibuUiDaemon {
     palette: ThemePalette,
     laptop: LaptopStatus,
     niri: NiriSnapshot,
+    audio: AudioSnapshot,
+    sysctl: SystemControlSnapshot,
     extras: DesktopExtras,
     launcher: LauncherState,
     hub: HubPhoneState,
@@ -135,6 +145,7 @@ struct WibuUiDaemon {
     osd_id: Id,
     bar_id: Id,
     ready: HashSet<Id>,
+    scrim_anim: ScrimAnim,
     launcher_vis: bool,
     hub_vis: bool,
     power_vis: bool,
@@ -149,9 +160,13 @@ struct WibuUiDaemon {
     power_opened_at: Option<Instant>,
     osd_vis: bool,
     bar_vis: bool,
-    bar_popup: BarPopup,
-    bar_popup_started: Option<Instant>,
-    bar_popup_y: f32,
+    bar_popup_anim: PopupAnim<BarPopup>,
+    media_player_pref: Option<String>,
+    media_eq_open: bool,
+    media_eq_tab: u8,
+    media_preset_query: String,
+    media_preset_cat: PresetCategory,
+    eq_last_push: Instant,
     weather_tab: u8,
     weather_hourly: bool,
     cal_month_offset: i32,
@@ -260,18 +275,31 @@ impl WibuUiDaemon {
         let ui_cfg = load_ui_config();
         let (palette, laptop, niri) = fetch_all_sync();
         let apps = fetch_apps_sync();
+        let audio = AudioSnapshot::default();
+        let sysctl = SystemControlSnapshot::default();
         let extras = DesktopExtras::default();
         let flat = ui_cfg.depth_effect == "flat";
         let launcher = LauncherState::new(apps, &palette, flat);
-        let hub = HubPhoneState::new(&palette, &laptop, &niri, &extras, flat);
-        let power = PowerPhoneState::new(&palette, &laptop, flat);
-        let mc = McTabletState::new(flat);
-        let mut dock = DockState::new();
-        dock.rebuild_items(&launcher.apps, &niri);
         let mut notify = NotifyUiState::new();
         if let Ok(Response::Notifications(snap)) = rpc(&Request::NotifyList) {
             notify.prime_history(snap);
         }
+        let hub = HubPhoneState::new(
+            HubData {
+                palette: &palette,
+                laptop: &laptop,
+                niri: &niri,
+                extras: &extras,
+                audio: &audio,
+                sysctl: &sysctl,
+                notifs: &notify.snapshot,
+            },
+            flat,
+        );
+        let power = PowerPhoneState::new(&palette, &laptop, flat);
+        let mc = McTabletState::new(flat);
+        let mut dock = DockState::new();
+        dock.rebuild_items(&launcher.apps, &niri);
         let polkit = PolkitUiState::new();
         let shot = ScreenshotState::new();
         let shot_preview = ShotPreviewState::new();
@@ -316,11 +344,12 @@ impl WibuUiDaemon {
             })
         };
 
+        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
         let init_tasks = Task::batch([
-            mk_spawn(launcher_id, LAUNCHER_SZ, Anchor::Bottom, (0, 0, 0, 0), Layer::Background, -1, false),
-            mk_spawn(hub_id, HUB_SZ, Anchor::Bottom | Anchor::Right, (0, 12, 0, 0), Layer::Background, -1, false),
-            mk_spawn(power_id, POWER_SZ, Anchor::empty(), (0, 0, 0, 0), Layer::Background, -1, false),
-            mk_spawn(mc_id, MC_LAYER_SZ, Anchor::Bottom, (0, 0, 0, 0), Layer::Background, -1, false),
+            mk_spawn(launcher_id, (1, 1), full_anchor, (0, 0, 0, 0), Layer::Background, -1, false),
+            mk_spawn(hub_id, (1, 1), full_anchor, (0, 0, 0, 0), Layer::Background, -1, false),
+            mk_spawn(power_id, (1, 1), full_anchor, (0, 0, 0, 0), Layer::Background, -1, false),
+            mk_spawn(mc_id, (1, 1), full_anchor, (0, 0, 0, 0), Layer::Background, -1, false),
             mk_spawn(
                 dock_id,
                 DOCK_SZ,
@@ -331,11 +360,11 @@ impl WibuUiDaemon {
                 false,
             ),
             mk_spawn(notify_id, NOTIFY_SZ, Anchor::Top | Anchor::Right, (64, 14, 0, 0), Layer::Background, -1, false),
-            mk_spawn(polkit_id, POLKIT_SZ, Anchor::empty(), (0, 0, 0, 0), Layer::Background, -1, false),
+            mk_spawn(polkit_id, (1, 1), Anchor::empty(), (0, 0, 0, 0), Layer::Background, -1, false),
             mk_spawn(
                 shot_id,
-                (1920, 1080),
-                Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+                (1, 1),
+                full_anchor,
                 (0, 0, 0, 0),
                 Layer::Background,
                 -1,
@@ -343,7 +372,7 @@ impl WibuUiDaemon {
             ),
             mk_spawn(
                 shot_preview_id,
-                SHOT_PREVIEW_SZ,
+                (1, 1),
                 Anchor::Bottom | Anchor::Right,
                 (0, 18, 18, 0),
                 Layer::Background,
@@ -355,7 +384,7 @@ impl WibuUiDaemon {
                 bar_id,
                 BAR_SZ,
                 Anchor::Top | Anchor::Left | Anchor::Right,
-                (if auto_bar { BAR_ACTIVE_TOP } else { BAR_HIDDEN_TOP }, 12, 0, 12),
+                (if auto_bar { BAR_ACTIVE_TOP } else { BAR_HIDDEN_TOP }, 0, 0, 0),
                 if auto_bar { Layer::Top } else { Layer::Background },
                 if auto_bar { 52 } else { 0 },
                 false,
@@ -379,6 +408,8 @@ impl WibuUiDaemon {
                 palette,
                 laptop,
                 niri,
+                audio,
+                sysctl,
                 extras,
                 launcher,
                 hub,
@@ -402,6 +433,7 @@ impl WibuUiDaemon {
                 osd_id,
                 bar_id,
                 ready: HashSet::new(),
+                scrim_anim: ScrimAnim::new(0.14),
                 launcher_vis: false,
                 hub_vis: false,
                 power_vis: false,
@@ -416,9 +448,13 @@ impl WibuUiDaemon {
                 power_opened_at: None,
                 osd_vis: false,
                 bar_vis: auto_bar,
-                bar_popup: BarPopup::None,
-                bar_popup_started: None,
-                bar_popup_y: 0.0,
+                bar_popup_anim: PopupAnim::new(0.34, 0.22, 0.14, 1.04),
+                media_player_pref: None,
+                media_eq_open: false,
+                media_eq_tab: 0,
+                media_preset_query: String::new(),
+                media_preset_cat: PresetCategory::All,
+                eq_last_push: Instant::now(),
                 weather_tab: 0,
                 weather_hourly: false,
                 cal_month_offset: 0,
@@ -477,7 +513,8 @@ impl WibuUiDaemon {
             || self.mc_vis
             || self.polkit_vis
             || self.shot_vis
-            || self.bar_vis;
+            || self.bar_popup_anim.is_active()
+            || self.dock.has_popup();
         if has_interactive {
             subs.push(iced::event::listen().map(DaemonMsg::IcedEvent));
         }
@@ -490,8 +527,17 @@ impl WibuUiDaemon {
 
         if any_anim {
             subs.push(iced::window::frames().map(DaemonMsg::AnimTick));
+            // Compositor-independent fallback tick ensures smooth open/close even over fullscreen windows.
+            subs.push(
+                iced::time::every(Duration::from_millis(12))
+                    .map(|_| DaemonMsg::AnimTick(Instant::now())),
+            );
         } else if self.launcher_vis {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| DaemonMsg::MetricsTick));
+        }
+
+        if self.scrim_anim.is_animating() {
+            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::ScrimTick));
         }
 
         if self.mc_vis {
@@ -501,17 +547,12 @@ impl WibuUiDaemon {
             }
         }
 
-        // Use a compositor-independent 16ms timer for Bar open/close + popup drop-in so fullscreen never stalls.
+        // Use a compositor-independent 16ms timer for Bar open/close + popup open/switch/close.
         if self.bar_open_started.is_some()
             || self.bar_close_started.is_some()
-            || self.bar_popup_started.is_some()
+            || self.bar_popup_anim.is_animating()
         {
             subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::BarTick));
-        }
-
-        // Also drive MC Tablet slide ticks independently so mapping latency never skips the entrance animation.
-        if self.mc_vis && self.mc.has_active_animation() {
-            subs.push(iced::time::every(Duration::from_millis(8)).map(|_| DaemonMsg::AnimTick(Instant::now())));
         }
 
         if self.dock_vis && self.dock.has_active_animation() {
@@ -564,9 +605,10 @@ impl WibuUiDaemon {
     }
 
     fn refresh_extras_task(&self) -> Task<DaemonMsg> {
+        let pref = self.media_player_pref.clone();
         Task::perform(
-            async {
-                tokio::task::spawn_blocking(gather_extras)
+            async move {
+                tokio::task::spawn_blocking(move || gather_extras_for_player(pref.as_deref()))
                     .await
                     .unwrap_or_default()
             },
@@ -574,30 +616,231 @@ impl WibuUiDaemon {
         )
     }
 
+    fn fetch_audio_task() -> Task<DaemonMsg> {
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| match rpc(&Request::AudioStatus) {
+                    Ok(Response::AudioStatus(a)) => a,
+                    _ => AudioSnapshot::default(),
+                })
+                .await
+                .unwrap_or_default()
+            },
+            DaemonMsg::AudioLoaded,
+        )
+    }
+
+    fn fetch_sysctl_task() -> Task<DaemonMsg> {
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| match rpc(&Request::SysControlStatus) {
+                    Ok(Response::SysControlStatus(s)) => s,
+                    _ => SystemControlSnapshot::default(),
+                })
+                .await
+                .unwrap_or_default()
+            },
+            DaemonMsg::SysControlLoaded,
+        )
+    }
+
+    fn audio_rpc_task(req: Request) -> Task<DaemonMsg> {
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || match rpc(&req) {
+                    Ok(Response::AudioStatus(a)) => a,
+                    _ => match rpc(&Request::AudioStatus) {
+                        Ok(Response::AudioStatus(a)) => a,
+                        _ => AudioSnapshot::default(),
+                    },
+                })
+                .await
+                .unwrap_or_default()
+            },
+            DaemonMsg::AudioLoaded,
+        )
+    }
+
+    fn sysctl_rpc_task(req: Request) -> Task<DaemonMsg> {
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || match rpc(&req) {
+                    Ok(Response::SysControlStatus(s)) => s,
+                    _ => match rpc(&Request::SysControlStatus) {
+                        Ok(Response::SysControlStatus(s)) => s,
+                        _ => SystemControlSnapshot::default(),
+                    },
+                })
+                .await
+                .unwrap_or_default()
+            },
+            DaemonMsg::SysControlLoaded,
+        )
+    }
+
+    fn redraw_hub(&mut self) {
+        self.hub.redraw(HubData {
+            palette: &self.palette,
+            laptop: &self.laptop,
+            niri: &self.niri,
+            extras: &self.extras,
+            audio: &self.audio,
+            sysctl: &self.sysctl,
+            notifs: &self.notify.snapshot,
+        });
+    }
+
+    fn sync_scrim(&mut self) -> Task<DaemonMsg> {
+        let need_scrim = (self.launcher_vis && !self.launcher.is_closing())
+            || (self.hub_vis && !self.hub.is_closing())
+            || (self.power_vis && !self.power.is_closing())
+            || (self.mc_vis && !self.mc.is_closing());
+        self.scrim_anim.set_visible(need_scrim);
+        Task::none()
+    }
+
+    /// Smoothly closes any competing overlay/popup so two panels never overlap awkwardly.
+    fn close_competing_overlays(&mut self, keep: &'static str) -> Task<DaemonMsg> {
+        let now = Instant::now();
+        if keep != "launcher" && self.launcher_vis && !self.launcher.is_closing() {
+            self.launcher.start_close_animation();
+            self.launcher_cache.clear();
+        }
+        if keep != "hub" && self.hub_vis && !self.hub.is_closing() {
+            self.hub.start_close_animation();
+            self.hub_cache.clear();
+        }
+        if keep != "power" && self.power_vis && !self.power.is_closing() {
+            self.power.start_close_animation();
+            self.power_cache.clear();
+        }
+        if keep != "mc" && self.mc_vis && !self.mc.is_closing() {
+            self.mc.start_close_animation(&self.palette);
+            self.mc_cache.clear();
+        }
+        if keep != "bar_popup" && self.bar_popup_anim.is_open_or_opening() {
+            self.bar_popup_anim.close(now);
+        }
+        if keep != "dock_popup" && self.dock.popup_anim.is_open_or_opening() {
+            self.dock.close_popup_smooth();
+        }
+        self.sync_scrim()
+    }
+
+    fn fetch_bar_popup_data(&self, target: BarPopup) -> Task<DaemonMsg> {
+        match target {
+            BarPopup::Notifications => Self::fetch_notifications_task(),
+            BarPopup::Media => Task::batch([self.refresh_extras_task(), Self::fetch_audio_task()]),
+            BarPopup::Weather => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(|| {
+                        refresh_weather_cache_if_stale();
+                        gather_extras()
+                    })
+                    .await
+                    .unwrap_or_default()
+                },
+                DaemonMsg::ExtrasLoaded,
+            ),
+            BarPopup::None => Task::none(),
+            _ => self.refresh_extras_task(),
+        }
+    }
+
+    fn shrink_bar_to_strip(&self) -> Task<DaemonMsg> {
+        Task::batch([
+            Task::done(DaemonMsg::LayerChange {
+                id: self.bar_id,
+                layer: Layer::Top,
+            }),
+            Task::done(DaemonMsg::KeyboardInteractivityChange {
+                id: self.bar_id,
+                keyboard_interactivity: KeyboardInteractivity::None,
+            }),
+            Task::done(DaemonMsg::SizeChange {
+                id: self.bar_id,
+                size: BAR_SZ,
+            }),
+            Task::done(DaemonMsg::SetInputRegion {
+                id: self.bar_id,
+                callback: full_region(BAR_SZ.0 as i32, BAR_SZ.1 as i32),
+            }),
+        ])
+    }
+
+    fn expand_bar_for_popup(&self) -> Task<DaemonMsg> {
+        Task::batch([
+            Task::done(DaemonMsg::LayerChange {
+                id: self.bar_id,
+                layer: Layer::Overlay,
+            }),
+            Task::done(DaemonMsg::KeyboardInteractivityChange {
+                id: self.bar_id,
+                keyboard_interactivity: KeyboardInteractivity::OnDemand,
+            }),
+            Task::done(DaemonMsg::SizeChange {
+                id: self.bar_id,
+                size: (BAR_SZ.0, BAR_POPUP_H),
+            }),
+            Task::done(DaemonMsg::SetInputRegion {
+                id: self.bar_id,
+                callback: full_region(BAR_SZ.0 as i32, BAR_POPUP_H as i32),
+            }),
+        ])
+    }
+
     fn hide_launcher(&mut self) -> Task<DaemonMsg> {
         self.launcher_vis = false;
         self.launcher_cache.clear();
-        park_surface(self.launcher_id, -1, Some((0, 0, 0, 0)), true)
+        Task::batch([
+            Task::done(DaemonMsg::SizeChange {
+                id: self.launcher_id,
+                size: (1, 1),
+            }),
+            park_surface(self.launcher_id, -1, Some((0, 0, 0, 0)), true),
+            self.sync_scrim(),
+        ])
     }
 
     fn hide_hub(&mut self) -> Task<DaemonMsg> {
         self.hub_vis = false;
         self.hub_cache.clear();
-        park_surface(self.hub_id, -1, Some((0, 12, 0, 0)), true)
+        Task::batch([
+            Task::done(DaemonMsg::SizeChange {
+                id: self.hub_id,
+                size: (1, 1),
+            }),
+            park_surface(self.hub_id, -1, Some((0, 0, 0, 0)), true),
+            self.sync_scrim(),
+        ])
     }
 
     fn hide_power(&mut self) -> Task<DaemonMsg> {
         self.power_vis = false;
         self.power_opened_at = None;
         self.power_cache.clear();
-        park_surface(self.power_id, -1, Some((0, 0, 0, 0)), true)
+        Task::batch([
+            Task::done(DaemonMsg::SizeChange {
+                id: self.power_id,
+                size: (1, 1),
+            }),
+            park_surface(self.power_id, -1, Some((0, 0, 0, 0)), true),
+            self.sync_scrim(),
+        ])
     }
 
     fn hide_mc(&mut self) -> Task<DaemonMsg> {
         self.mc_vis = false;
         self.mc.ws_connected = false;
         self.mc_cache.clear();
-        park_surface(self.mc_id, -1, Some((0, 0, 0, 0)), true)
+        Task::batch([
+            Task::done(DaemonMsg::SizeChange {
+                id: self.mc_id,
+                size: (1, 1),
+            }),
+            park_surface(self.mc_id, -1, Some((0, 0, 0, 0)), true),
+            self.sync_scrim(),
+        ])
     }
 
     fn hide_dock(&mut self) -> Task<DaemonMsg> {
@@ -615,7 +858,16 @@ impl WibuUiDaemon {
 
     fn sync_dock_popup_surface(&self) -> Task<DaemonMsg> {
         let sz = self.dock.surface_size();
+        let kbd = if self.dock.has_popup() {
+            KeyboardInteractivity::OnDemand
+        } else {
+            KeyboardInteractivity::None
+        };
         Task::batch([
+            Task::done(DaemonMsg::KeyboardInteractivityChange {
+                id: self.dock_id,
+                keyboard_interactivity: kbd,
+            }),
             Task::done(DaemonMsg::SizeChange {
                 id: self.dock_id,
                 size: sz,
@@ -781,9 +1033,7 @@ impl WibuUiDaemon {
 
     fn hide_bar(&mut self) -> Task<DaemonMsg> {
         self.bar_vis = false;
-        self.bar_popup = BarPopup::None;
-        self.bar_popup_started = None;
-        self.bar_popup_y = 0.0;
+        self.bar_popup_anim.close_instant();
         self.bar_open_started = None;
         self.bar_close_started = None;
         self.bar_margin_top = BAR_HIDDEN_TOP;
@@ -792,7 +1042,7 @@ impl WibuUiDaemon {
                 id: self.bar_id,
                 size: BAR_SZ,
             }),
-            park_surface(self.bar_id, 0, Some((BAR_HIDDEN_TOP, 12, 0, 12)), true),
+            park_surface(self.bar_id, 0, Some((BAR_HIDDEN_TOP, 0, 0, 0)), true),
         ])
     }
 
@@ -859,17 +1109,19 @@ impl WibuUiDaemon {
                                 self.launcher.start_close_animation();
                                 self.launcher_cache.clear();
                             }
-                            return Task::none();
+                            return self.sync_scrim();
                         }
+                        let close_others = self.close_competing_overlays("launcher");
                         self.launcher_vis = true;
                         let ready = self.ready.contains(&self.launcher_id);
                         self.launcher.start_open_animation(&self.palette, ready);
                         self.launcher_cache.clear();
+                        let scrim = self.sync_scrim();
                         let show = show_surface(
                             self.launcher_id,
                             Layer::Overlay,
                             KeyboardInteractivity::Exclusive,
-                            LAUNCHER_SZ,
+                            SCRIM_SZ,
                             -1,
                             (0, 0, 0, 0),
                             true,
@@ -879,39 +1131,66 @@ impl WibuUiDaemon {
                         });
                         let refresh_apps =
                             Task::perform(async { fetch_apps_sync() }, DaemonMsg::AppsRefreshed);
-                        Task::batch([show, refresh_data, refresh_apps])
+                        Task::batch([close_others, scrim, show, refresh_data, refresh_apps])
                     }
                     "control" | "hub" | "phone" => {
+                        if let Some(sub) = title.as_deref() {
+                            self.hub.tab = match sub {
+                                "audio" | "eq" => HubTab::Audio,
+                                "net" | "network" => HubTab::Net,
+                                "power" | "hardware" => HubTab::Power,
+                                _ => HubTab::Quick,
+                            };
+                            if self.hub_vis && !self.hub.is_closing() {
+                                self.redraw_hub();
+                                return Task::batch([Self::fetch_audio_task(), Self::fetch_sysctl_task()]);
+                            }
+                        }
                         if self.hub_vis {
                             if !self.hub.is_closing() {
                                 self.hub.start_close_animation();
                                 self.hub_cache.clear();
                             }
-                            return Task::none();
+                            return self.sync_scrim();
                         }
+                        let close_others = self.close_competing_overlays("hub");
                         self.hub_vis = true;
                         let ready = self.ready.contains(&self.hub_id);
                         self.hub.start_open_animation(
-                            &self.palette,
-                            &self.laptop,
-                            &self.niri,
-                            &self.extras,
+                            HubData {
+                                palette: &self.palette,
+                                laptop: &self.laptop,
+                                niri: &self.niri,
+                                extras: &self.extras,
+                                audio: &self.audio,
+                                sysctl: &self.sysctl,
+                                notifs: &self.notify.snapshot,
+                            },
                             ready,
                         );
                         self.hub_cache.clear();
+                        let scrim = self.sync_scrim();
                         let show = show_surface(
                             self.hub_id,
                             Layer::Overlay,
                             KeyboardInteractivity::OnDemand,
-                            HUB_SZ,
+                            SCRIM_SZ,
                             -1,
-                            (0, 12, 0, 0),
+                            (0, 0, 0, 0),
                             true,
                         );
                         let refresh = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
                             DaemonMsg::DataLoaded(p, l, n)
                         });
-                        Task::batch([show, refresh, self.refresh_extras_task()])
+                        Task::batch([
+                            close_others,
+                            scrim,
+                            show,
+                            refresh,
+                            self.refresh_extras_task(),
+                            Self::fetch_audio_task(),
+                            Self::fetch_sysctl_task(),
+                        ])
                     }
                     "powermenu" => {
                         if self.power_vis {
@@ -925,18 +1204,20 @@ impl WibuUiDaemon {
                                 self.power.start_close_animation();
                                 self.power_cache.clear();
                             }
-                            return Task::none();
+                            return self.sync_scrim();
                         }
+                        let close_others = self.close_competing_overlays("power");
                         self.power_vis = true;
                         self.power_opened_at = Some(Instant::now());
                         let ready = self.ready.contains(&self.power_id);
                         self.power.start_open_animation(&self.palette, &self.laptop, ready);
                         self.power_cache.clear();
+                        let scrim = self.sync_scrim();
                         let show = show_surface(
                             self.power_id,
                             Layer::Overlay,
                             KeyboardInteractivity::Exclusive,
-                            POWER_SZ,
+                            SCRIM_SZ,
                             -1,
                             (0, 0, 0, 0),
                             true,
@@ -944,7 +1225,7 @@ impl WibuUiDaemon {
                         let refresh = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
                             DaemonMsg::DataLoaded(p, l, n)
                         });
-                        Task::batch([show, refresh])
+                        Task::batch([close_others, scrim, show, refresh])
                     }
                     "mc" | "mctablet" | "tablet" => {
                         if self.mc_vis {
@@ -952,17 +1233,19 @@ impl WibuUiDaemon {
                                 self.mc.start_close_animation(&self.palette);
                                 self.mc_cache.clear();
                             }
-                            return Task::none();
+                            return self.sync_scrim();
                         }
+                        let close_others = self.close_competing_overlays("mc");
                         self.mc_vis = true;
                         let ready = self.ready.contains(&self.mc_id);
                         self.mc.start_open_animation(&self.palette, ready);
                         self.mc_cache.clear();
+                        let scrim = self.sync_scrim();
                         let show = show_surface(
                             self.mc_id,
                             Layer::Overlay,
                             KeyboardInteractivity::OnDemand,
-                            MC_LAYER_SZ,
+                            SCRIM_SZ,
                             -1,
                             (0, 0, 0, 0),
                             true,
@@ -973,7 +1256,7 @@ impl WibuUiDaemon {
                             .into_iter()
                             .map(Self::spawn_mc_job)
                             .collect();
-                        let mut all = vec![show];
+                        let mut all = vec![close_others, scrim, show];
                         all.extend(jobs);
                         Task::batch(all)
                     }
@@ -1009,8 +1292,14 @@ impl WibuUiDaemon {
                             pre_tasks.push(self.hide_launcher());
                             wait_ms = 110;
                         }
-                        if self.bar_popup != BarPopup::None {
-                            pre_tasks.push(self.handle_view_action(ViewAction::ToggleBarPopup(BarPopup::None)));
+                        if self.bar_popup_anim.is_active() {
+                            self.bar_popup_anim.close_instant();
+                            pre_tasks.push(self.shrink_bar_to_strip());
+                            wait_ms = wait_ms.max(90);
+                        }
+                        if self.dock.has_popup() {
+                            self.dock.close_popup();
+                            pre_tasks.push(self.sync_dock_popup_surface());
                             wait_ms = wait_ms.max(90);
                         }
                         let cap_task = Task::perform(
@@ -1056,7 +1345,7 @@ impl WibuUiDaemon {
                         } else {
                             DockPopup::Timer
                         };
-                        let mut tasks = Vec::new();
+                        let mut tasks = vec![self.close_competing_overlays("dock_popup")];
                         if !self.dock_vis {
                             self.dock_vis = true;
                             self.dock_input_full = true;
@@ -1065,7 +1354,7 @@ impl WibuUiDaemon {
                             tasks.push(show_surface(
                                 self.dock_id,
                                 Layer::Top,
-                                KeyboardInteractivity::None,
+                                KeyboardInteractivity::OnDemand,
                                 self.dock.surface_size(),
                                 0,
                                 (0, 0, 0, 0),
@@ -1075,7 +1364,7 @@ impl WibuUiDaemon {
                             self.dock.set_popup(target);
                             tasks.push(self.sync_dock_popup_surface());
                         }
-                        if self.dock.popup == DockPopup::Clipboard {
+                        if self.dock.active_popup() == DockPopup::Clipboard {
                             tasks.push(Self::fetch_cliphist_task());
                         }
                         Task::batch(tasks)
@@ -1083,7 +1372,25 @@ impl WibuUiDaemon {
                     "bar-media" | "bar-weather" | "bar-calendar" | "bar-battery"
                     | "bar-resources" | "bar-notifications" => {
                         let target = match panel.as_str() {
-                            "bar-media" => BarPopup::Media,
+                            "bar-media" => {
+                                if let Some(sub) = title.as_deref() {
+                                    match sub {
+                                        "eq" => {
+                                            self.media_eq_open = true;
+                                            self.media_eq_tab = 0;
+                                        }
+                                        "presets" => {
+                                            self.media_eq_open = true;
+                                            self.media_eq_tab = 1;
+                                        }
+                                        "compact" => {
+                                            self.media_eq_open = false;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                BarPopup::Media
+                            }
                             "bar-weather" => BarPopup::Weather,
                             "bar-calendar" => BarPopup::Calendar,
                             "bar-battery" => BarPopup::Battery,
@@ -1100,10 +1407,10 @@ impl WibuUiDaemon {
                             tasks.push(show_surface(
                                 self.bar_id,
                                 Layer::Top,
-                                KeyboardInteractivity::None,
+                                KeyboardInteractivity::OnDemand,
                                 (BAR_SZ.0, BAR_POPUP_H),
                                 52,
-                                (BAR_ACTIVE_TOP, 12, 0, 12),
+                                (BAR_ACTIVE_TOP, 0, 0, 0),
                                 true,
                             ));
                         }
@@ -1127,7 +1434,7 @@ impl WibuUiDaemon {
                             KeyboardInteractivity::None,
                             BAR_SZ,
                             52,
-                            (BAR_HIDDEN_TOP, 12, 0, 12),
+                            (BAR_HIDDEN_TOP, 0, 0, 0),
                             true,
                         );
                         let refresh = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
@@ -1263,19 +1570,49 @@ impl WibuUiDaemon {
                 }
                 Task::batch(tasks)
             }
+            DaemonMsg::ScrimTick => {
+                let _ = self.scrim_anim.tick(Instant::now());
+                Task::none()
+            }
+            DaemonMsg::ClickOutside => {
+                let mut tasks = Vec::new();
+                if self.launcher_vis && !self.launcher.is_closing() {
+                    self.launcher.start_close_animation();
+                    self.launcher_cache.clear();
+                }
+                if self.hub_vis && !self.hub.is_closing() {
+                    self.hub.start_close_animation();
+                    self.hub_cache.clear();
+                }
+                if self.power_vis && !self.power.is_closing() {
+                    self.power.start_close_animation();
+                    self.power_cache.clear();
+                }
+                if self.mc_vis && !self.mc.is_closing() {
+                    self.mc.start_close_animation(&self.palette);
+                    self.mc_cache.clear();
+                }
+                if self.bar_popup_anim.is_open_or_opening() {
+                    self.bar_popup_anim.close(Instant::now());
+                }
+                if self.dock.popup_anim.is_open_or_opening() {
+                    self.dock.close_popup_smooth();
+                }
+                tasks.push(self.sync_scrim());
+                Task::batch(tasks)
+            }
             DaemonMsg::BarTick => {
                 let now = Instant::now();
                 let mut tasks = Vec::new();
                 if let Some(t0) = self.bar_open_started {
                     let t = (now.saturating_duration_since(t0).as_secs_f32() / BAR_OPEN_SECS).clamp(0.0, 1.0);
-                    let inv = t - 1.0;
-                    let k = 1.0 + 1.8 * inv.powi(3) + 0.8 * inv.powi(2);
+                    let k = ease_out_back(t, 0.95);
                     let top = (BAR_HIDDEN_TOP as f32 + k * ((BAR_ACTIVE_TOP - BAR_HIDDEN_TOP) as f32)).round() as i32;
                     if top != self.bar_margin_top {
                         self.bar_margin_top = top;
                         tasks.push(Task::done(DaemonMsg::MarginChange {
                             id: self.bar_id,
-                            margin: (top, 12, 0, 12),
+                            margin: (top, 0, 0, 0),
                         }));
                     }
                     if t >= 1.0 {
@@ -1283,44 +1620,52 @@ impl WibuUiDaemon {
                         self.bar_margin_top = BAR_ACTIVE_TOP;
                         tasks.push(Task::done(DaemonMsg::MarginChange {
                             id: self.bar_id,
-                            margin: (BAR_ACTIVE_TOP, 12, 0, 12),
+                            margin: (BAR_ACTIVE_TOP, 0, 0, 0),
                         }));
                     }
                 } else if let Some(t0) = self.bar_close_started {
                     let t = (now.saturating_duration_since(t0).as_secs_f32() / BAR_CLOSE_SECS).clamp(0.0, 1.0);
-                    let k = t * t * (0.45 + 0.55 * t);
+                    let k = ease_in_cubic(t);
                     let top = (BAR_ACTIVE_TOP as f32 + k * ((BAR_HIDDEN_TOP - BAR_ACTIVE_TOP) as f32)).round() as i32;
                     if top != self.bar_margin_top {
                         self.bar_margin_top = top;
                         tasks.push(Task::done(DaemonMsg::MarginChange {
                             id: self.bar_id,
-                            margin: (top, 12, 0, 12),
+                            margin: (top, 0, 0, 0),
                         }));
                     }
                     if t >= 1.0 {
                         tasks.push(self.hide_bar());
                     }
                 }
-                if let Some(t0) = self.bar_popup_started {
-                    let t = (now.saturating_duration_since(t0).as_secs_f32() / 0.22).clamp(0.0, 1.0);
-                    let inv = t - 1.0;
-                    let k = 1.0 + 1.35 * inv.powi(3) + 0.35 * inv.powi(2);
-                    self.bar_popup_y = (1.0 - k) * -20.0;
-                    if t >= 1.0 {
-                        self.bar_popup_started = None;
-                        self.bar_popup_y = 0.0;
-                    }
+                let pop_res = self.bar_popup_anim.tick(now);
+                if let Some(opened) = pop_res.just_opened {
+                    tasks.push(self.fetch_bar_popup_data(opened));
+                }
+                if pop_res.just_closed {
+                    tasks.push(self.shrink_bar_to_strip());
                 }
                 Task::batch(tasks)
             }
             DaemonMsg::DockTick => {
-                if self.dock_vis && self.dock.step_animation(Instant::now()) && self.dock_input_full {
-                    self.dock_input_full = false;
-                    let sz = self.dock.surface_size();
-                    return Task::done(DaemonMsg::SetInputRegion {
-                        id: self.dock_id,
-                        callback: bottom_strip_region(sz.0 as i32, sz.1 as i32, DOCK_HOT_STRIP_H),
-                    });
+                if self.dock_vis {
+                    let out = self.dock.step_animation(Instant::now());
+                    let mut tasks = Vec::new();
+                    if out.popup_just_opened == Some(DockPopup::Clipboard) {
+                        tasks.push(Self::fetch_cliphist_task());
+                    }
+                    if out.popup_just_closed {
+                        tasks.push(self.sync_dock_popup_surface());
+                    }
+                    if out.sank_to_hidden && self.dock_input_full {
+                        self.dock_input_full = false;
+                        let sz = self.dock.surface_size();
+                        tasks.push(Task::done(DaemonMsg::SetInputRegion {
+                            id: self.dock_id,
+                            callback: bottom_strip_region(sz.0 as i32, sz.1 as i32, DOCK_HOT_STRIP_H),
+                        }));
+                    }
+                    return Task::batch(tasks);
                 }
                 Task::none()
             }
@@ -1345,6 +1690,7 @@ impl WibuUiDaemon {
             }
             DaemonMsg::Dock(msg) => {
                 match msg {
+                    DockMsg::Noop => {}
                     DockMsg::PointerEnter => {
                         self.dock.on_pointer_enter();
                         if !self.dock_input_full {
@@ -1380,27 +1726,38 @@ impl WibuUiDaemon {
                         }));
                     }
                     DockMsg::ToolClipboard => {
+                        let close_others = self.close_competing_overlays("dock_popup");
+                        let was_active = self.dock.has_popup();
                         self.dock.set_popup(DockPopup::Clipboard);
-                        let mut tasks = vec![self.sync_dock_popup_surface()];
-                        if self.dock.popup == DockPopup::Clipboard {
+                        let mut tasks = vec![close_others];
+                        if !was_active && self.dock.has_popup() {
+                            tasks.push(self.sync_dock_popup_surface());
+                        }
+                        if self.dock.active_popup() == DockPopup::Clipboard {
                             tasks.push(Self::fetch_cliphist_task());
                         }
                         return Task::batch(tasks);
                     }
                     DockMsg::ToolTimer => {
+                        let close_others = self.close_competing_overlays("dock_popup");
+                        let was_active = self.dock.has_popup();
                         self.dock.set_popup(DockPopup::Timer);
-                        return self.sync_dock_popup_surface();
+                        let mut tasks = vec![close_others];
+                        if !was_active && self.dock.has_popup() {
+                            tasks.push(self.sync_dock_popup_surface());
+                        }
+                        return Task::batch(tasks);
                     }
                     DockMsg::ClosePopup => {
-                        self.dock.close_popup();
-                        return self.sync_dock_popup_surface();
+                        self.dock.close_popup_smooth();
+                        return Task::none();
                     }
                     DockMsg::ClipRefresh => {
                         return Self::fetch_cliphist_task();
                     }
                     DockMsg::ClipCopy { id, is_image } => {
                         copy_cliphist_entry(&id, is_image);
-                        self.dock.close_popup();
+                        self.dock.close_popup_smooth();
                         Self::send_toast_bg(
                             "Clipboard".into(),
                             if is_image {
@@ -1409,7 +1766,7 @@ impl WibuUiDaemon {
                                 "Teks disalin kembali ke clipboard.".into()
                             },
                         );
-                        return self.sync_dock_popup_surface();
+                        return Task::none();
                     }
                     DockMsg::ClipDelete(id) => {
                         delete_cliphist_entry(&id);
@@ -1576,13 +1933,14 @@ impl WibuUiDaemon {
                 Task::none()
             }
             DaemonMsg::PolkitTick => {
-                if self.polkit_vis {
-                    self.polkit.step_animation(Instant::now());
+                if self.polkit_vis && self.polkit.step_animation(Instant::now()) {
+                    return self.hide_polkit();
                 }
                 Task::none()
             }
             DaemonMsg::PolkitLoaded(opt) => {
-                if self.polkit.set_prompt(opt) {
+                if opt.is_some() {
+                    self.polkit.set_prompt(opt);
                     if !self.polkit_vis {
                         self.polkit_vis = true;
                         let show = show_surface(
@@ -1597,8 +1955,8 @@ impl WibuUiDaemon {
                         return Task::batch([show, PolkitUiState::focus_input()]);
                     }
                     return PolkitUiState::focus_input();
-                } else if self.polkit_vis {
-                    return self.hide_polkit();
+                } else if self.polkit_vis && !self.polkit.is_closing() {
+                    self.polkit.start_close_animation();
                 }
                 Task::none()
             }
@@ -1638,8 +1996,8 @@ impl WibuUiDaemon {
                         .as_ref()
                         .map(|i| i.cookie.clone())
                         .unwrap_or_default();
-                    let hide = self.hide_polkit();
-                    let cancel = Task::perform(
+                    self.polkit.start_close_animation();
+                    Task::perform(
                         async move {
                             let _ = tokio::task::spawn_blocking(move || {
                                 let _ = rpc(&Request::PolkitCancel { cookie });
@@ -1647,8 +2005,7 @@ impl WibuUiDaemon {
                             .await;
                         },
                         |()| DaemonMsg::Noop,
-                    );
-                    Task::batch([hide, cancel])
+                    )
                 }
             },
             DaemonMsg::EqTick => {
@@ -1699,7 +2056,7 @@ impl WibuUiDaemon {
                     self.launcher_cache.clear();
                 }
                 if self.hub_vis {
-                    self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                    self.redraw_hub();
                     self.hub_cache.clear();
                 }
                 if self.power_vis {
@@ -1741,7 +2098,7 @@ impl WibuUiDaemon {
                 self.refresh_active_icon();
                 self.dock.rebuild_items(&self.launcher.apps, &self.niri);
                 if self.hub_vis {
-                    self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                    self.redraw_hub();
                 }
                 Task::none()
             }
@@ -1755,13 +2112,27 @@ impl WibuUiDaemon {
                     self.launcher.redraw_screen(&self.palette);
                 }
                 if self.hub_vis {
-                    self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                    self.redraw_hub();
                 }
                 if self.power_vis {
                     self.power.redraw(&self.palette, &self.laptop);
                 }
                 if self.osd_vis {
                     self.osd_cache.clear();
+                }
+                Task::none()
+            }
+            DaemonMsg::AudioLoaded(a) => {
+                self.audio = a;
+                if self.hub_vis {
+                    self.redraw_hub();
+                }
+                Task::none()
+            }
+            DaemonMsg::SysControlLoaded(s) => {
+                self.sysctl = s;
+                if self.hub_vis {
+                    self.redraw_hub();
                 }
                 Task::none()
             }
@@ -1777,7 +2148,7 @@ impl WibuUiDaemon {
                 }
                 self.extras = ex;
                 if self.hub_vis {
-                    self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                    self.redraw_hub();
                 }
                 Task::none()
             }
@@ -1801,6 +2172,14 @@ impl WibuUiDaemon {
                     PhoneUiEvent::ScrollWheel(dy) => {
                         self.launcher.handle_scroll(dy);
                     }
+                    PhoneUiEvent::ClickOutside => {
+                        if !self.launcher.is_closing() {
+                            self.launcher.start_close_animation();
+                            self.launcher_cache.clear();
+                        }
+                        return self.sync_scrim();
+                    }
+                    PhoneUiEvent::DragFace(_) | PhoneUiEvent::Release => {}
                     PhoneUiEvent::ClickFace(fx, fy) => match self.launcher.hit_test_face(fx, fy) {
                         PhoneHit::FilterWeb => {
                             self.launcher.filter = self.launcher.filter.toggle(LauncherFilter::Web);
@@ -1830,13 +2209,14 @@ impl WibuUiDaemon {
                             let _ = Command::new("wl-copy").arg(&res).spawn();
                             self.launcher.start_close_animation();
                             self.launcher_cache.clear();
+                            return self.sync_scrim();
                         }
                         PhoneHit::AppTile(idx) => {
                             self.launcher.selected_idx = idx;
                             if let Some(id) = self.launcher.selected_entry().map(|e| e.id.clone()) {
                                 self.launcher.start_close_animation();
                                 self.launcher_cache.clear();
-                                return Self::launch_app_async(id);
+                                return Task::batch([self.sync_scrim(), Self::launch_app_async(id)]);
                             }
                         }
                         PhoneHit::SearchBox | PhoneHit::None => {}
@@ -1852,76 +2232,49 @@ impl WibuUiDaemon {
                     PhoneUiEvent::HoverFace(face) => {
                         self.hub.handle_hover(
                             face,
-                            &self.palette,
-                            &self.laptop,
-                            &self.niri,
-                            &self.extras,
+                            HubData {
+                                palette: &self.palette,
+                                laptop: &self.laptop,
+                                niri: &self.niri,
+                                extras: &self.extras,
+                                audio: &self.audio,
+                                sysctl: &self.sysctl,
+                                notifs: &self.notify.snapshot,
+                            },
                         );
                         Task::none()
                     }
                     PhoneUiEvent::ScrollWheel(_) => Task::none(),
-                    PhoneUiEvent::ClickFace(fx, fy) => {
-                        match HubPhoneState::hit_test(&self.palette, &self.niri, fx, fy) {
-                            HubHit::OpenLauncher => self.handle_view_action(ViewAction::OpenLauncher),
-                            HubHit::OpenPowerMenu => self.handle_view_action(ViewAction::OpenPowerMenu),
-                            HubHit::PowerMode(m) => self.handle_view_action(ViewAction::SetPowerMode(m)),
-                            HubHit::FanMode(f) => self.handle_view_action(ViewAction::SetFanMode(f)),
-                            HubHit::SetBrightness(pct) => {
-                                self.laptop.backlight.percent = pct as i64;
-                                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
-                                Task::perform(
-                                    async move {
-                                        let _ = rpc(&Request::LaptopSetBrightness { percent: pct });
-                                        fetch_all_sync()
-                                    },
-                                    |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
-                                )
-                            }
-                            HubHit::SetVolume(pct) => {
-                                self.extras.volume_pct = pct;
-                                self.extras.volume_muted = pct == 0;
-                                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
-                                let pct_str = format!("{pct}%");
-                                Task::perform(
-                                    async move {
-                                        tokio::task::spawn_blocking(move || {
-                                            let _ = Command::new("wpctl")
-                                                .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &pct_str])
-                                                .status();
-                                            gather_extras()
-                                        })
-                                        .await
-                                        .unwrap_or_default()
-                                    },
-                                    DaemonMsg::ExtrasLoaded,
-                                )
-                            }
-                            HubHit::ToggleMute => {
-                                self.extras.volume_muted = !self.extras.volume_muted;
-                                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
-                                Task::perform(
-                                    async {
-                                        tokio::task::spawn_blocking(|| {
-                                            let _ = Command::new("wpctl")
-                                                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
-                                                .status();
-                                            gather_extras()
-                                        })
-                                        .await
-                                        .unwrap_or_default()
-                                    },
-                                    DaemonMsg::ExtrasLoaded,
-                                )
-                            }
-                            HubHit::MediaToggle => self.handle_view_action(ViewAction::MediaToggle),
-                            HubHit::RunCommand(cmd) => self.handle_view_action(ViewAction::RunCommand(cmd)),
-                            HubHit::KbdRgb(br, r, g, b) => self.handle_view_action(ViewAction::SetKbdRgb(br, r, g, b)),
-                            HubHit::ToggleFnLock => self.handle_view_action(ViewAction::ToggleFnLock),
-                            HubHit::SetCharge(s, e) => self.handle_view_action(ViewAction::SetCharge(s, e)),
-                            HubHit::FocusWorkspace(id) => self.handle_view_action(ViewAction::FocusWorkspace(id)),
-                            HubHit::FocusWindow(id) => self.handle_view_action(ViewAction::FocusWindow(id)),
-                            HubHit::None => Task::none(),
+                    PhoneUiEvent::ClickOutside => {
+                        if !self.hub.is_closing() {
+                            self.hub.start_close_animation();
+                            self.hub_cache.clear();
                         }
+                        self.sync_scrim()
+                    }
+                    PhoneUiEvent::Release => {
+                        self.hub.end_drag();
+                        Task::none()
+                    }
+                    PhoneUiEvent::DragFace(fx) => {
+                        let hit = self.hub.handle_drag(fx);
+                        self.dispatch_hub_hit(hit, true)
+                    }
+                    PhoneUiEvent::ClickFace(fx, fy) => {
+                        let hit = self.hub.begin_click(
+                            HubData {
+                                palette: &self.palette,
+                                laptop: &self.laptop,
+                                niri: &self.niri,
+                                extras: &self.extras,
+                                audio: &self.audio,
+                                sysctl: &self.sysctl,
+                                notifs: &self.notify.snapshot,
+                            },
+                            fx,
+                            fy,
+                        );
+                        self.dispatch_hub_hit(hit, false)
                     }
                 }
             }
@@ -1935,6 +2288,14 @@ impl WibuUiDaemon {
                         Task::none()
                     }
                     PhoneUiEvent::ScrollWheel(_) => Task::none(),
+                    PhoneUiEvent::ClickOutside => {
+                        if !self.power.is_closing() {
+                            self.power.start_close_animation();
+                            self.power_cache.clear();
+                        }
+                        self.sync_scrim()
+                    }
+                    PhoneUiEvent::DragFace(_) | PhoneUiEvent::Release => Task::none(),
                     PhoneUiEvent::ClickFace(fx, fy) => {
                         if let Some(idx) = PowerPhoneState::tile_at(fx, fy)
                             && let Some(act) = self.power.trigger_index(idx, &self.palette, &self.laptop)
@@ -1949,9 +2310,15 @@ impl WibuUiDaemon {
                 if !self.mc_vis {
                     return Task::none();
                 }
+                let is_close = matches!(msg, McMsg::Close);
                 let out = self.mc.handle_msg(msg, &self.palette);
                 self.mc_cache.clear();
-                self.run_mc_outcome(out)
+                let res = self.run_mc_outcome(out);
+                if is_close {
+                    Task::batch([self.sync_scrim(), res])
+                } else {
+                    res
+                }
             }
             DaemonMsg::McStream(ev) => {
                 if !self.mc_vis {
@@ -2169,6 +2536,7 @@ impl WibuUiDaemon {
                                     self.mc.start_close_animation(&self.palette);
                                     self.mc_cache.clear();
                                 }
+                                return self.sync_scrim();
                             }
                             keyboard::Key::Named(keyboard::key::Named::ArrowLeft) if modifiers.alt() => {
                                 self.mc.nudge_pose(-7.0, 0.0, &self.palette);
@@ -2217,24 +2585,45 @@ impl WibuUiDaemon {
                         ) {
                             self.launcher.start_close_animation();
                             self.launcher_cache.clear();
+                            let scrim = self.sync_scrim();
                             if let Some(id) = launch_id {
-                                return Self::launch_app_async(id);
+                                return Task::batch([scrim, Self::launch_app_async(id)]);
                             }
+                            return scrim;
                         }
                         return Task::none();
                     }
-                    if self.hub_vis
-                        && let Some(true) = handle_hub_key(&mut self.hub, key.as_ref(), modifiers)
-                    {
-                        self.hub.start_close_animation();
-                        self.hub_cache.clear();
-                        return Task::none();
+                    if self.hub_vis {
+                        match handle_hub_key(&mut self.hub, key.as_ref(), modifiers) {
+                            Some(true) => {
+                                self.hub.start_close_animation();
+                                self.hub_cache.clear();
+                                return self.sync_scrim();
+                            }
+                            Some(false) => {
+                                self.redraw_hub();
+                                if self.hub.tab == HubTab::Audio {
+                                    return Self::fetch_audio_task();
+                                } else if self.hub.tab == HubTab::Net {
+                                    return Self::fetch_sysctl_task();
+                                }
+                                return Task::none();
+                            }
+                            None => {}
+                        }
                     }
                     if self.bar_vis
-                        && self.bar_popup != BarPopup::None
+                        && self.bar_popup_anim.is_open_or_opening()
                         && matches!(key.as_ref(), keyboard::Key::Named(keyboard::key::Named::Escape))
                     {
-                        return self.handle_view_action(ViewAction::ToggleBarPopup(BarPopup::None));
+                        return self.handle_view_action(ViewAction::CloseBarPopup);
+                    }
+                    if self.dock_vis
+                        && self.dock.popup_anim.is_open_or_opening()
+                        && matches!(key.as_ref(), keyboard::Key::Named(keyboard::key::Named::Escape))
+                    {
+                        self.dock.close_popup_smooth();
+                        return Task::none();
                     }
                 }
                 Task::none()
@@ -2243,11 +2632,311 @@ impl WibuUiDaemon {
         }
     }
 
+    fn dispatch_hub_hit(&mut self, hit: HubHit, dragging: bool) -> Task<DaemonMsg> {
+        match hit {
+            HubHit::None => Task::none(),
+            HubHit::SelectTab(tab) => {
+                self.hub.set_tab(
+                    tab,
+                    HubData {
+                        palette: &self.palette,
+                        laptop: &self.laptop,
+                        niri: &self.niri,
+                        extras: &self.extras,
+                        audio: &self.audio,
+                        sysctl: &self.sysctl,
+                        notifs: &self.notify.snapshot,
+                    },
+                );
+                match tab {
+                    HubTab::Audio => Self::fetch_audio_task(),
+                    HubTab::Net => Self::fetch_sysctl_task(),
+                    HubTab::Quick => Task::batch([Self::fetch_audio_task(), Self::fetch_sysctl_task()]),
+                    HubTab::Power => Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
+                        DaemonMsg::DataLoaded(p, l, n)
+                    }),
+                }
+            }
+            HubHit::OpenLauncher => self.handle_view_action(ViewAction::OpenLauncher),
+            HubHit::OpenPowerMenu => self.handle_view_action(ViewAction::OpenPowerMenu),
+            HubHit::OpenMcTablet => self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                panel: "mc".into(),
+                title: None,
+                value: None,
+            })),
+            HubHit::OpenDockClipboard => self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                panel: "dock-clipboard".into(),
+                title: None,
+                value: None,
+            })),
+            HubHit::OpenMediaEq => {
+                self.media_eq_open = true;
+                self.media_eq_tab = 0;
+                self.handle_view_action(ViewAction::ToggleBarPopup(BarPopup::Media))
+            }
+            HubHit::OpenEasyEffects => {
+                let _ = Command::new("easyeffects").spawn();
+                self.hub.start_close_animation();
+                self.hub_cache.clear();
+                self.sync_scrim()
+            }
+            HubHit::ToggleWifi => {
+                let next = !self.sysctl.wifi_enabled;
+                self.sysctl.wifi_enabled = next;
+                self.redraw_hub();
+                Self::sysctl_rpc_task(Request::WifiSetEnabled { enabled: next })
+            }
+            HubHit::WifiScan => Self::sysctl_rpc_task(Request::WifiScan),
+            HubHit::WifiConnect(ssid) => Self::sysctl_rpc_task(Request::WifiConnect { ssid }),
+            HubHit::WifiDisconnect => Self::sysctl_rpc_task(Request::WifiDisconnect),
+            HubHit::ToggleBt => {
+                let next = !self.sysctl.bt_enabled;
+                self.sysctl.bt_enabled = next;
+                self.redraw_hub();
+                Self::sysctl_rpc_task(Request::BtSetEnabled { enabled: next })
+            }
+            HubHit::BtToggleDevice(mac, connect) => {
+                Self::sysctl_rpc_task(Request::BtToggleDevice { mac, connect })
+            }
+            HubHit::ToggleNightLight => {
+                let next = !self.sysctl.night_light_on;
+                let temp = if self.sysctl.night_light_temp >= 6500 || self.sysctl.night_light_temp == 0 {
+                    4200
+                } else {
+                    self.sysctl.night_light_temp
+                };
+                self.sysctl.night_light_on = next;
+                self.sysctl.night_light_temp = temp;
+                self.redraw_hub();
+                Self::sysctl_rpc_task(Request::NightLightSet {
+                    enabled: next,
+                    temp_k: temp,
+                })
+            }
+            HubHit::SetNightLight(enabled, temp_k) => {
+                self.sysctl.night_light_on = enabled;
+                self.sysctl.night_light_temp = temp_k;
+                self.redraw_hub();
+                Self::sysctl_rpc_task(Request::NightLightSet { enabled, temp_k })
+            }
+            HubHit::ToggleCaffeine => {
+                let next = !self.sysctl.caffeine_on;
+                self.sysctl.caffeine_on = next;
+                self.redraw_hub();
+                Self::sysctl_rpc_task(Request::CaffeineSet { enabled: next })
+            }
+            HubHit::ToggleAirplane => {
+                let next = !self.sysctl.airplane_on;
+                self.sysctl.airplane_on = next;
+                self.redraw_hub();
+                Self::sysctl_rpc_task(Request::AirplaneSet { enabled: next })
+            }
+            HubHit::ToggleDnd => {
+                self.notify.snapshot.dnd = !self.notify.snapshot.dnd;
+                self.redraw_hub();
+                self.handle_view_action(ViewAction::NotifyToggleDnd)
+            }
+            HubHit::ToggleDspBypass => {
+                let next = !self.audio.easyeffects.bypassed;
+                self.audio.easyeffects.bypassed = next;
+                self.redraw_hub();
+                Self::audio_rpc_task(Request::AudioSetEasyEffectsBypass { bypassed: next })
+            }
+            HubHit::ToggleMic => {
+                self.extras.mic_muted = !self.extras.mic_muted;
+                self.audio.source_muted = self.extras.mic_muted;
+                self.redraw_hub();
+                self.handle_view_action(ViewAction::ToggleMic)
+            }
+            HubHit::ToggleWebcam => {
+                let next = !self.laptop.webcam.enabled;
+                self.laptop.webcam.enabled = next;
+                self.redraw_hub();
+                Task::perform(
+                    async move {
+                        let _ = rpc(&Request::LaptopSetWebcam { enabled: next });
+                        fetch_all_sync()
+                    },
+                    |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
+                )
+            }
+            HubHit::ToggleDock => self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                panel: "dock".into(),
+                title: None,
+                value: None,
+            })),
+            HubHit::ThemeSync => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(|| match rpc(&Request::ThemeSync) {
+                        Ok(Response::ThemePalette(p)) => Some(p),
+                        _ => None,
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                |opt| match opt {
+                    Some(p) => DaemonMsg::ThemeLoaded(p),
+                    None => DaemonMsg::Noop,
+                },
+            ),
+            HubHit::PowerMode(m) => self.handle_view_action(ViewAction::SetPowerMode(m)),
+            HubHit::FanMode(f) => self.handle_view_action(ViewAction::SetFanMode(f)),
+            HubHit::SetCharge(s, e) => self.handle_view_action(ViewAction::SetCharge(s, e)),
+            HubHit::KbdRgb(br, r, g, b) => {
+                self.handle_view_action(ViewAction::SetKbdRgb(br, r, g, b))
+            }
+            HubHit::SetKbdBrightness(br) => {
+                let r = self.laptop.keyboard.red.clamp(0, 255) as u8;
+                let g = self.laptop.keyboard.green.clamp(0, 255) as u8;
+                let b = self.laptop.keyboard.blue.clamp(0, 255) as u8;
+                self.laptop.keyboard.brightness = i64::from(br);
+                self.redraw_hub();
+                if dragging
+                    && Instant::now().saturating_duration_since(self.eq_last_push)
+                        < Duration::from_millis(60)
+                {
+                    return Task::none();
+                }
+                self.eq_last_push = Instant::now();
+                self.handle_view_action(ViewAction::SetKbdRgb(br, r, g, b))
+            }
+            HubHit::ToggleFnLock => self.handle_view_action(ViewAction::ToggleFnLock),
+            HubHit::SetBrightness(pct) => {
+                self.laptop.backlight.percent = i64::from(pct);
+                self.redraw_hub();
+                if dragging
+                    && Instant::now().saturating_duration_since(self.eq_last_push)
+                        < Duration::from_millis(55)
+                {
+                    return Task::none();
+                }
+                self.eq_last_push = Instant::now();
+                Task::perform(
+                    async move {
+                        let _ = rpc(&Request::LaptopSetBrightness { percent: pct });
+                        fetch_all_sync()
+                    },
+                    |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
+                )
+            }
+            HubHit::SetVolume(pct) => {
+                self.extras.volume_pct = pct;
+                self.extras.volume_muted = pct == 0;
+                self.redraw_hub();
+                if dragging
+                    && Instant::now().saturating_duration_since(self.eq_last_push)
+                        < Duration::from_millis(55)
+                {
+                    return Task::none();
+                }
+                self.eq_last_push = Instant::now();
+                let pct_str = format!("{pct}%");
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let _ = Command::new("wpctl")
+                                .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &pct_str])
+                                .status();
+                            gather_extras()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::ExtrasLoaded,
+                )
+            }
+            HubHit::ToggleMute => {
+                self.extras.volume_muted = !self.extras.volume_muted;
+                self.redraw_hub();
+                Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| {
+                            let _ = Command::new("wpctl")
+                                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+                                .status();
+                            gather_extras()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::ExtrasLoaded,
+                )
+            }
+            HubHit::SetMicVolume(pct) => {
+                self.audio.source_vol_pct = pct;
+                self.redraw_hub();
+                if dragging
+                    && Instant::now().saturating_duration_since(self.eq_last_push)
+                        < Duration::from_millis(65)
+                {
+                    return Task::none();
+                }
+                self.eq_last_push = Instant::now();
+                Self::audio_rpc_task(Request::AudioSetSourceVolume { percent: pct })
+            }
+            HubHit::SetStreamVolume(id, pct) => {
+                if let Some(st) = self.audio.streams.iter_mut().find(|s| s.id == id) {
+                    st.volume_pct = pct;
+                }
+                self.redraw_hub();
+                if dragging
+                    && Instant::now().saturating_duration_since(self.eq_last_push)
+                        < Duration::from_millis(65)
+                {
+                    return Task::none();
+                }
+                self.eq_last_push = Instant::now();
+                Self::audio_rpc_task(Request::AudioSetStreamVolume { id, percent: pct })
+            }
+            HubHit::ToggleStreamMute(id) => {
+                if let Some(st) = self.audio.streams.iter_mut().find(|s| s.id == id) {
+                    st.muted = !st.muted;
+                }
+                self.redraw_hub();
+                Self::audio_rpc_task(Request::AudioToggleStreamMute { id })
+            }
+            HubHit::SelectSink(name) => {
+                Self::audio_rpc_task(Request::AudioSetDefaultSink { name })
+            }
+            HubHit::SelectSource(name) => {
+                Self::audio_rpc_task(Request::AudioSetDefaultSource { name })
+            }
+            HubHit::LoadPreset(name) => {
+                self.audio.easyeffects.active_preset = name.clone();
+                self.audio.easyeffects.bypassed = false;
+                self.redraw_hub();
+                Self::audio_rpc_task(Request::AudioLoadEasyEffectsPreset { name })
+            }
+            HubHit::ApplyCurve(curve) => self.handle_view_action(ViewAction::MediaApplyCurve(curve)),
+            HubHit::MediaToggle => self.handle_view_action(ViewAction::MediaToggle),
+            HubHit::MediaPrev => self.handle_view_action(ViewAction::MediaPrev),
+            HubHit::MediaNext => self.handle_view_action(ViewAction::MediaNext),
+            HubHit::RunCommand(cmd) => {
+                if cmd == "ocr" {
+                    return self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                        panel: "screenshot".into(),
+                        title: Some("ocr".into()),
+                        value: None,
+                    }));
+                }
+                self.handle_view_action(ViewAction::RunCommand(cmd))
+            }
+            HubHit::FocusWorkspace(id) => self.handle_view_action(ViewAction::FocusWorkspace(id)),
+            HubHit::FocusWindow(id) => self.handle_view_action(ViewAction::FocusWindow(id)),
+        }
+    }
+
     fn handle_view_action(&mut self, act: ViewAction) -> Task<DaemonMsg> {
         match act {
+            ViewAction::Noop => Task::none(),
+            ViewAction::CloseBarPopup => {
+                self.bar_popup_anim.close(Instant::now());
+                Task::none()
+            }
             ViewAction::SetPowerMode(m) => {
                 self.laptop.mode = m.clone();
-                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                self.redraw_hub();
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetMode { mode: m });
@@ -2258,7 +2947,7 @@ impl WibuUiDaemon {
             }
             ViewAction::SetFanMode(f) => {
                 self.laptop.fan_mode = f.clone();
-                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                self.redraw_hub();
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetFan { fan_mode: f });
@@ -2272,7 +2961,7 @@ impl WibuUiDaemon {
                 self.laptop.keyboard.red = r as i64;
                 self.laptop.keyboard.green = g as i64;
                 self.laptop.keyboard.blue = b as i64;
-                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                self.redraw_hub();
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetKbd { brightness, r, g, b });
@@ -2284,7 +2973,7 @@ impl WibuUiDaemon {
             ViewAction::ToggleFnLock => {
                 let next = !self.laptop.keyboard.fn_lock;
                 self.laptop.keyboard.fn_lock = next;
-                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                self.redraw_hub();
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetFnLock { enabled: next });
@@ -2296,7 +2985,7 @@ impl WibuUiDaemon {
             ViewAction::SetCharge(start, end) => {
                 self.laptop.battery.charge_start = start as i64;
                 self.laptop.battery.charge_end = end as i64;
-                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                self.redraw_hub();
                 Task::perform(
                     async move {
                         let _ = rpc(&Request::LaptopSetCharge { start, end });
@@ -2313,7 +3002,7 @@ impl WibuUiDaemon {
                 }
                 self.refresh_active_icon();
                 if self.hub_vis {
-                    self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                    self.redraw_hub();
                 }
                 Task::perform(
                     async move {
@@ -2329,7 +3018,7 @@ impl WibuUiDaemon {
                 }
                 self.refresh_active_icon();
                 if self.hub_vis {
-                    self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                    self.redraw_hub();
                 }
                 Task::perform(
                     async move {
@@ -2341,12 +3030,17 @@ impl WibuUiDaemon {
             }
             ViewAction::MediaToggle => {
                 self.extras.media_playing = !self.extras.media_playing;
-                self.hub.redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                self.redraw_hub();
+                let pref = self.media_player_pref.clone();
                 Task::perform(
-                    async {
-                        tokio::task::spawn_blocking(|| {
-                            let _ = Command::new("playerctl").arg("play-pause").status();
-                            gather_extras()
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let mut cmd = Command::new("playerctl");
+                            if let Some(p) = pref.as_deref().filter(|s| !s.is_empty()) {
+                                cmd.args(["-p", p]);
+                            }
+                            let _ = cmd.arg("play-pause").status();
+                            gather_extras_for_player(pref.as_deref())
                         })
                         .await
                         .unwrap_or_default()
@@ -2354,30 +3048,182 @@ impl WibuUiDaemon {
                     DaemonMsg::ExtrasLoaded,
                 )
             }
-            ViewAction::MediaPrev => Task::perform(
-                async {
-                    tokio::task::spawn_blocking(|| {
-                        let _ = Command::new("playerctl").arg("previous").status();
-                        std::thread::sleep(Duration::from_millis(80));
-                        gather_extras()
+            ViewAction::MediaPrev => {
+                let pref = self.media_player_pref.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let mut cmd = Command::new("playerctl");
+                            if let Some(p) = pref.as_deref().filter(|s| !s.is_empty()) {
+                                cmd.args(["-p", p]);
+                            }
+                            let _ = cmd.arg("previous").status();
+                            std::thread::sleep(Duration::from_millis(80));
+                            gather_extras_for_player(pref.as_deref())
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::ExtrasLoaded,
+                )
+            }
+            ViewAction::MediaNext => {
+                let pref = self.media_player_pref.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let mut cmd = Command::new("playerctl");
+                            if let Some(p) = pref.as_deref().filter(|s| !s.is_empty()) {
+                                cmd.args(["-p", p]);
+                            }
+                            let _ = cmd.arg("next").status();
+                            std::thread::sleep(Duration::from_millis(80));
+                            gather_extras_for_player(pref.as_deref())
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::ExtrasLoaded,
+                )
+            }
+            ViewAction::MediaSeek(frac) => {
+                if self.extras.media_len_secs == 0 {
+                    return Task::none();
+                }
+                let target_secs = ((self.extras.media_len_secs as f32) * frac.clamp(0.0, 1.0))
+                    .round() as u64;
+                self.extras.media_pos_secs = target_secs;
+                let pref = self.media_player_pref.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let mut cmd = Command::new("playerctl");
+                            if let Some(p) = pref.as_deref().filter(|s| !s.is_empty()) {
+                                cmd.args(["-p", p]);
+                            }
+                            let _ = cmd
+                                .args(["position", &target_secs.to_string()])
+                                .status();
+                            gather_extras_for_player(pref.as_deref())
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::ExtrasLoaded,
+                )
+            }
+            ViewAction::MediaCyclePlayer => {
+                if self.extras.media_players.len() > 1 {
+                    let cur = self
+                        .media_player_pref
+                        .as_deref()
+                        .unwrap_or(&self.extras.media_player);
+                    let idx = self
+                        .extras
+                        .media_players
+                        .iter()
+                        .position(|p| p == cur || p.starts_with(cur))
+                        .unwrap_or(0);
+                    let next = self.extras.media_players[(idx + 1) % self.extras.media_players.len()].clone();
+                    self.media_player_pref = Some(next);
+                    return self.refresh_extras_task();
+                }
+                Task::none()
+            }
+            ViewAction::MediaSelectPlayer(p) => {
+                self.media_player_pref = Some(p);
+                self.refresh_extras_task()
+            }
+            ViewAction::MediaToggleEq => {
+                self.media_eq_open = !self.media_eq_open;
+                if self.media_eq_open {
+                    return Self::fetch_audio_task();
+                }
+                Task::none()
+            }
+            ViewAction::MediaSetEqTab(tab) => {
+                self.media_eq_tab = tab;
+                Self::fetch_audio_task()
+            }
+            ViewAction::MediaToggleBypass => {
+                let next = !self.audio.easyeffects.bypassed;
+                self.audio.easyeffects.bypassed = next;
+                Self::audio_rpc_task(Request::AudioSetEasyEffectsBypass { bypassed: next })
+            }
+            ViewAction::MediaLoadPreset(name) => {
+                self.audio.easyeffects.active_preset = name.clone();
+                self.audio.easyeffects.bypassed = false;
+                Self::audio_rpc_task(Request::AudioLoadEasyEffectsPreset { name })
+            }
+            ViewAction::MediaSetBand(idx, gain, commit) => {
+                if self.audio.easyeffects.bands.len() < 10 {
+                    let defs = [32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+                    self.audio.easyeffects.bands = defs
+                        .into_iter()
+                        .map(|freq| wibu_proto::EqBand { freq, gain: 0.0, q: 1.414 })
+                        .collect();
+                }
+                if let Some(b) = self.audio.easyeffects.bands.get_mut(idx) {
+                    b.gain = gain.clamp(-12.0, 12.0);
+                }
+                let now = Instant::now();
+                if commit || now.saturating_duration_since(self.eq_last_push) >= Duration::from_millis(180) {
+                    self.eq_last_push = now;
+                    return Self::audio_rpc_task(Request::AudioApplyEq {
+                        input_gain: self.audio.easyeffects.input_gain,
+                        bands: self.audio.easyeffects.bands.clone(),
+                        save_as: None,
+                    });
+                }
+                Task::none()
+            }
+            ViewAction::MediaSetPreamp(db, commit) => {
+                self.audio.easyeffects.input_gain = db.clamp(-6.0, 6.0);
+                let now = Instant::now();
+                if commit || now.saturating_duration_since(self.eq_last_push) >= Duration::from_millis(180) {
+                    self.eq_last_push = now;
+                    return Self::audio_rpc_task(Request::AudioApplyEq {
+                        input_gain: self.audio.easyeffects.input_gain,
+                        bands: self.audio.easyeffects.bands.clone(),
+                        save_as: None,
+                    });
+                }
+                Task::none()
+            }
+            ViewAction::MediaApplyCurve(curve) => {
+                let (gains, preamp) = curve.gains_and_preamp();
+                let defs = [32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+                let bands: Vec<wibu_proto::EqBand> = defs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, freq)| wibu_proto::EqBand {
+                        freq,
+                        gain: gains[i],
+                        q: 1.414,
                     })
-                    .await
-                    .unwrap_or_default()
-                },
-                DaemonMsg::ExtrasLoaded,
-            ),
-            ViewAction::MediaNext => Task::perform(
-                async {
-                    tokio::task::spawn_blocking(|| {
-                        let _ = Command::new("playerctl").arg("next").status();
-                        std::thread::sleep(Duration::from_millis(80));
-                        gather_extras()
-                    })
-                    .await
-                    .unwrap_or_default()
-                },
-                DaemonMsg::ExtrasLoaded,
-            ),
+                    .collect();
+                self.audio.easyeffects.input_gain = preamp;
+                self.audio.easyeffects.bands = bands.clone();
+                self.audio.easyeffects.bypassed = false;
+                Self::audio_rpc_task(Request::AudioApplyEq {
+                    input_gain: preamp,
+                    bands,
+                    save_as: None,
+                })
+            }
+            ViewAction::MediaPresetSearch(q) => {
+                self.media_preset_query = q;
+                Task::none()
+            }
+            ViewAction::MediaPresetCategory(cat) => {
+                self.media_preset_cat = cat;
+                Task::none()
+            }
+            ViewAction::MediaOpenEasyEffects => {
+                let _ = Command::new("easyeffects").spawn();
+                self.bar_popup_anim.close(Instant::now());
+                Task::none()
+            }
             ViewAction::ToggleMic => {
                 self.extras.mic_muted = !self.extras.mic_muted;
                 Task::perform(
@@ -2404,56 +3250,22 @@ impl WibuUiDaemon {
                 self.handle_view_action(ViewAction::SetPowerMode(next))
             }
             ViewAction::ToggleBarPopup(next) => {
-                let target = if self.bar_popup == next {
-                    BarPopup::None
-                } else {
-                    next
-                };
-                self.bar_popup = target;
-                if target != BarPopup::None {
-                    self.bar_popup_started = Some(Instant::now());
-                    self.bar_popup_y = -20.0;
-                } else {
-                    self.bar_popup_started = None;
-                    self.bar_popup_y = 0.0;
+                let now = Instant::now();
+                if next == BarPopup::None {
+                    self.bar_popup_anim.close(now);
+                    return Task::none();
                 }
-                let h = if target == BarPopup::None {
-                    BAR_SZ.1
-                } else {
-                    BAR_POPUP_H
-                };
-                let resize = Task::batch([
-                    Task::done(DaemonMsg::SizeChange {
-                        id: self.bar_id,
-                        size: (BAR_SZ.0, h),
-                    }),
-                    Task::done(DaemonMsg::SetInputRegion {
-                        id: self.bar_id,
-                        callback: full_region(BAR_SZ.0 as i32, h as i32),
-                    }),
-                ]);
-                if target != BarPopup::None {
-                    if target == BarPopup::Notifications {
-                        Task::batch([resize, Self::fetch_notifications_task()])
-                    } else if target == BarPopup::Weather {
-                        let fetch_w = Task::perform(
-                            async {
-                                tokio::task::spawn_blocking(|| {
-                                    refresh_weather_cache_if_stale();
-                                    gather_extras()
-                                })
-                                .await
-                                .unwrap_or_default()
-                            },
-                            DaemonMsg::ExtrasLoaded,
-                        );
-                        Task::batch([resize, fetch_w])
-                    } else {
-                        Task::batch([resize, self.refresh_extras_task()])
-                    }
-                } else {
-                    resize
+                let close_others = self.close_competing_overlays("bar_popup");
+                let was_active = self.bar_popup_anim.is_active();
+                let opened = self.bar_popup_anim.toggle(next, now);
+                let mut tasks = vec![close_others];
+                if !was_active && self.bar_popup_anim.is_active() {
+                    tasks.push(self.expand_bar_for_popup());
                 }
+                if let Some(target) = opened {
+                    tasks.push(self.fetch_bar_popup_data(target));
+                }
+                Task::batch(tasks)
             }
             ViewAction::NotifyToggleDnd => {
                 let next = !self.notify.snapshot.dnd;
@@ -2537,13 +3349,9 @@ impl WibuUiDaemon {
                     self.power.start_close_animation();
                     self.power_cache.clear();
                 }
-                Task::none()
+                self.sync_scrim()
             }
             ViewAction::OpenLauncher => {
-                if self.hub_vis && !self.hub.is_closing() {
-                    self.hub.start_close_animation();
-                    self.hub_cache.clear();
-                }
                 self.update(DaemonMsg::IpcRequest(Request::UiShow {
                     panel: "launcher".into(),
                     title: None,
@@ -2556,10 +3364,6 @@ impl WibuUiDaemon {
                 value: None,
             })),
             ViewAction::OpenPowerMenu => {
-                if self.hub_vis && !self.hub.is_closing() {
-                    self.hub.start_close_animation();
-                    self.hub_cache.clear();
-                }
                 self.update(DaemonMsg::IpcRequest(Request::UiShow {
                     panel: "powermenu".into(),
                     title: None,
@@ -2575,28 +3379,63 @@ impl WibuUiDaemon {
                     self.hub.start_close_animation();
                     self.hub_cache.clear();
                 }
-                Task::none()
+                self.sync_scrim()
             }
         }
     }
 
     fn view(&self, id: Id) -> Element<'_, DaemonMsg> {
+        let dim_a = self.scrim_anim.alpha.clamp(0.0, 0.22);
+
         if id == self.launcher_id && self.launcher_vis {
-            self.launcher
-                .view(&self.palette, &self.launcher_cache)
-                .map(DaemonMsg::PhoneUi)
+            wrap_with_scrim(
+                self.launcher
+                    .view(&self.palette, &self.launcher_cache)
+                    .map(DaemonMsg::PhoneUi),
+                LAUNCHER_SZ,
+                Alignment::Center,
+                Alignment::End,
+                Padding::ZERO,
+                dim_a,
+            )
         } else if id == self.hub_id && self.hub_vis {
-            self.hub
-                .view(&self.palette, &self.hub_cache)
-                .map(DaemonMsg::HubUi)
+            wrap_with_scrim(
+                self.hub
+                    .view(&self.palette, &self.hub_cache)
+                    .map(DaemonMsg::HubUi),
+                HUB_SZ,
+                Alignment::End,
+                Alignment::End,
+                Padding {
+                    top: 0.0,
+                    right: 12.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                },
+                dim_a,
+            )
         } else if id == self.power_id && self.power_vis {
-            self.power
-                .view(&self.palette, &self.power_cache)
-                .map(DaemonMsg::PowerUi)
+            wrap_with_scrim(
+                self.power
+                    .view(&self.palette, &self.power_cache)
+                    .map(DaemonMsg::PowerUi),
+                POWER_SZ,
+                Alignment::Center,
+                Alignment::Center,
+                Padding::ZERO,
+                dim_a,
+            )
         } else if id == self.mc_id && self.mc_vis {
-            self.mc
-                .view(&self.palette, &self.mc_cache)
-                .map(DaemonMsg::Mc)
+            wrap_with_scrim(
+                self.mc
+                    .view(&self.palette, &self.mc_cache)
+                    .map(DaemonMsg::Mc),
+                MC_LAYER_SZ,
+                Alignment::Center,
+                Alignment::End,
+                Padding::ZERO,
+                dim_a,
+            )
         } else if id == self.dock_id && self.dock_vis {
             self.dock
                 .view(&self.palette, &self.extras, self.album_art.as_ref())
@@ -2614,6 +3453,10 @@ impl WibuUiDaemon {
         } else if id == self.osd_id && self.osd_vis {
             view_osd(&self.palette, &self.osd, &self.osd_cache)
         } else if id == self.bar_id && self.bar_vis {
+            let pop_vis = self.bar_popup_anim.visible().unwrap_or(BarPopup::None);
+            let pop_hi = self.bar_popup_anim.highlighted().unwrap_or(BarPopup::None);
+            let pop_y = self.bar_popup_anim.slide_y(-52.0);
+            let pop_prog = self.bar_popup_anim.progress;
             view_bar(
                 BarViewArgs {
                     palette: &self.palette,
@@ -2624,8 +3467,15 @@ impl WibuUiDaemon {
                     active_icon: &self.active_icon,
                     album_art: self.album_art.as_ref(),
                     eq_phase: self.eq_phase,
-                    popup: self.bar_popup,
-                    popup_y: self.bar_popup_y,
+                    popup_visible: pop_vis,
+                    popup_highlighted: pop_hi,
+                    popup_y: pop_y,
+                    popup_progress: pop_prog,
+                    audio: &self.audio,
+                    media_eq_open: self.media_eq_open,
+                    media_eq_tab: self.media_eq_tab,
+                    media_preset_query: &self.media_preset_query,
+                    media_preset_cat: self.media_preset_cat,
                     weather_tab: self.weather_tab,
                     weather_hourly: self.weather_hourly,
                     cal_month_offset: self.cal_month_offset,
@@ -2636,6 +3486,42 @@ impl WibuUiDaemon {
             Space::new().into()
         }
     }
+}
+
+fn wrap_with_scrim<'a>(
+    inner: Element<'a, DaemonMsg>,
+    sz: (u32, u32),
+    ax: Alignment,
+    ay: Alignment,
+    pad: Padding,
+    dim_a: f32,
+) -> Element<'a, DaemonMsg> {
+    let bg = mouse_area(
+        container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| {
+            container::Style {
+                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, dim_a))),
+                ..Default::default()
+            }
+        }),
+    )
+    .on_press(DaemonMsg::ClickOutside)
+    .on_right_press(DaemonMsg::ClickOutside);
+
+    let fg = container(
+        container(inner)
+            .width(Length::Fixed(sz.0 as f32))
+            .height(Length::Fixed(sz.1 as f32)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_x(ax)
+    .align_y(ay)
+    .padding(pad);
+
+    stack![bg, fg]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 /// Watches matugen wallpaper palette files so changing wallpaper hot-reloads EVERY open surface instantly.

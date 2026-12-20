@@ -44,6 +44,7 @@ pub struct PolkitUiState {
     pub y_offset: f32,
     pub shake_x: f32,
     open_started: Option<Instant>,
+    close_started: Option<Instant>,
     shake_started: Option<Instant>,
 }
 
@@ -58,28 +59,47 @@ impl PolkitUiState {
         Self {
             info: None,
             password: String::new(),
-            y_offset: -28.0,
+            y_offset: -32.0,
             shake_x: 0.0,
             open_started: None,
+            close_started: None,
             shake_started: None,
         }
     }
 
     pub fn set_prompt(&mut self, info: Option<PolkitPromptInfo>) -> bool {
         let was_failed = self.info.as_ref().map(|i| i.failed).unwrap_or(false);
-        let is_new = self.info.is_none() && info.is_some();
+        let is_new = (self.info.is_none() || self.close_started.is_some()) && info.is_some();
         let now_failed = info.as_ref().map(|i| i.failed).unwrap_or(false);
         if is_new {
             self.password.clear();
-            self.y_offset = -30.0;
+            self.y_offset = -36.0;
+            self.close_started = None;
             self.open_started = Some(Instant::now());
         }
         if now_failed && !was_failed {
             self.password.clear();
             self.shake_started = Some(Instant::now());
         }
+        if info.is_none() {
+            self.open_started = None;
+            self.close_started = None;
+        }
         self.info = info;
         self.info.is_some()
+    }
+
+    pub fn start_close_animation(&mut self) -> bool {
+        if self.close_started.is_some() || self.info.is_none() {
+            return false;
+        }
+        self.open_started = None;
+        self.close_started = Some(Instant::now());
+        true
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.close_started.is_some()
     }
 
     pub fn focus_input<M: 'static>() -> Task<M> {
@@ -87,18 +107,29 @@ impl PolkitUiState {
     }
 
     pub fn has_active_animation(&self) -> bool {
-        self.open_started.is_some() || self.shake_started.is_some()
+        self.open_started.is_some()
+            || self.close_started.is_some()
+            || self.shake_started.is_some()
     }
 
-    pub fn step_animation(&mut self, now: Instant) {
+    /// Returns `true` when close animation finishes and caller should hide the layer surface.
+    pub fn step_animation(&mut self, now: Instant) -> bool {
+        let mut finished_close = false;
         if let Some(t0) = self.open_started {
-            let p = (now.saturating_duration_since(t0).as_secs_f32() / 0.28).clamp(0.0, 1.0);
-            let inv = p - 1.0;
-            let k = 1.0 + 1.55 * inv.powi(3) + 0.55 * inv.powi(2);
-            self.y_offset = (1.0 - k) * -32.0;
+            let p = (now.saturating_duration_since(t0).as_secs_f32() / 0.30).clamp(0.0, 1.0);
+            let k = crate::anim::ease_out_back(p, 1.15);
+            self.y_offset = (1.0 - k) * -36.0;
             if p >= 1.0 {
                 self.open_started = None;
                 self.y_offset = 0.0;
+            }
+        } else if let Some(t0) = self.close_started {
+            let p = (now.saturating_duration_since(t0).as_secs_f32() / 0.20).clamp(0.0, 1.0);
+            let k = crate::anim::ease_in_cubic(p);
+            self.y_offset = k * -48.0;
+            if p >= 1.0 {
+                self.close_started = None;
+                finished_close = true;
             }
         }
         if let Some(t0) = self.shake_started {
@@ -109,6 +140,7 @@ impl PolkitUiState {
                 self.shake_x = 0.0;
             }
         }
+        finished_close
     }
 
     pub fn view<'a>(&'a self, palette: &'a ThemePalette) -> Element<'a, PolkitMsg> {

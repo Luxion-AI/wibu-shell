@@ -29,6 +29,30 @@ pub enum Request {
     LaptopSetFnLock { enabled: bool },
     LaptopSetCharge { start: u8, end: u8 },
     LaptopSetBrightness { percent: u8 },
+    LaptopSetWebcam { enabled: bool },
+    AudioStatus,
+    AudioSetEasyEffectsBypass { bypassed: bool },
+    AudioLoadEasyEffectsPreset { name: String },
+    AudioApplyEq {
+        input_gain: f32,
+        bands: Vec<EqBand>,
+        save_as: Option<String>,
+    },
+    AudioSetDefaultSink { name: String },
+    AudioSetDefaultSource { name: String },
+    AudioSetSourceVolume { percent: u8 },
+    AudioSetStreamVolume { id: u32, percent: u8 },
+    AudioToggleStreamMute { id: u32 },
+    SysControlStatus,
+    WifiSetEnabled { enabled: bool },
+    WifiScan,
+    WifiConnect { ssid: String },
+    WifiDisconnect,
+    BtSetEnabled { enabled: bool },
+    BtToggleDevice { mac: String, connect: bool },
+    NightLightSet { enabled: bool, temp_k: u16 },
+    CaffeineSet { enabled: bool },
+    AirplaneSet { enabled: bool },
     ThemePalette,
     ThemeSync,
     LauncherList,
@@ -58,12 +82,96 @@ pub enum Response {
     Pong { version: String, uptime_secs: u64 },
     NiriSnapshot(NiriSnapshot),
     LaptopStatus(LaptopStatus),
+    AudioStatus(AudioSnapshot),
+    SysControlStatus(SystemControlSnapshot),
     ThemePalette(ThemePalette),
     LauncherApps { apps: Vec<AppEntry> },
     Notifications(NotificationSnapshot),
     PolkitStatus { prompt: Option<PolkitPromptInfo> },
     Ok { message: String },
     Error { message: String },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EqBand {
+    pub freq: f32,
+    pub gain: f32,
+    pub q: f32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EasyEffectsState {
+    pub running: bool,
+    pub bypassed: bool,
+    pub active_preset: String,
+    pub base_preset: String,
+    pub active_plugins: Vec<String>,
+    pub most_used: Vec<String>,
+    pub presets: Vec<String>,
+    pub input_gain: f32,
+    pub bands: Vec<EqBand>,
+    pub sample_rate: u32,
+    pub sample_format: String,
+    pub quantum: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AudioDevice {
+    pub id: u32,
+    pub name: String,
+    pub description: String,
+    pub port_label: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AudioStream {
+    pub id: u32,
+    pub app_name: String,
+    pub media_name: String,
+    pub volume_pct: u8,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AudioSnapshot {
+    pub easyeffects: EasyEffectsState,
+    pub sinks: Vec<AudioDevice>,
+    pub sources: Vec<AudioDevice>,
+    pub streams: Vec<AudioStream>,
+    pub sink_vol_pct: u8,
+    pub sink_muted: bool,
+    pub source_vol_pct: u8,
+    pub source_muted: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WifiNetwork {
+    pub ssid: String,
+    pub signal: u8,
+    pub secured: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BtDevice {
+    pub mac: String,
+    pub name: String,
+    pub connected: bool,
+    pub battery_pct: Option<u8>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SystemControlSnapshot {
+    pub wifi_enabled: bool,
+    pub wifi_ssid: String,
+    pub wifi_networks: Vec<WifiNetwork>,
+    pub bt_enabled: bool,
+    pub bt_devices: Vec<BtDevice>,
+    pub night_light_on: bool,
+    pub night_light_temp: u16,
+    pub caffeine_on: bool,
+    pub airplane_on: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

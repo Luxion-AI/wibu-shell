@@ -1,8 +1,10 @@
+mod anim;
 mod calc;
 mod config;
 mod daemon_ui;
 mod desktop_info;
 mod dock;
+mod eq_widget;
 mod hub_screen;
 mod ipc;
 mod launcher;
@@ -21,7 +23,7 @@ mod theme;
 
 use config::{ActiveAppIcon, UiConfig, load_ui_config};
 use desktop_info::{DesktopExtras, gather_extras, refresh_weather_cache_if_stale};
-use hub_screen::{HubHit, HubPhoneState};
+use hub_screen::{HubData, HubHit, HubPhoneState, HubTab};
 use iced::keyboard;
 use iced::widget::canvas;
 use iced::{Color, Element, Subscription, Task};
@@ -40,7 +42,10 @@ use ptero::{Job, JobResult, StreamEvent, run_stream};
 use std::process::Command;
 use std::time::Duration;
 use sticker_ui::{BarPopup, BarViewArgs, OsdState, PowerAction, ViewAction, view_bar, view_osd};
-use wibu_proto::{AppEntry, LaptopStatus, NiriSnapshot, NotificationSnapshot, Request, ThemePalette};
+use wibu_proto::{
+    AppEntry, AudioSnapshot, LaptopStatus, NiriSnapshot, NotificationSnapshot, Request,
+    SystemControlSnapshot, ThemePalette,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum UiMode {
@@ -231,6 +236,8 @@ struct WibuApp {
     palette: ThemePalette,
     laptop: LaptopStatus,
     niri: NiriSnapshot,
+    audio: AudioSnapshot,
+    sysctl: SystemControlSnapshot,
     extras: DesktopExtras,
     notifications: NotificationSnapshot,
     active_icon: ActiveAppIcon,
@@ -273,15 +280,27 @@ impl WibuApp {
         let ui_cfg: UiConfig = load_ui_config();
         let (palette, laptop, niri) = fetch_all_sync();
         let extras = DesktopExtras::default();
+        let audio = AudioSnapshot::default();
+        let sysctl = SystemControlSnapshot::default();
+        let notifications = NotificationSnapshot::default();
         let flat = ui_cfg.depth_effect == "flat";
         let mut launcher = LauncherState::new(Vec::new(), &palette, flat);
-        let mut hub = HubPhoneState::new(&palette, &laptop, &niri, &extras, flat);
+        let hub_data = HubData {
+            palette: &palette,
+            laptop: &laptop,
+            niri: &niri,
+            extras: &extras,
+            audio: &audio,
+            sysctl: &sysctl,
+            notifs: &notifications,
+        };
+        let mut hub = HubPhoneState::new(hub_data, flat);
         let mut power = PowerPhoneState::new(&palette, &laptop, flat);
         let mut mc = McTabletState::new(flat);
         let mut osd = OsdState::new();
         match &mode {
             UiMode::Launcher => launcher.start_open_animation(&palette, false),
-            UiMode::Hub => hub.start_open_animation(&palette, &laptop, &niri, &extras, false),
+            UiMode::Hub => hub.start_open_animation(hub_data, false),
             UiMode::PowerMenu => power.start_open_animation(&palette, &laptop, false),
             UiMode::McTablet => mc.start_open_animation(&palette, false),
             UiMode::Osd { title, value } => osd.trigger(title.clone(), *value, false, false),
@@ -320,8 +339,10 @@ impl WibuApp {
                 palette,
                 laptop,
                 niri,
+                audio,
+                sysctl,
                 extras,
-                notifications: NotificationSnapshot::default(),
+                notifications,
                 active_icon: ActiveAppIcon::None,
                 bar_popup: BarPopup::None,
                 launcher,
@@ -334,6 +355,18 @@ impl WibuApp {
             },
             init_task,
         )
+    }
+
+    fn redraw_hub(&mut self) {
+        self.hub.redraw(HubData {
+            palette: &self.palette,
+            laptop: &self.laptop,
+            niri: &self.niri,
+            extras: &self.extras,
+            audio: &self.audio,
+            sysctl: &self.sysctl,
+            notifs: &self.notifications,
+        });
     }
 
     fn spawn_mc_job(job: Job) -> Task<Message> {
@@ -511,9 +544,7 @@ impl WibuApp {
                 self.niri = n;
                 match self.mode {
                     UiMode::Launcher => self.launcher.redraw_screen(&self.palette),
-                    UiMode::Hub => self
-                        .hub
-                        .redraw(&self.palette, &self.laptop, &self.niri, &self.extras),
+                    UiMode::Hub => self.redraw_hub(),
                     UiMode::PowerMenu => self.power.redraw(&self.palette, &self.laptop),
                     UiMode::Osd { .. } => self.cache.clear(),
                     UiMode::McTablet | UiMode::Dock | UiMode::Bar => {}
@@ -523,8 +554,7 @@ impl WibuApp {
             Message::ExtrasLoaded(ex) => {
                 self.extras = ex;
                 if matches!(self.mode, UiMode::Hub) {
-                    self.hub
-                        .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                    self.redraw_hub();
                 }
                 Task::none()
             }
@@ -540,6 +570,10 @@ impl WibuApp {
                     PhoneUiEvent::ScrollWheel(dy) => {
                         self.launcher.handle_scroll(dy);
                     }
+                    PhoneUiEvent::ClickOutside => {
+                        self.launcher.start_close_animation();
+                    }
+                    PhoneUiEvent::DragFace(_) | PhoneUiEvent::Release => {}
                     PhoneUiEvent::ClickFace(fx, fy) => match self.launcher.hit_test_face(fx, fy) {
                         PhoneHit::FilterWeb => {
                             self.launcher.filter = self.launcher.filter.toggle(LauncherFilter::Web);
@@ -585,24 +619,61 @@ impl WibuApp {
                 PhoneUiEvent::HoverFace(face) => {
                     self.hub.handle_hover(
                         face,
-                        &self.palette,
-                        &self.laptop,
-                        &self.niri,
-                        &self.extras,
+                        HubData {
+                            palette: &self.palette,
+                            laptop: &self.laptop,
+                            niri: &self.niri,
+                            extras: &self.extras,
+                            audio: &self.audio,
+                            sysctl: &self.sysctl,
+                            notifs: &self.notifications,
+                        },
                     );
                     Task::none()
                 }
                 PhoneUiEvent::ScrollWheel(_) => Task::none(),
+                PhoneUiEvent::ClickOutside => {
+                    self.hub.start_close_animation();
+                    Task::none()
+                }
+                PhoneUiEvent::DragFace(_) | PhoneUiEvent::Release => Task::none(),
                 PhoneUiEvent::ClickFace(fx, fy) => {
-                    match HubPhoneState::hit_test(&self.palette, &self.niri, fx, fy) {
+                    let hit = self.hub.hit_test(
+                        HubData {
+                            palette: &self.palette,
+                            laptop: &self.laptop,
+                            niri: &self.niri,
+                            extras: &self.extras,
+                            audio: &self.audio,
+                            sysctl: &self.sysctl,
+                            notifs: &self.notifications,
+                        },
+                        fx,
+                        fy,
+                    );
+                    match hit {
+                        HubHit::SelectTab(t) => {
+                            self.hub.set_tab(
+                                t,
+                                HubData {
+                                    palette: &self.palette,
+                                    laptop: &self.laptop,
+                                    niri: &self.niri,
+                                    extras: &self.extras,
+                                    audio: &self.audio,
+                                    sysctl: &self.sysctl,
+                                    notifs: &self.notifications,
+                                },
+                            );
+                            Task::none()
+                        }
                         HubHit::OpenLauncher => self.update(Message::Action(ViewAction::OpenLauncher)),
                         HubHit::OpenPowerMenu => self.update(Message::Action(ViewAction::OpenPowerMenu)),
                         HubHit::PowerMode(m) => self.update(Message::Action(ViewAction::SetPowerMode(m))),
                         HubHit::FanMode(f) => self.update(Message::Action(ViewAction::SetFanMode(f))),
                         HubHit::SetBrightness(pct) => {
-                            self.laptop.backlight.percent = pct as i64;
-                            self.hub
-                                .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                            self.laptop.backlight.percent = i64::from(pct);
+                            self.redraw_hub();
                             Task::perform(
                                 async move {
                                     let _ = rpc(&Request::LaptopSetBrightness { percent: pct });
@@ -614,8 +685,7 @@ impl WibuApp {
                         HubHit::SetVolume(pct) => {
                             self.extras.volume_pct = pct;
                             self.extras.volume_muted = pct == 0;
-                            self.hub
-                                .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                            self.redraw_hub();
                             let pct_str = format!("{pct}%");
                             Task::perform(
                                 async move {
@@ -633,8 +703,7 @@ impl WibuApp {
                         }
                         HubHit::ToggleMute => {
                             self.extras.volume_muted = !self.extras.volume_muted;
-                            self.hub
-                                .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                            self.redraw_hub();
                             Task::perform(
                                 async {
                                     tokio::task::spawn_blocking(|| {
@@ -666,7 +735,7 @@ impl WibuApp {
                         HubHit::FocusWindow(id) => {
                             self.update(Message::Action(ViewAction::FocusWindow(id)))
                         }
-                        HubHit::None => Task::none(),
+                        _ => Task::none(),
                     }
                 }
             },
@@ -676,6 +745,11 @@ impl WibuApp {
                     Task::none()
                 }
                 PhoneUiEvent::ScrollWheel(_) => Task::none(),
+                PhoneUiEvent::ClickOutside => {
+                    self.power.start_close_animation();
+                    Task::none()
+                }
+                PhoneUiEvent::DragFace(_) | PhoneUiEvent::Release => Task::none(),
                 PhoneUiEvent::ClickFace(fx, fy) => {
                     if let Some(idx) = PowerPhoneState::tile_at(fx, fy)
                         && let Some(act) =
@@ -687,10 +761,14 @@ impl WibuApp {
                 }
             },
             Message::Action(act) => match act {
+                ViewAction::Noop => Task::none(),
+                ViewAction::CloseBarPopup => {
+                    self.bar_popup = BarPopup::None;
+                    Task::none()
+                }
                 ViewAction::SetPowerMode(m) => {
                     self.laptop.mode = m.clone();
-                    self.hub
-                        .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                    self.redraw_hub();
                     Task::perform(
                         async move {
                             let _ = rpc(&Request::LaptopSetMode { mode: m });
@@ -701,8 +779,7 @@ impl WibuApp {
                 }
                 ViewAction::SetFanMode(f) => {
                     self.laptop.fan_mode = f.clone();
-                    self.hub
-                        .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                    self.redraw_hub();
                     Task::perform(
                         async move {
                             let _ = rpc(&Request::LaptopSetFan { fan_mode: f });
@@ -716,8 +793,7 @@ impl WibuApp {
                     self.laptop.keyboard.red = r as i64;
                     self.laptop.keyboard.green = g as i64;
                     self.laptop.keyboard.blue = b as i64;
-                    self.hub
-                        .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                    self.redraw_hub();
                     Task::perform(
                         async move {
                             let _ = rpc(&Request::LaptopSetKbd { brightness, r, g, b });
@@ -729,8 +805,7 @@ impl WibuApp {
                 ViewAction::ToggleFnLock => {
                     let next = !self.laptop.keyboard.fn_lock;
                     self.laptop.keyboard.fn_lock = next;
-                    self.hub
-                        .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                    self.redraw_hub();
                     Task::perform(
                         async move {
                             let _ = rpc(&Request::LaptopSetFnLock { enabled: next });
@@ -742,8 +817,7 @@ impl WibuApp {
                 ViewAction::SetCharge(start, end) => {
                     self.laptop.battery.charge_start = start as i64;
                     self.laptop.battery.charge_end = end as i64;
-                    self.hub
-                        .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                    self.redraw_hub();
                     Task::perform(
                         async move {
                             let _ = rpc(&Request::LaptopSetCharge { start, end });
@@ -768,8 +842,7 @@ impl WibuApp {
                 ),
                 ViewAction::MediaToggle => {
                     self.extras.media_playing = !self.extras.media_playing;
-                    self.hub
-                        .redraw(&self.palette, &self.laptop, &self.niri, &self.extras);
+                    self.redraw_hub();
                     Task::perform(
                         async {
                             tokio::task::spawn_blocking(|| {
@@ -865,7 +938,20 @@ impl WibuApp {
                 | ViewAction::WeatherSetHourly(_)
                 | ViewAction::WeatherRefresh
                 | ViewAction::CalMonthDelta(_)
-                | ViewAction::CalMonthReset => Task::none(),
+                | ViewAction::CalMonthReset
+                | ViewAction::MediaSeek(_)
+                | ViewAction::MediaCyclePlayer
+                | ViewAction::MediaSelectPlayer(_)
+                | ViewAction::MediaToggleEq
+                | ViewAction::MediaSetEqTab(_)
+                | ViewAction::MediaToggleBypass
+                | ViewAction::MediaLoadPreset(_)
+                | ViewAction::MediaSetBand(_, _, _)
+                | ViewAction::MediaSetPreamp(_, _)
+                | ViewAction::MediaApplyCurve(_)
+                | ViewAction::MediaPresetSearch(_)
+                | ViewAction::MediaPresetCategory(_)
+                | ViewAction::MediaOpenEasyEffects => Task::none(),
                 ViewAction::Close => {
                     if matches!(self.mode, UiMode::PowerMenu) {
                         self.power.start_close_animation();
@@ -1002,8 +1088,15 @@ impl WibuApp {
                     active_icon: &self.active_icon,
                     album_art: None,
                     eq_phase: self.eq_phase,
-                    popup: self.bar_popup,
+                    popup_visible: self.bar_popup,
+                    popup_highlighted: self.bar_popup,
                     popup_y: 0.0,
+                    popup_progress: if self.bar_popup != BarPopup::None { 1.0 } else { 0.0 },
+                    audio: &self.audio,
+                    media_eq_open: false,
+                    media_eq_tab: 0,
+                    media_preset_query: "",
+                    media_preset_cat: eq_widget::PresetCategory::All,
                     weather_tab: 0,
                     weather_hourly: false,
                     cal_month_offset: 0,
@@ -1088,6 +1181,7 @@ pub(crate) fn handle_power_key(
     }
 }
 
+/// Returns `Some(true)` to animate-close, `Some(false)` when tab switched (caller redraws).
 pub(crate) fn handle_hub_key(
     hub: &mut HubPhoneState,
     key: keyboard::Key<&str>,
@@ -1095,6 +1189,26 @@ pub(crate) fn handle_hub_key(
 ) -> Option<bool> {
     match key {
         keyboard::Key::Named(keyboard::key::Named::Escape) => Some(true),
+        keyboard::Key::Named(keyboard::key::Named::Tab) => {
+            hub.tab = hub.tab.next();
+            Some(false)
+        }
+        keyboard::Key::Character("1") if !modifiers.alt() => {
+            hub.tab = HubTab::Quick;
+            Some(false)
+        }
+        keyboard::Key::Character("2") if !modifiers.alt() => {
+            hub.tab = HubTab::Audio;
+            Some(false)
+        }
+        keyboard::Key::Character("3") if !modifiers.alt() => {
+            hub.tab = HubTab::Net;
+            Some(false)
+        }
+        keyboard::Key::Character("4") if !modifiers.alt() => {
+            hub.tab = HubTab::Power;
+            Some(false)
+        }
         keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
             if modifiers.alt() {
                 hub.target_pose.yaw = (hub.target_pose.yaw - 11.0).clamp(-36.0, 36.0);
@@ -1295,6 +1409,9 @@ pub(crate) fn run_desktop_cmd(cmd: &str) {
     match cmd {
         "screenshot" => {
             let _ = Command::new("wibu-ctl").arg("screenshot").spawn();
+        }
+        "ocr" => {
+            let _ = Command::new("wibu-ctl").args(["screenshot", "--ocr"]).spawn();
         }
         "picker" => {
             let _ = Command::new("wibu-ctl").arg("pick-color").spawn();
