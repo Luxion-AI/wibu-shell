@@ -1,6 +1,7 @@
 mod anim;
 mod calc;
 mod clipboard_studio;
+mod color_picker;
 mod config;
 mod daemon_ui;
 mod desktop_info;
@@ -10,6 +11,7 @@ mod emoji_picker;
 mod eq_pad;
 mod eq_widget;
 mod game_hud;
+mod gamepad;
 mod hub_screen;
 mod ipc;
 mod keybinds_studio;
@@ -31,9 +33,11 @@ mod sekai;
 mod settings_studio;
 mod spectrum;
 mod sticker_ui;
+mod sys_monitor;
 mod theme;
 mod transition_fx;
 mod wallpaper_studio;
+mod window_switcher;
 
 use config::{ActiveAppIcon, UiConfig, load_ui_config};
 use desktop_info::{DesktopExtras, gather_extras, refresh_weather_cache_if_stale};
@@ -1087,6 +1091,7 @@ impl WibuApp {
                 | ViewAction::UpdatesRefresh
                 | ViewAction::UpdatesUpgrade
                 | ViewAction::UpdatesSelfUpdate
+                | ViewAction::SwitchKbLayout
                 | ViewAction::OpenEqPad => Task::none(),
                 ViewAction::Close => {
                     if matches!(self.mode, UiMode::PowerMenu) {
@@ -1264,6 +1269,7 @@ impl WibuApp {
                         privacy: &DEFAULT_PRIVACY,
                         updates: &DEFAULT_UPDATES,
                         bar_show_updates: true,
+                        bar_show_kb_layout: false,
                         bar_style: "float",
                         lyrics: &DEFAULT_LYRICS,
                         media_pos_ms: 0,

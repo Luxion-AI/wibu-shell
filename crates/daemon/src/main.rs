@@ -11,6 +11,7 @@ mod notifications;
 mod polkit;
 mod privacy;
 mod smart_modes;
+mod sysmon;
 mod theming;
 mod tray;
 mod updates;
@@ -23,6 +24,7 @@ use notifications::NotifyStore;
 use polkit::PolkitStore;
 use serde_json::json;
 use smart_modes::SmartModeStore;
+use sysmon::SysMonStore;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -44,6 +46,7 @@ struct DaemonCtx {
     updates: Arc<RwLock<UpdatesSnapshot>>,
     audio: Arc<Mutex<AudioStore>>,
     sysctl: Arc<Mutex<SysControlStore>>,
+    sysmon: Arc<Mutex<SysMonStore>>,
     config: Arc<RwLock<ShellConfig>>,
     modes: Arc<RwLock<SmartModeStore>>,
     started: Instant,
@@ -71,6 +74,7 @@ async fn main() -> Result<()> {
         })),
         audio: Arc::new(Mutex::new(AudioStore::default())),
         sysctl: Arc::new(Mutex::new(SysControlStore::default())),
+        sysmon: Arc::new(Mutex::new(SysMonStore::default())),
         config: Arc::new(RwLock::new(config::load_config())),
         modes: Arc::new(RwLock::new(SmartModeStore::default())),
         started: Instant::now(),
@@ -164,6 +168,63 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
             match niri::send_action(json!({ "CloseWindow": { "id": id } })).await {
                 Ok(()) => Response::Ok { message: "closed window".into() },
                 Err(message) => Response::Error { message },
+            }
+        }
+        Request::NiriOutputs => match tokio::task::spawn_blocking(niri::query_outputs).await {
+            Ok(Ok(outputs)) => Response::NiriOutputs { outputs },
+            Ok(Err(message)) => Response::Error { message },
+            Err(e) => Response::Error { message: e.to_string() },
+        },
+        Request::NiriApplyOutput {
+            name,
+            mode,
+            scale,
+            x,
+            y,
+            transform,
+            vrr,
+            persist,
+        } => {
+            match tokio::task::spawn_blocking(move || {
+                niri::apply_output(
+                    &name,
+                    mode.as_deref(),
+                    scale,
+                    x,
+                    y,
+                    transform.as_deref(),
+                    vrr.as_deref(),
+                    persist,
+                )
+            })
+            .await
+            {
+                Ok(Ok(outputs)) => Response::NiriOutputs { outputs },
+                Ok(Err(message)) => Response::Error { message },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::NiriSwitchLayout { next, index } => match niri::switch_layout(next, index).await {
+            Ok(()) => Response::Ok { message: "switched layout".into() },
+            Err(message) => Response::Error { message },
+        },
+        Request::SysMonitorStatus => {
+            let store = ctx.sysmon.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
+                sysmon::gather_snapshot(&mut g)
+            })
+            .await
+            {
+                Ok(snap) => Response::SysMonitor(snap),
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::SysKillProcess { pid, force } => {
+            match tokio::task::spawn_blocking(move || sysmon::kill_process(pid, force)).await {
+                Ok(Ok(message)) => Response::Ok { message },
+                Ok(Err(message)) => Response::Error { message },
+                Err(e) => Response::Error { message: e.to_string() },
             }
         }
         Request::LaptopStatus => Response::LaptopStatus(hardware::gather_status().await),

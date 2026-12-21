@@ -132,6 +132,7 @@ pub enum EqPadMsg {
 pub struct EqPadState {
     pub selected_band: usize,
     pub screen_tab: ScreenTab,
+    pub gamepad_connected: bool,
     /// Animated normalized stick tilt impulses (decays smoothly to 0 at 144Hz).
     pub left_stick_tilt: (f32, f32),
     pub right_stick_tilt: (f32, f32),
@@ -152,6 +153,7 @@ impl EqPadState {
         Self {
             selected_band: 2,
             screen_tab: ScreenTab::EqDeck,
+            gamepad_connected: false,
             left_stick_tilt: (0.0, 0.0),
             right_stick_tilt: (0.0, 0.0),
             last_step: None,
@@ -315,6 +317,7 @@ impl EqPadState {
             dsp_active,
             auto_eq_on: audio.auto_eq.enabled,
             shazam_busy,
+            gamepad_connected: self.gamepad_connected,
             screen_tab: self.screen_tab,
             active_curve,
             left_stick_tilt: self.left_stick_tilt,
@@ -972,6 +975,7 @@ struct RogAllyHardwareProgram {
     dsp_active: bool,
     auto_eq_on: bool,
     shazam_busy: bool,
+    gamepad_connected: bool,
     screen_tab: ScreenTab,
     active_curve: Option<EqCurvePreset>,
     left_stick_tilt: (f32, f32),
@@ -1536,9 +1540,17 @@ impl canvas::Program<EqPadMsg> for RogAllyHardwareProgram {
                     .with_width(1.0),
             );
             frame.fill_text(canvas::Text {
-                content: "ROG  ·  WIBU AUDIO".to_string(),
+                content: if self.gamepad_connected {
+                    "ROG  ·  WIBU AUDIO  ·  GAMEPAD LIVE".to_string()
+                } else {
+                    "ROG  ·  WIBU AUDIO".to_string()
+                },
                 position: Point::new(ALLY_W * 0.5, chin_y),
-                color: Color::from_rgba(0.86, 0.91, 0.96, 0.64),
+                color: if self.gamepad_connected {
+                    oc.accent_mint
+                } else {
+                    Color::from_rgba(0.86, 0.91, 0.96, 0.64)
+                },
                 size: 10.2.into(),
                 font: BOLD_FONT,
                 align_x: iced::alignment::Horizontal::Center.into(),

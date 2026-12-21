@@ -667,6 +667,7 @@ mod tests {
                 is_focused: true,
                 ..Default::default()
             }],
+            ..Default::default()
         };
         let wins = build_omni_items("w: fire", &niri, &[], None);
         assert_eq!(wins.len(), 1);

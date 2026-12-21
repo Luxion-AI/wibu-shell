@@ -296,6 +296,15 @@ fn parse_ppm_hex(ppm: &[u8]) -> Option<String> {
 }
 
 fn run_pick_color() -> Result<i32> {
+    let req = Request::UiShow {
+        panel: "picker".into(),
+        title: None,
+        value: None,
+    };
+    if send_request(&req).is_ok() {
+        return Ok(0);
+    }
+    // Fallback when wibu-ui daemon isn't running
     let slurp = Command::new("slurp").arg("-p").output().context("running slurp -p")?;
     if !slurp.status.success() {
         return Ok(0);
@@ -378,7 +387,7 @@ fn usage() -> i32 {
            pick-color | record | lock | wallpaper\n\
            ui launcher | panel [quick|audio|net|power] | pocket [sub] | clipboard |\n\
               wallpapers [wallhaven|themes] | settings | hud [on|off] | lyrics [on|off] | desktop [on|off|edit] |\n\
-              keybinds | emoji | eqpad | transition [iris|star|ring|blocks|flash|fade] |\n\
+              keybinds | emoji | eqpad | switcher [prev] | monitor | picker | transition [style] |\n\
               mc | dock | dock-clipboard | dock-timer | dock-files | dock-shelf |\n\
               bar | bar-media [eq|presets|lyrics] | bar-weather | bar-calendar | bar-battery |\n\
               bar-resources | bar-notifications | bar-workspaces | bar-tray |\n\
@@ -760,6 +769,14 @@ fn run() -> Result<i32> {
             },
             false,
         ),
+        ["ui", "settings", tab] => (
+            Request::UiShow {
+                panel: "settings".into(),
+                title: Some((*tab).into()),
+                value: None,
+            },
+            false,
+        ),
         ["ui", "eqpad" | "eq-pad"] => (
             Request::UiShow {
                 panel: "eqpad".into(),
@@ -768,6 +785,47 @@ fn run() -> Result<i32> {
             },
             false,
         ),
+        ["ui", "switcher" | "alt-tab"] => (
+            Request::UiShow {
+                panel: "switcher".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "switcher" | "alt-tab", sub] => (
+            Request::UiShow {
+                panel: "switcher".into(),
+                title: Some((*sub).into()),
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "monitor" | "sysmon" | "task-manager"] => (
+            Request::UiShow {
+                panel: "monitor".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "picker" | "color-picker"] => (
+            Request::UiShow {
+                panel: "picker".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["niri", "outputs"] => (Request::NiriOutputs, false),
+        ["niri", "switch-layout"] => (
+            Request::NiriSwitchLayout {
+                next: true,
+                index: None,
+            },
+            false,
+        ),
+        ["sysmon"] => (Request::SysMonitorStatus, false),
         ["ui", "transition"] => (
             Request::UiShow {
                 panel: "transition".into(),

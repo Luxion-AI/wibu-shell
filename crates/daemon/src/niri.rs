@@ -1,11 +1,12 @@
 use serde_json::Value;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::RwLock;
 use tokio::time::{Duration, sleep};
-use wibu_proto::{NiriSnapshot, NiriWindowInfo, NiriWorkspaceInfo};
+use wibu_proto::{NiriOutputInfo, NiriOutputMode, NiriSnapshot, NiriWindowInfo, NiriWorkspaceInfo};
 
 fn detect_niri_socket() -> Option<PathBuf> {
     if let Some(env_sock) = std::env::var_os("NIRI_SOCKET") {
@@ -184,7 +185,268 @@ pub fn apply_event(snap: &mut NiriSnapshot, msg: &Value) {
         && let Some(open) = obj.get("is_open").and_then(|v| v.as_bool())
     {
         snap.overview_open = open;
+    } else if let Some(obj) = msg.get("KeyboardLayoutsChanged")
+        && let Some(kl) = obj.get("keyboard_layouts")
+    {
+        if let Some(names) = kl.get("names").and_then(|v| v.as_array()) {
+            snap.keyboard_layouts = names
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect();
+        }
+        if let Some(idx) = kl.get("current_idx").and_then(|v| v.as_u64()) {
+            snap.current_layout_idx = idx as usize;
+        }
+    } else if let Some(obj) = msg.get("KeyboardLayoutSwitched")
+        && let Some(idx) = obj.get("idx").and_then(|v| v.as_u64())
+    {
+        snap.current_layout_idx = idx as usize;
     }
+}
+
+pub async fn switch_layout(next: bool, index: Option<usize>) -> Result<(), String> {
+    let layout = if let Some(i) = index {
+        serde_json::json!({ "Index": i })
+    } else if next {
+        serde_json::json!("Next")
+    } else {
+        serde_json::json!("Prev")
+    };
+    send_action(serde_json::json!({ "SwitchLayout": { "layout": layout } })).await
+}
+
+pub fn parse_outputs_json(raw: &str) -> Result<Vec<NiriOutputInfo>, String> {
+    let map: serde_json::Map<String, Value> =
+        serde_json::from_str(raw).map_err(|e| format!("parse outputs json: {e}"))?;
+    let mut out = Vec::new();
+    for (key, v) in map {
+        let name = v
+            .get("name")
+            .and_then(|s| s.as_str())
+            .unwrap_or(&key)
+            .to_string();
+        let make = v
+            .get("make")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        let model = v
+            .get("model")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        let modes: Vec<NiriOutputMode> = v
+            .get("modes")
+            .and_then(|a| a.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        Some(NiriOutputMode {
+                            width: m.get("width")?.as_u64()? as u32,
+                            height: m.get("height")?.as_u64()? as u32,
+                            refresh_mhz: m.get("refresh_rate")?.as_u64()? as u32,
+                            is_preferred: m
+                                .get("is_preferred")
+                                .and_then(|b| b.as_bool())
+                                .unwrap_or(false),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let current_mode = v
+            .get("current_mode")
+            .and_then(|m| m.as_u64())
+            .map(|m| m as usize);
+        let vrr_supported = v
+            .get("vrr_supported")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false);
+        let vrr_enabled = v
+            .get("vrr_enabled")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false);
+        let logical = v.get("logical").filter(|l| l.is_object());
+        let enabled = logical.is_some();
+        let scale = logical
+            .and_then(|l| l.get("scale"))
+            .and_then(|s| s.as_f64())
+            .unwrap_or(1.0);
+        let x = logical
+            .and_then(|l| l.get("x"))
+            .and_then(|s| s.as_i64())
+            .unwrap_or(0) as i32;
+        let y = logical
+            .and_then(|l| l.get("y"))
+            .and_then(|s| s.as_i64())
+            .unwrap_or(0) as i32;
+        let logical_w = logical
+            .and_then(|l| l.get("width"))
+            .and_then(|s| s.as_u64())
+            .unwrap_or(0) as u32;
+        let logical_h = logical
+            .and_then(|l| l.get("height"))
+            .and_then(|s| s.as_u64())
+            .unwrap_or(0) as u32;
+        let transform = logical
+            .and_then(|l| l.get("transform"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("Normal")
+            .to_string();
+
+        out.push(NiriOutputInfo {
+            name,
+            make,
+            model,
+            enabled,
+            modes,
+            current_mode,
+            vrr_supported,
+            vrr_enabled,
+            scale,
+            x,
+            y,
+            logical_w,
+            logical_h,
+            transform,
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+pub fn query_outputs() -> Result<Vec<NiriOutputInfo>, String> {
+    let out = Command::new("niri")
+        .args(["msg", "-j", "outputs"])
+        .output()
+        .map_err(|e| format!("failed running niri msg outputs: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    parse_outputs_json(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn transform_kdl_name(t: &str) -> &'static str {
+    match t.to_ascii_lowercase().as_str() {
+        "90" => "90",
+        "180" => "180",
+        "270" => "270",
+        "flipped" => "flipped",
+        "flipped-90" | "flipped90" => "flipped-90",
+        "flipped-180" | "flipped180" => "flipped-180",
+        "flipped-270" | "flipped270" => "flipped-270",
+        _ => "normal",
+    }
+}
+
+pub fn render_display_kdl(outputs: &[NiriOutputInfo]) -> String {
+    let mut s = String::from(
+        "// ────────────── Output Configuration ──────────────\n\
+         // Managed by Wibu Settings Studio (Display Manager)\n\n",
+    );
+    for o in outputs {
+        s.push_str(&format!("output \"{}\" {{\n", o.name));
+        if !o.enabled {
+            s.push_str("    off\n");
+        } else {
+            if let Some(idx) = o.current_mode
+                && let Some(m) = o.modes.get(idx)
+            {
+                let hz = (m.refresh_mhz as f64) / 1000.0;
+                s.push_str(&format!("    mode \"{}x{}@{:.3}\"\n", m.width, m.height, hz));
+            }
+            s.push_str(&format!("    scale {:.2}\n", o.scale.clamp(0.5, 4.0)));
+            s.push_str(&format!("    position x={} y={}\n", o.x, o.y));
+            let tr = transform_kdl_name(&o.transform);
+            if tr != "normal" {
+                s.push_str(&format!("    transform \"{tr}\"\n"));
+            }
+            if o.vrr_enabled {
+                s.push_str("    variable-refresh-rate\n");
+            }
+        }
+        s.push_str("}\n\n");
+    }
+    s
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_output(
+    name: &str,
+    mode: Option<&str>,
+    scale: Option<f64>,
+    x: Option<i32>,
+    y: Option<i32>,
+    transform: Option<&str>,
+    vrr: Option<&str>,
+    persist: bool,
+) -> Result<Vec<NiriOutputInfo>, String> {
+    let run_niri = |args: &[&str]| -> Result<(), String> {
+        let out = Command::new("niri")
+            .args(args)
+            .output()
+            .map_err(|e| format!("running niri msg output: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                "niri msg output failed".into()
+            } else {
+                err
+            });
+        }
+        Ok(())
+    };
+
+    if let Some(m) = mode {
+        run_niri(&["msg", "output", name, "mode", m])?;
+    }
+    if let Some(sc) = scale {
+        let sc_s = format!("{:.2}", sc.clamp(0.5, 4.0));
+        run_niri(&["msg", "output", name, "scale", &sc_s])?;
+    }
+    if let (Some(px), Some(py)) = (x, y) {
+        let xs = px.to_string();
+        let ys = py.to_string();
+        run_niri(&["msg", "output", name, "position", "set", &xs, &ys])?;
+    }
+    if let Some(tr) = transform {
+        run_niri(&["msg", "output", name, "transform", transform_kdl_name(tr)])?;
+    }
+    if let Some(v) = vrr {
+        match v.to_ascii_lowercase().as_str() {
+            "on" => run_niri(&["msg", "output", name, "vrr", "on"])?,
+            "on-demand" => run_niri(&["msg", "output", name, "vrr", "on", "--on-demand"])?,
+            _ => run_niri(&["msg", "output", name, "vrr", "off"])?,
+        }
+    }
+
+    let updated = query_outputs()?;
+    if persist {
+        let cfg_dir = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+            });
+        let path = cfg_dir.join("niri/cfg/display.kdl");
+        let backup = std::fs::read_to_string(&path).ok();
+        let kdl = render_display_kdl(&updated);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(&path, &kdl).map_err(|e| format!("write display.kdl: {e}"))?;
+        let valid = Command::new("niri")
+            .arg("validate")
+            .status()
+            .map(|st| st.success())
+            .unwrap_or(false);
+        if !valid {
+            if let Some(old) = backup {
+                let _ = std::fs::write(&path, old);
+            }
+            return Err("Validasi niri gagal — display.kdl dikembalikan ke semula".into());
+        }
+    }
+    Ok(updated)
 }
 
 fn update_focused_output(snap: &mut NiriSnapshot) {
@@ -261,6 +523,17 @@ mod tests {
         assert_eq!(snap.workspaces[0].idx, 1);
         assert_eq!(snap.focused_output.as_deref(), Some("eDP-1"));
 
+        let kl_evt = serde_json::json!({
+            "KeyboardLayoutsChanged": {
+                "keyboard_layouts": { "names": ["English (US)", "Japanese"], "current_idx": 0 }
+            }
+        });
+        apply_event(&mut snap, &kl_evt);
+        assert_eq!(snap.keyboard_layouts, vec!["English (US)", "Japanese"]);
+        assert_eq!(snap.current_layout_idx, 0);
+        apply_event(&mut snap, &serde_json::json!({ "KeyboardLayoutSwitched": { "idx": 1 } }));
+        assert_eq!(snap.current_layout_idx, 1);
+
         let win_evt = serde_json::json!({
             "WindowsChanged": {
                 "windows": [{ "id": 42, "title": "Alacritty", "app_id": "Alacritty", "workspace_id": 9, "is_focused": true }]
@@ -289,5 +562,18 @@ mod tests {
         assert!(!is_standard_fullscreen_size(1888, 992));
         assert!(!is_standard_fullscreen_size(2528, 1352));
         assert!(!is_standard_fullscreen_size(3808, 2072));
+    }
+
+    #[test]
+    fn parses_outputs_json_and_renders_display_kdl() {
+        let raw = r#"{"eDP-1":{"name":"eDP-1","make":"Innolux","model":"N156","modes":[{"width":1920,"height":1080,"refresh_rate":144000,"is_preferred":true}],"current_mode":0,"vrr_supported":true,"vrr_enabled":false,"logical":{"x":0,"y":0,"width":1920,"height":1080,"scale":1.0,"transform":"Normal"}}}"#;
+        let outs = parse_outputs_json(raw).expect("outputs json");
+        assert_eq!(outs.len(), 1);
+        assert_eq!(outs[0].name, "eDP-1");
+        assert_eq!(outs[0].modes[0].refresh_mhz, 144000);
+        let kdl = render_display_kdl(&outs);
+        assert!(kdl.contains("output \"eDP-1\""));
+        assert!(kdl.contains("mode \"1920x1080@144.000\""));
+        assert!(kdl.contains("scale 1.00"));
     }
 }

@@ -23,6 +23,36 @@ pub enum Request {
     NiriFocusWorkspace { id: u64 },
     NiriFocusWindow { id: u64 },
     NiriCloseWindow { id: u64 },
+    NiriOutputs,
+    NiriApplyOutput {
+        name: String,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        scale: Option<f64>,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(default)]
+        transform: Option<String>,
+        #[serde(default)]
+        vrr: Option<String>,
+        #[serde(default)]
+        persist: bool,
+    },
+    NiriSwitchLayout {
+        #[serde(default)]
+        next: bool,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    SysMonitorStatus,
+    SysKillProcess {
+        pid: u32,
+        #[serde(default)]
+        force: bool,
+    },
     LaptopStatus,
     LaptopSetMode { mode: String },
     LaptopSetFan { fan_mode: String },
@@ -165,6 +195,8 @@ pub enum Request {
 pub enum Response {
     Pong { version: String, uptime_secs: u64 },
     NiriSnapshot(NiriSnapshot),
+    NiriOutputs { outputs: Vec<NiriOutputInfo> },
+    SysMonitor(SysMonitorSnapshot),
     LaptopStatus(LaptopStatus),
     AudioStatus(AudioSnapshot),
     SysControlStatus(SystemControlSnapshot),
@@ -532,6 +564,7 @@ pub struct ShellConfig {
     pub dock_position: String,
     pub bar_style: String,
     pub bar_show_updates: bool,
+    pub bar_show_kb_layout: bool,
     pub updates_check_aur: bool,
     pub clock_24h: bool,
     pub clock_seconds: bool,
@@ -564,6 +597,7 @@ impl Default for ShellConfig {
             dock_position: "left".into(),
             bar_style: "float".into(),
             bar_show_updates: true,
+            bar_show_kb_layout: false,
             updates_check_aur: true,
             clock_24h: true,
             clock_seconds: false,
@@ -618,6 +652,66 @@ pub struct NiriSnapshot {
     pub overview_open: bool,
     pub workspaces: Vec<NiriWorkspaceInfo>,
     pub windows: Vec<NiriWindowInfo>,
+    #[serde(default)]
+    pub keyboard_layouts: Vec<String>,
+    #[serde(default)]
+    pub current_layout_idx: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct NiriOutputMode {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_mhz: u32,
+    pub is_preferred: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct NiriOutputInfo {
+    pub name: String,
+    pub make: String,
+    pub model: String,
+    pub enabled: bool,
+    pub modes: Vec<NiriOutputMode>,
+    pub current_mode: Option<usize>,
+    pub vrr_supported: bool,
+    pub vrr_enabled: bool,
+    pub scale: f64,
+    pub x: i32,
+    pub y: i32,
+    pub logical_w: u32,
+    pub logical_h: u32,
+    pub transform: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ProcessEntry {
+    pub pid: u32,
+    pub name: String,
+    pub cmd: String,
+    pub cpu_pct: f32,
+    pub mem_mb: f32,
+    pub user_owned: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SysMonitorSnapshot {
+    pub cpu_pct: f32,
+    pub per_core: Vec<f32>,
+    pub mem_used_mb: u64,
+    pub mem_total_mb: u64,
+    pub swap_used_mb: u64,
+    pub swap_total_mb: u64,
+    pub cpu_temp_c: Option<f32>,
+    pub gpu_temp_c: Option<f32>,
+    pub gpu_name: String,
+    pub gpu_util_pct: Option<u8>,
+    pub gpu_vram_used_mb: Option<u64>,
+    pub gpu_vram_total_mb: Option<u64>,
+    pub gpu_freq_mhz: Option<u32>,
+    pub fan_rpm: Option<u32>,
+    pub uptime_secs: u64,
+    pub processes: Vec<ProcessEntry>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

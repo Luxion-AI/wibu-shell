@@ -33,8 +33,11 @@ binds {
     Mod+P                               hotkey-overlay-title="Wibu Region Screenshot" { spawn "wibu-ctl" "screenshot"; }
     Mod+Shift+T                         hotkey-overlay-title="Wibu Screenshot OCR (Copy Text)" { spawn "wibu-ctl" "screenshot" "--ocr"; }
     Mod+Shift+Q                         hotkey-overlay-title="Wibu Screenshot QR Scanner (Lokal)" { spawn "wibu-ctl" "screenshot" "--qr"; }
-    Mod+Alt+P                           hotkey-overlay-title="Wibu Color Picker" { spawn "wibu-ctl" "pick-color"; }
+    Mod+Alt+P                           hotkey-overlay-title="Wibu Color Picker (Zoom Loupe)" { spawn "wibu-ctl" "pick-color"; }
     Mod+Alt+R                           hotkey-overlay-title="Wibu Screen Recorder" { spawn "wibu-ctl" "record"; }
+    Alt+Tab                             hotkey-overlay-title="Wibu Window Switcher" { spawn "wibu-ctl" "ui" "switcher"; }
+    Alt+Shift+Tab                       hotkey-overlay-title="Wibu Window Switcher (Prev)" { spawn "wibu-ctl" "ui" "switcher" "prev"; }
+    Mod+Shift+Escape                    hotkey-overlay-title="Wibu System Monitor & Task Manager" { spawn "wibu-ctl" "ui" "monitor"; }
 
     // ─── Media, Volume & Brightness (Native Wibu OSD) ───
     XF86AudioRaiseVolume                allow-when-locked=true { spawn "wibu-ctl" "osd" "volume-up"; }

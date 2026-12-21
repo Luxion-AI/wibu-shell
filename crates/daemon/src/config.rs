@@ -60,6 +60,7 @@ pub fn parse_toml_str(raw: &str) -> ShellConfig {
                 }
             }
             "bar_show_updates" => cfg.bar_show_updates = parse_bool(val),
+            "bar_show_kb_layout" => cfg.bar_show_kb_layout = parse_bool(val),
             "updates_check_aur" => cfg.updates_check_aur = parse_bool(val),
             "clock_24h" => cfg.clock_24h = parse_bool(val),
             "clock_seconds" => cfg.clock_seconds = parse_bool(val),
@@ -171,6 +172,7 @@ auto_show_dock = {}\n\
 dock_position = \"{}\"\n\
 bar_style = \"{}\"\n\
 bar_show_updates = {}\n\
+bar_show_kb_layout = {}\n\
 updates_check_aur = {}\n\
 clock_24h = {}\n\
 clock_seconds = {}\n\
@@ -206,6 +208,7 @@ local_dir = \"{}\"\n",
         cfg.dock_position,
         cfg.bar_style,
         cfg.bar_show_updates,
+        cfg.bar_show_kb_layout,
         cfg.updates_check_aur,
         cfg.clock_24h,
         cfg.clock_seconds,
@@ -259,6 +262,7 @@ mod tests {
             dock_position: "right".into(),
             bar_style: "capsule".into(),
             bar_show_updates: false,
+            bar_show_kb_layout: true,
             updates_check_aur: false,
             clock_24h: false,
             clock_seconds: true,

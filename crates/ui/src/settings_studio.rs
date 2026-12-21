@@ -10,15 +10,16 @@ use crate::sekai::{
 use iced::widget::{Space, button, column, container, float, mouse_area, row, stack, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Vector};
 use std::time::{Duration, Instant};
-use wibu_proto::{ShellConfig, SmartModeSnapshot, ThemePalette};
+use wibu_proto::{NiriOutputInfo, ShellConfig, SmartModeSnapshot, ThemePalette};
 
 const OPEN_SECS: f32 = 0.28;
 const CLOSE_SECS: f32 = 0.20;
-const CARD_W: f32 = 560.0;
+const CARD_W: f32 = 590.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     Appearance,
+    Display,
     Modes,
     Alerts,
     System,
@@ -40,6 +41,7 @@ pub enum SettingsMsg {
     PreviewTransition,
     SetLockStyle(String),
     ToggleBarUpdates,
+    ToggleBarKbLayout,
     ToggleUpdatesAur,
     ToggleClock24h,
     ToggleClockSec,
@@ -57,17 +59,40 @@ pub enum SettingsMsg {
     SetBatLowPct(u8),
     SetThermalWarnC(u8),
     ToggleBtToast,
+    RefreshOutputs,
+    SelectOutput(usize),
+    SetDisplayMode(String),
+    SetDisplayScale(f64),
+    SetDisplayTransform(String),
+    SetDisplayVrr(String),
+    NudgeDisplayPos(i32, i32),
+    ApplyDisplay(bool),
     OpenWallpaperStudio,
     OpenEqPad,
+    OpenSysMonitor,
+    OpenColorPicker,
     SelfUpdateWibu,
     CaptureDotfiles,
     ReloadNiri,
     RestartAudio,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct DisplayDraft {
+    pub mode: Option<String>,
+    pub scale: f64,
+    pub x: i32,
+    pub y: i32,
+    pub transform: String,
+    pub vrr: String,
+}
+
 pub struct SettingsStudioState {
     pub tab: SettingsTab,
     pub config: ShellConfig,
+    pub outputs: Vec<NiriOutputInfo>,
+    pub selected_output: usize,
+    pub display_draft: DisplayDraft,
     pub status_msg: Option<(String, Instant)>,
     open_started: Option<Instant>,
     close_started: Option<Instant>,
@@ -85,10 +110,53 @@ impl SettingsStudioState {
         Self {
             tab: SettingsTab::Appearance,
             config: ShellConfig::default(),
+            outputs: Vec::new(),
+            selected_output: 0,
+            display_draft: DisplayDraft {
+                mode: None,
+                scale: 1.0,
+                x: 0,
+                y: 0,
+                transform: "Normal".into(),
+                vrr: "off".into(),
+            },
             status_msg: None,
             open_started: None,
             close_started: None,
             progress: 0.0,
+        }
+    }
+
+    pub fn set_outputs(&mut self, outputs: Vec<NiriOutputInfo>) {
+        self.outputs = outputs;
+        if self.selected_output >= self.outputs.len() {
+            self.selected_output = 0;
+        }
+        self.sync_draft_from_selected();
+    }
+
+    pub fn sync_draft_from_selected(&mut self) {
+        if let Some(o) = self.outputs.get(self.selected_output) {
+            let mode = o.current_mode.and_then(|idx| o.modes.get(idx)).map(|m| {
+                format!(
+                    "{}x{}@{:.3}",
+                    m.width,
+                    m.height,
+                    (m.refresh_mhz as f64) / 1000.0
+                )
+            });
+            self.display_draft = DisplayDraft {
+                mode,
+                scale: o.scale,
+                x: o.x,
+                y: o.y,
+                transform: o.transform.clone(),
+                vrr: if o.vrr_enabled {
+                    "on".into()
+                } else {
+                    "off".into()
+                },
+            };
         }
     }
 
@@ -216,7 +284,12 @@ impl SettingsStudioState {
                     SettingsMsg::SetTab(SettingsTab::Appearance),
                 ),
                 (
-                    "Smart Modes",
+                    "Display",
+                    self.tab == SettingsTab::Display,
+                    SettingsMsg::SetTab(SettingsTab::Display),
+                ),
+                (
+                    "Modes",
                     self.tab == SettingsTab::Modes,
                     SettingsMsg::SetTab(SettingsTab::Modes),
                 ),
@@ -236,6 +309,7 @@ impl SettingsStudioState {
 
         let body: Element<'a, SettingsMsg> = match self.tab {
             SettingsTab::Appearance => self.view_appearance(c),
+            SettingsTab::Display => self.view_display(c),
             SettingsTab::Modes => self.view_modes(c, modes),
             SettingsTab::Alerts => self.view_alerts(c),
             SettingsTab::System => self.view_system(c),
@@ -369,13 +443,14 @@ impl SettingsStudioState {
             c,
         );
         let upd_row = setting_row(
-            "Badge Update Arch / AUR",
-            "Pantau checkupdates & paru/yay di Top Bar",
+            "Badge Update & Layout Top Bar",
+            "Arch/AUR updates & indikator keyboard layout (otomatis jika >1 layout)",
             row![
-                choice_btn(if cfg.bar_show_updates { "ON" } else { "OFF" }, cfg.bar_show_updates, c, SettingsMsg::ToggleBarUpdates),
-                choice_btn(if cfg.updates_check_aur { "AUR ON" } else { "AUR OFF" }, cfg.updates_check_aur, c, SettingsMsg::ToggleUpdatesAur),
+                choice_btn(if cfg.bar_show_updates { "UPD ON" } else { "UPD OFF" }, cfg.bar_show_updates, c, SettingsMsg::ToggleBarUpdates),
+                choice_btn(if cfg.updates_check_aur { "AUR" } else { "NO AUR" }, cfg.updates_check_aur, c, SettingsMsg::ToggleUpdatesAur),
+                choice_btn(if cfg.bar_show_kb_layout { "KB ON" } else { "KB AUTO" }, cfg.bar_show_kb_layout, c, SettingsMsg::ToggleBarKbLayout),
             ]
-            .spacing(5)
+            .spacing(4)
             .into(),
             c,
         );
@@ -614,9 +689,15 @@ impl SettingsStudioState {
             c,
         );
         let eq_pad = setting_row(
-            "Wibu Pad — 2.5D Handheld Console EQ",
-            "Buka konsol EQ handheld 10-band + FFT (Mod+Alt+Q)",
-            choice_btn("Buka Pad", true, c, SettingsMsg::OpenEqPad),
+            "ROG Ally Wibu Pad & Utilitas Cepat",
+            "Buka Wibu Pad (Mod+Alt+Q), Task Monitor (Mod+Shift+Esc), Color Picker (Mod+Alt+P)",
+            row![
+                choice_btn("Wibu Pad", true, c, SettingsMsg::OpenEqPad),
+                choice_btn("Monitor", false, c, SettingsMsg::OpenSysMonitor),
+                choice_btn("Picker", false, c, SettingsMsg::OpenColorPicker),
+            ]
+            .spacing(5)
+            .into(),
             c,
         );
         let cap = setting_row(
@@ -638,6 +719,171 @@ impl SettingsStudioState {
             c,
         );
         column![self_upd, eq_pad, cap, niri, aud].spacing(8).into()
+    }
+
+    fn view_display<'a>(&'a self, c: SekaiPalette) -> Element<'a, SettingsMsg> {
+        if self.outputs.is_empty() {
+            return container(
+                column![
+                    text("Memuat daftar monitor Niri (`niri msg -j outputs`)...")
+                        .font(MED_FONT)
+                        .size(11.5)
+                        .color(c.ink_sub),
+                    choice_btn("Muat Ulang Monitor", true, c, SettingsMsg::RefreshOutputs),
+                ]
+                .spacing(10)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([28, 12])
+            .center_x(Length::Fill)
+            .into();
+        }
+
+        // Output switcher pills + mini geometry summary
+        let mut out_row = row![].spacing(6).align_y(Alignment::Center);
+        for (idx, o) in self.outputs.iter().enumerate() {
+            let act = idx == self.selected_output;
+            out_row = out_row.push(choice_btn(&o.name, act, c, SettingsMsg::SelectOutput(idx)));
+        }
+        out_row = out_row
+            .push(Space::new().width(Length::Fill))
+            .push(choice_btn("Refresh", false, c, SettingsMsg::RefreshOutputs));
+
+        let cur = &self.outputs[self.selected_output.min(self.outputs.len() - 1)];
+        let d = &self.display_draft;
+
+        let info_banner = container(
+            row![
+                column![
+                    text(format!("{} · {} {}", cur.name, cur.make, cur.model))
+                        .font(BOLD_FONT)
+                        .size(11.5)
+                        .color(c.ink),
+                    text(format!(
+                        "Logis {}×{} · Posisi ({}, {}) · Scale {:.2}× · {}",
+                        cur.logical_w, cur.logical_h, d.x, d.y, d.scale, d.transform
+                    ))
+                    .font(MED_FONT)
+                    .size(9.8)
+                    .color(c.ink_sub),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                container(
+                    text(if cur.vrr_supported { "VRR READY" } else { "FIXED HZ" })
+                        .font(BOLD_FONT)
+                        .size(9.0)
+                        .color(if cur.vrr_supported { c.on_accent } else { c.ink_sub }),
+                )
+                .padding([4, 8])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(if cur.vrr_supported {
+                        c.green
+                    } else {
+                        c.surface_tile
+                    })),
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([8, 12])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(mix_col(c.surface_hover, c.accent_cyan, 0.12))),
+            border: Border {
+                color: c.surface_divider,
+                width: 1.0,
+                radius: 12.0.into(),
+            },
+            ..Default::default()
+        });
+
+        // Mode / Refresh rate pills (up to 5 distinct modes)
+        let mut mode_row = row![].spacing(5).align_y(Alignment::Center);
+        for m in cur.modes.iter().take(5) {
+            let hz = (m.refresh_mhz as f64) / 1000.0;
+            let spec = format!("{}x{}@{:.3}", m.width, m.height, hz);
+            let label = format!("{}×{} {:.0}Hz", m.width, m.height, hz.round());
+            let act = d.mode.as_deref() == Some(spec.as_str());
+            mode_row = mode_row.push(choice_btn_owned(
+                label,
+                act,
+                c,
+                SettingsMsg::SetDisplayMode(spec),
+            ));
+        }
+        let mode_setting = setting_row(
+            "Resolusi & Refresh Rate",
+            "Pilih mode monitor Niri aktif",
+            mode_row.into(),
+            c,
+        );
+
+        let scale_row = setting_row(
+            "Display Scale",
+            "Skala DPI antarmuka di monitor ini",
+            row![
+                choice_btn("1.0×", (d.scale - 1.0).abs() < 0.03, c, SettingsMsg::SetDisplayScale(1.0)),
+                choice_btn("1.25×", (d.scale - 1.25).abs() < 0.03, c, SettingsMsg::SetDisplayScale(1.25)),
+                choice_btn("1.5×", (d.scale - 1.5).abs() < 0.03, c, SettingsMsg::SetDisplayScale(1.5)),
+                choice_btn("1.75×", (d.scale - 1.75).abs() < 0.03, c, SettingsMsg::SetDisplayScale(1.75)),
+                choice_btn("2.0×", (d.scale - 2.0).abs() < 0.03, c, SettingsMsg::SetDisplayScale(2.0)),
+            ]
+            .spacing(4)
+            .into(),
+            c,
+        );
+
+        let tr_row = setting_row(
+            "Rotasi & VRR",
+            "Orientasi panel & Adaptive Sync (Variable Refresh Rate)",
+            row![
+                choice_btn("0°", d.transform.eq_ignore_ascii_case("normal"), c, SettingsMsg::SetDisplayTransform("Normal".into())),
+                choice_btn("90°", d.transform == "90", c, SettingsMsg::SetDisplayTransform("90".into())),
+                choice_btn("180°", d.transform == "180", c, SettingsMsg::SetDisplayTransform("180".into())),
+                choice_btn("270°", d.transform == "270", c, SettingsMsg::SetDisplayTransform("270".into())),
+                choice_btn("VRR Off", d.vrr == "off", c, SettingsMsg::SetDisplayVrr("off".into())),
+                choice_btn("VRR On", d.vrr == "on", c, SettingsMsg::SetDisplayVrr("on".into())),
+                choice_btn("Auto", d.vrr == "on-demand", c, SettingsMsg::SetDisplayVrr("on-demand".into())),
+            ]
+            .spacing(4)
+            .into(),
+            c,
+        );
+
+        let pos_row = setting_row(
+            "Posisi Multi-Monitor (X, Y)",
+            "Geser koordinat output untuk monitor kedua",
+            row![
+                choice_btn("X -1920", false, c, SettingsMsg::NudgeDisplayPos(-1920, 0)),
+                choice_btn("X 0", d.x == 0 && d.y == 0, c, SettingsMsg::NudgeDisplayPos(-d.x, -d.y)),
+                choice_btn("X +1920", false, c, SettingsMsg::NudgeDisplayPos(1920, 0)),
+                choice_btn("Y -1080", false, c, SettingsMsg::NudgeDisplayPos(0, -1080)),
+                choice_btn("Y +1080", false, c, SettingsMsg::NudgeDisplayPos(0, 1080)),
+            ]
+            .spacing(4)
+            .into(),
+            c,
+        );
+
+        let actions = row![
+            Space::new().width(Length::Fill),
+            choice_btn("Terapkan Live", false, c, SettingsMsg::ApplyDisplay(false)),
+            choice_btn("Simpan ke display.kdl", true, c, SettingsMsg::ApplyDisplay(true)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        column![out_row, info_banner, mode_setting, scale_row, tr_row, pos_row, actions]
+            .spacing(7)
+            .into()
     }
 }
 
@@ -706,6 +952,15 @@ fn toggle_row<'a>(
 
 fn choice_btn<'a>(
     label: &'a str,
+    active: bool,
+    c: SekaiPalette,
+    msg: SettingsMsg,
+) -> Element<'a, SettingsMsg> {
+    choice_btn_owned(label.to_string(), active, c, msg)
+}
+
+fn choice_btn_owned<'a>(
+    label: String,
     active: bool,
     c: SekaiPalette,
     msg: SettingsMsg,

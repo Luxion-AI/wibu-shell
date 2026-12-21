@@ -3,6 +3,7 @@ use crate::clipboard_studio::{
     CLIP_SEARCH_ID, ClipFilter, ClipStudioMsg, ClipboardStudioState, copy_text_to_clipboard,
     spawn_delayed_auto_paste,
 };
+use crate::color_picker::{ColorPickerState, PickerMsg};
 use crate::config::{
     ActiveAppIcon, UiConfig, load_app_icon_handle, load_ui_config, match_app_icon_path,
 };
@@ -20,6 +21,7 @@ use crate::emoji_picker::{EMOJI_SEARCH_ID, EmojiMsg, EmojiPickerState};
 use crate::eq_pad::{EqPadMsg, EqPadState};
 use crate::eq_widget::PresetCategory;
 use crate::game_hud::{HUD_SZ, view_game_hud};
+use crate::gamepad::GamepadReader;
 use crate::hub_screen::{HubData, HubHit, HubPhoneState, HubTab};
 use crate::ipc::{fetch_all_sync, fetch_apps_sync, rpc};
 use crate::keybinds_studio::{
@@ -41,16 +43,18 @@ use crate::screenshot::{
     ShotMsg, ShotPreviewState, capture_focused_monitor, execute_shot_action,
     reuse_preview_annotate, reuse_preview_copy, reuse_preview_save,
 };
-use crate::settings_studio::{SettingsMsg, SettingsStudioState};
+use crate::settings_studio::{SettingsMsg, SettingsStudioState, SettingsTab};
 use crate::spectrum::{NUM_BARS, SpectrumState, live_spectrum_stream};
 use crate::sticker_ui::{
     BarPopup, BarViewArgs, OsdState, ViewAction, view_bar, view_bar_popup, view_osd,
 };
+use crate::sys_monitor::{SYSMON_SEARCH_ID, SysMonMsg, SysMonitorState};
 use crate::transition_fx::{TRANSITION_SZ, TransitionFxState, TransitionStyle};
 use crate::wallpaper_studio::{
     CUSTOM_PALETTE_SHUFFLES, WALLHAVEN_SEARCH_ID, WallStudioMsg, WallStudioTab,
     WallpaperStudioState,
 };
+use crate::window_switcher::{SwitcherMsg, WindowSwitcherState};
 use crate::{handle_hub_key, handle_launcher_key, handle_power_key, run_desktop_cmd, run_power_action};
 use iced::futures::SinkExt;
 use iced::keyboard;
@@ -71,10 +75,11 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use wibu_proto::{
-    AppEntry, AudioSnapshot, ClipboardSnapshot, LaptopStatus, LyricsSnapshot, NiriSnapshot,
-    NotificationSnapshot, PolkitPromptInfo, PrivacySnapshot, Request, Response, ShellConfig,
-    SmartModeSnapshot, SystemControlSnapshot, ThemePalette, TrayMenuEntry, TraySnapshot,
-    UpdatesSnapshot, WallhavenSearchResult, WallpaperStudioSnapshot, ui_socket_path,
+    AppEntry, AudioSnapshot, ClipboardSnapshot, LaptopStatus, LyricsSnapshot, NiriOutputInfo,
+    NiriSnapshot, NotificationSnapshot, PolkitPromptInfo, PrivacySnapshot, Request, Response,
+    ShellConfig, SmartModeSnapshot, SysMonitorSnapshot, SystemControlSnapshot, ThemePalette,
+    TrayMenuEntry, TraySnapshot, UpdatesSnapshot, WallhavenSearchResult, WallpaperStudioSnapshot,
+    ui_socket_path,
 };
 
 const LAUNCHER_SZ: (u32, u32) = (740, 840);
@@ -112,6 +117,15 @@ enum DaemonMsg {
     Keybinds(KeybindsMsg),
     Emoji(EmojiMsg),
     EqPad(EqPadMsg),
+    GamepadTick,
+    Picker(PickerMsg),
+    PickerCaptured(Option<FrozenCapture>),
+    Switcher(SwitcherMsg),
+    SysMon(SysMonMsg),
+    SysMonLoaded(SysMonitorSnapshot),
+    SysMonTick,
+    SysKillDone(Result<String, String>),
+    OutputsLoaded(Result<Vec<NiriOutputInfo>, String>, Option<String>),
     ShazamDone(Result<String, String>),
     Settings(SettingsMsg),
     SettingsCmdDone(String),
@@ -201,6 +215,11 @@ struct WibuUiDaemon {
     keybinds_studio: KeybindsStudioState,
     emoji_picker: EmojiPickerState,
     eq_pad: EqPadState,
+    gamepad: GamepadReader,
+    color_picker: Option<ColorPickerState>,
+    switcher: WindowSwitcherState,
+    sys_monitor: SysMonitorState,
+    window_mru: Vec<u64>,
     transition_fx: TransitionFxState,
     osd: OsdState,
     // Only Top Bar & Dock stay persistent (2 surfaces idle -> 7.5x fewer Vulkan presents!).
@@ -226,6 +245,9 @@ struct WibuUiDaemon {
     keybinds_id: Option<Id>,
     emoji_id: Option<Id>,
     eq_pad_id: Option<Id>,
+    picker_id: Option<Id>,
+    switcher_id: Option<Id>,
+    sysmon_id: Option<Id>,
     transition_id: Option<Id>,
     osd_id: Option<Id>,
     last_frame_step: Instant,
@@ -256,6 +278,9 @@ struct WibuUiDaemon {
     keybinds_vis: bool,
     emoji_vis: bool,
     eq_pad_vis: bool,
+    picker_vis: bool,
+    switcher_vis: bool,
+    sysmon_vis: bool,
     transition_vis: bool,
     shift_held: bool,
     power_opened_at: Option<Instant>,
@@ -585,6 +610,11 @@ impl WibuUiDaemon {
                 keybinds_studio: KeybindsStudioState::new(),
                 emoji_picker: EmojiPickerState::new(),
                 eq_pad: EqPadState::new(),
+                gamepad: GamepadReader::new(),
+                color_picker: None,
+                switcher: WindowSwitcherState::new(),
+                sys_monitor: SysMonitorState::new(),
+                window_mru: Vec::new(),
                 transition_fx: TransitionFxState::new(),
                 osd,
                 bar_id,
@@ -608,6 +638,9 @@ impl WibuUiDaemon {
                 keybinds_id: None,
                 emoji_id: None,
                 eq_pad_id: None,
+                picker_id: None,
+                switcher_id: None,
+                sysmon_id: None,
                 transition_id: None,
                 osd_id: None,
                 last_frame_step: Instant::now() - Duration::from_secs(1),
@@ -638,6 +671,9 @@ impl WibuUiDaemon {
                 keybinds_vis: false,
                 emoji_vis: false,
                 eq_pad_vis: false,
+                picker_vis: false,
+                switcher_vis: false,
+                sysmon_vis: false,
                 transition_vis: false,
                 shift_held: false,
                 power_opened_at: None,
@@ -701,6 +737,9 @@ impl WibuUiDaemon {
             || (self.keybinds_id == Some(id) && self.keybinds_vis)
             || (self.emoji_id == Some(id) && self.emoji_vis)
             || (self.eq_pad_id == Some(id) && self.eq_pad_vis)
+            || (self.picker_id == Some(id) && self.picker_vis)
+            || (self.switcher_id == Some(id) && self.switcher_vis)
+            || (self.sysmon_id == Some(id) && self.sysmon_vis)
             || (self.transition_id == Some(id) && self.transition_vis)
             || (self.osd_id == Some(id) && self.osd_vis)
             || (self.bar_popup_id == Some(id) && self.bar_popup_anim.is_active())
@@ -727,6 +766,8 @@ impl WibuUiDaemon {
             || (self.keybinds_vis && self.keybinds_studio.has_active_anim())
             || (self.emoji_vis && self.emoji_picker.has_active_anim())
             || (self.eq_pad_vis && self.eq_pad.has_active_anim())
+            || (self.switcher_vis && self.switcher.has_active_anim())
+            || (self.sysmon_vis && self.sys_monitor.has_active_anim())
             || (self.transition_vis && self.transition_fx.is_active())
             || (self.shot_preview_vis && self.shot_preview.has_active_animation())
     }
@@ -753,6 +794,9 @@ impl WibuUiDaemon {
             || self.keybinds_vis
             || self.emoji_vis
             || self.eq_pad_vis
+            || self.picker_vis
+            || self.switcher_vis
+            || self.sysmon_vis
             || (self.desktop_vis && self.desktop_widgets.edit_mode)
             || self.bar_popup_anim.is_active()
             || self.dock.has_popup();
@@ -767,6 +811,14 @@ impl WibuUiDaemon {
             subs.push(iced::time::every(Duration::from_millis(33)).map(|_| DaemonMsg::FallbackTick));
         } else if self.launcher_vis {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| DaemonMsg::MetricsTick));
+        }
+
+        if self.eq_pad_vis {
+            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::GamepadTick));
+        }
+
+        if self.sysmon_vis {
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| DaemonMsg::SysMonTick));
         }
 
         if self.mc_vis {
@@ -1085,6 +1137,15 @@ impl WibuUiDaemon {
         }
         if keep != "eqpad" && self.eq_pad_vis && !self.eq_pad.is_closing() {
             self.eq_pad.start_close();
+        }
+        if keep != "switcher" && self.switcher_vis && !self.switcher.is_closing() {
+            self.switcher.start_close();
+        }
+        if keep != "monitor" && self.sysmon_vis && !self.sys_monitor.is_closing() {
+            self.sys_monitor.start_close();
+        }
+        if keep != "picker" && self.picker_vis {
+            let _ = self.hide_picker();
         }
         self.sync_scrim()
     }
@@ -1659,7 +1720,151 @@ impl WibuUiDaemon {
 
     fn hide_eq_pad(&mut self) -> Task<DaemonMsg> {
         self.eq_pad_vis = false;
+        self.eq_pad.gamepad_connected = false;
+        self.gamepad.disconnect();
         close_overlay(&mut self.eq_pad_id)
+    }
+
+    fn hide_picker(&mut self) -> Task<DaemonMsg> {
+        self.picker_vis = false;
+        self.color_picker = None;
+        close_overlay(&mut self.picker_id)
+    }
+
+    fn open_picker(&mut self) -> Task<DaemonMsg> {
+        if self.picker_vis {
+            return self.hide_picker();
+        }
+        let close_others = self.close_competing_overlays("picker");
+        Task::batch([
+            close_others,
+            Task::perform(
+                async {
+                    tokio::task::spawn_blocking(capture_focused_monitor)
+                        .await
+                        .ok()
+                        .flatten()
+                },
+                DaemonMsg::PickerCaptured,
+            ),
+        ])
+    }
+
+    fn hide_switcher(&mut self) -> Task<DaemonMsg> {
+        self.switcher_vis = false;
+        close_overlay(&mut self.switcher_id)
+    }
+
+    fn toggle_switcher(&mut self, prev: bool) -> Task<DaemonMsg> {
+        if self.switcher_vis && !self.switcher.is_closing() {
+            self.switcher.step(if prev { -1 } else { 1 });
+            return Task::none();
+        }
+        let close_others = self.close_competing_overlays("switcher");
+        self.switcher
+            .sync_windows(&self.niri, &self.window_mru, &self.launcher.apps, true);
+        if prev && self.switcher.entries.len() > 1 {
+            self.switcher.selected = self.switcher.entries.len() - 1;
+        }
+        self.switcher_vis = true;
+        self.switcher.start_open();
+        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+        let (id, show) = spawn_overlay(
+            SCRIM_SZ,
+            full_anchor,
+            (0, 0, 0, 0),
+            Layer::Overlay,
+            KeyboardInteractivity::Exclusive,
+            false,
+        );
+        self.switcher_id = Some(id);
+        let refresh_niri = Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| match rpc(&Request::NiriSnapshot) {
+                    Ok(Response::NiriSnapshot(n)) => Some(n),
+                    _ => None,
+                })
+                .await
+                .ok()
+                .flatten()
+            },
+            |opt| match opt {
+                Some(n) => DaemonMsg::NiriLoaded(n),
+                None => DaemonMsg::Noop,
+            },
+        );
+        Task::batch([close_others, show, refresh_niri])
+    }
+
+    fn hide_sysmon(&mut self) -> Task<DaemonMsg> {
+        self.sysmon_vis = false;
+        close_overlay(&mut self.sysmon_id)
+    }
+
+    fn toggle_sysmon(&mut self) -> Task<DaemonMsg> {
+        if self.sysmon_vis {
+            if !self.sys_monitor.is_closing() {
+                self.sys_monitor.start_close();
+            }
+            return Task::none();
+        }
+        let close_others = self.close_competing_overlays("monitor");
+        self.sysmon_vis = true;
+        self.sys_monitor.start_open();
+        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+        let (id, show) = spawn_overlay(
+            SCRIM_SZ,
+            full_anchor,
+            (0, 0, 0, 0),
+            Layer::Overlay,
+            KeyboardInteractivity::Exclusive,
+            false,
+        );
+        self.sysmon_id = Some(id);
+        Task::batch([close_others, show, Self::fetch_sysmon_task()])
+    }
+
+    fn fetch_sysmon_task() -> Task<DaemonMsg> {
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| match rpc(&Request::SysMonitorStatus) {
+                    Ok(Response::SysMonitor(s)) => Some(s),
+                    _ => None,
+                })
+                .await
+                .ok()
+                .flatten()
+            },
+            |opt| match opt {
+                Some(s) => DaemonMsg::SysMonLoaded(s),
+                None => DaemonMsg::Noop,
+            },
+        )
+    }
+
+    fn fetch_outputs_task() -> Task<DaemonMsg> {
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| match rpc(&Request::NiriOutputs) {
+                    Ok(Response::NiriOutputs { outputs }) => Ok(outputs),
+                    Ok(Response::Error { message }) => Err(message),
+                    Err(e) => Err(e),
+                    _ => Err("Respons Niri outputs tidak valid".into()),
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+            },
+            |res| DaemonMsg::OutputsLoaded(res, None),
+        )
+    }
+
+    fn record_window_mru(&mut self) {
+        self.window_mru
+            .retain(|id| self.niri.windows.iter().any(|w| w.id == *id));
+        if let Some(foc) = self.niri.windows.iter().find(|w| w.is_focused) {
+            self.window_mru.retain(|&id| id != foc.id);
+            self.window_mru.insert(0, foc.id);
+        }
     }
 
     fn toggle_eq_pad(&mut self) -> Task<DaemonMsg> {
@@ -1884,6 +2089,7 @@ impl WibuUiDaemon {
         self.ui_cfg.dock_position = cfg.dock_position.clone();
         self.ui_cfg.bar_style = cfg.bar_style.clone();
         self.ui_cfg.bar_show_updates = cfg.bar_show_updates;
+        self.ui_cfg.bar_show_kb_layout = cfg.bar_show_kb_layout;
         self.ui_cfg.updates_check_aur = cfg.updates_check_aur;
         let pos_changed = self
             .dock
@@ -2400,6 +2606,18 @@ impl WibuUiDaemon {
         {
             tasks.push(self.hide_eq_pad());
         }
+        if self.switcher_vis
+            && self.switcher.has_active_anim()
+            && self.switcher.step_anim(now)
+        {
+            tasks.push(self.hide_switcher());
+        }
+        if self.sysmon_vis
+            && self.sys_monitor.has_active_anim()
+            && self.sys_monitor.step_anim(now)
+        {
+            tasks.push(self.hide_sysmon());
+        }
         if self.transition_vis
             && self.transition_fx.is_active()
             && self.transition_fx.step(now)
@@ -2473,6 +2691,14 @@ impl WibuUiDaemon {
                 if self.eq_pad_id == Some(id) && self.eq_pad_vis {
                     self.eq_pad.notify_surface_ready(now);
                     return Task::none();
+                }
+                if self.switcher_id == Some(id) && self.switcher_vis {
+                    self.switcher.notify_surface_ready(now);
+                    return Task::none();
+                }
+                if self.sysmon_id == Some(id) && self.sysmon_vis {
+                    self.sys_monitor.notify_surface_ready(now);
+                    return focus(WidgetId::new(SYSMON_SEARCH_ID));
                 }
                 if self.bar_popup_id == Some(id) {
                     self.bar_popup_anim.reset_open_clock(now);
@@ -2854,10 +3080,27 @@ impl WibuUiDaemon {
                         self.apply_shell_config(cfg.clone());
                         Task::batch([Self::save_config_task(cfg), self.sync_desktop_widgets_surface()])
                     }
-                    "settings" | "config" => self.toggle_settings(),
+                    "settings" | "config" => {
+                        let want_display = matches!(title.as_deref(), Some("display" | "outputs"));
+                        if want_display {
+                            self.settings_studio.tab = SettingsTab::Display;
+                        }
+                        let t = self.toggle_settings();
+                        if want_display && self.settings_vis {
+                            Task::batch([t, Self::fetch_outputs_task()])
+                        } else {
+                            t
+                        }
+                    }
                     "keybinds" | "cheatsheet" => self.toggle_keybinds(),
                     "emoji" | "kaomoji" => self.toggle_emoji(),
                     "eqpad" | "eq-pad" => self.toggle_eq_pad(),
+                    "picker" | "color-picker" | "colorpicker" => self.open_picker(),
+                    "switcher" | "alt-tab" | "windows" => {
+                        let prev = matches!(title.as_deref(), Some("prev" | "back" | "shift"));
+                        self.toggle_switcher(prev)
+                    }
+                    "monitor" | "sysmon" | "task-manager" | "tasks" => self.toggle_sysmon(),
                     "transition" => self.trigger_transition(title.as_deref()),
                     "dock-files" => self.open_dock_files_popup(FilesTab::QuickFiles),
                     "dock-shelf" => self.open_dock_files_popup(FilesTab::Shelf),
@@ -3027,6 +3270,9 @@ impl WibuUiDaemon {
                             if self.keybinds_vis { tasks.push(self.hide_keybinds()); }
                             if self.emoji_vis { tasks.push(self.hide_emoji()); }
                             if self.eq_pad_vis { tasks.push(self.hide_eq_pad()); }
+                            if self.picker_vis { tasks.push(self.hide_picker()); }
+                            if self.switcher_vis { tasks.push(self.hide_switcher()); }
+                            if self.sysmon_vis { tasks.push(self.hide_sysmon()); }
                             if self.osd_vis { tasks.push(self.hide_osd()); }
                             if self.desktop_widgets.edit_mode {
                                 self.desktop_widgets.edit_mode = false;
@@ -3055,6 +3301,9 @@ impl WibuUiDaemon {
                         Some("keybinds" | "cheatsheet") if self.keybinds_vis => tasks.push(self.hide_keybinds()),
                         Some("emoji" | "kaomoji") if self.emoji_vis => tasks.push(self.hide_emoji()),
                         Some("eqpad" | "eq-pad") if self.eq_pad_vis => tasks.push(self.hide_eq_pad()),
+                        Some("picker" | "color-picker") if self.picker_vis => tasks.push(self.hide_picker()),
+                        Some("switcher" | "alt-tab") if self.switcher_vis => tasks.push(self.hide_switcher()),
+                        Some("monitor" | "sysmon") if self.sysmon_vis => tasks.push(self.hide_sysmon()),
                         Some("hud") if self.hud_vis => tasks.push(self.set_hud_visible(false)),
                         Some("lyrics" | "lyric") if self.lyrics_hud_vis => {
                             tasks.push(self.set_lyrics_hud_visible(false))
@@ -3129,6 +3378,12 @@ impl WibuUiDaemon {
                 }
                 if self.eq_pad_vis && !self.eq_pad.is_closing() {
                     self.eq_pad.start_close();
+                }
+                if self.switcher_vis && !self.switcher.is_closing() {
+                    self.switcher.start_close();
+                }
+                if self.sysmon_vis && !self.sys_monitor.is_closing() {
+                    self.sys_monitor.start_close();
                 }
                 tasks.push(self.sync_scrim());
                 Task::batch(tasks)
@@ -3387,6 +3642,217 @@ impl WibuUiDaemon {
                     Task::none()
                 }
             },
+            DaemonMsg::GamepadTick => {
+                if !self.eq_pad_vis {
+                    self.gamepad.disconnect();
+                    self.eq_pad.gamepad_connected = false;
+                    return Task::none();
+                }
+                let msgs = self.gamepad.poll(Instant::now());
+                self.eq_pad.gamepad_connected = self.gamepad.is_connected();
+                if self.gamepad.left_stick.0.abs() > 0.02 || self.gamepad.left_stick.1.abs() > 0.02 {
+                    self.eq_pad
+                        .kick_left_stick(self.gamepad.left_stick.0, self.gamepad.left_stick.1);
+                }
+                if self.gamepad.right_stick.0.abs() > 0.02 || self.gamepad.right_stick.1.abs() > 0.02 {
+                    self.eq_pad
+                        .kick_right_stick(self.gamepad.right_stick.0, self.gamepad.right_stick.1);
+                }
+                let mut tasks = Vec::new();
+                for m in msgs {
+                    tasks.push(self.update(DaemonMsg::EqPad(m)));
+                }
+                Task::batch(tasks)
+            }
+            DaemonMsg::PickerCaptured(cap) => {
+                let Some(shot) = cap else {
+                    Self::send_toast_bg("Color Picker".into(), "Gagal menangkap layar via grim".into());
+                    return Task::none();
+                };
+                let sz = (shot.logical_w.max(320), shot.logical_h.max(240));
+                self.color_picker = Some(ColorPickerState::new(shot));
+                self.picker_vis = true;
+                let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+                let (id, show) = spawn_overlay(
+                    sz,
+                    full_anchor,
+                    (0, 0, 0, 0),
+                    Layer::Overlay,
+                    KeyboardInteractivity::Exclusive,
+                    false,
+                );
+                self.picker_id = Some(id);
+                show
+            }
+            DaemonMsg::Picker(msg) => match msg {
+                PickerMsg::Move(x, y) => {
+                    if let Some(ref mut p) = self.color_picker {
+                        p.cursor = iced::Point::new(x, y);
+                    }
+                    Task::none()
+                }
+                PickerMsg::ZoomDelta(d) => {
+                    if let Some(ref mut p) = self.color_picker {
+                        p.adjust_zoom(d);
+                    }
+                    Task::none()
+                }
+                PickerMsg::CycleFormat => {
+                    if let Some(ref mut p) = self.color_picker {
+                        p.format = p.format.next();
+                    }
+                    Task::none()
+                }
+                PickerMsg::Pick => {
+                    if let Some(ref p) = self.color_picker {
+                        let (formatted, hex) = p.current_formatted();
+                        crate::color_picker::copy_text_to_clipboard(&formatted);
+                        Self::send_toast_bg(
+                            format!("Color Picker · {hex}"),
+                            format!("Disalin ke clipboard: {formatted}"),
+                        );
+                    }
+                    self.hide_picker()
+                }
+                PickerMsg::Cancel => self.hide_picker(),
+            },
+            DaemonMsg::Switcher(msg) => match msg {
+                SwitcherMsg::Noop => Task::none(),
+                SwitcherMsg::Close => {
+                    self.switcher.start_close();
+                    Task::none()
+                }
+                SwitcherMsg::Activate(id) => {
+                    self.switcher.start_close();
+                    Task::perform(
+                        async move {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _ = rpc(&Request::NiriFocusWindow { id });
+                            })
+                            .await;
+                        },
+                        |()| DaemonMsg::Noop,
+                    )
+                }
+                SwitcherMsg::ActivateSelected => {
+                    if let Some(id) = self.switcher.selected_window_id() {
+                        return self.update(DaemonMsg::Switcher(SwitcherMsg::Activate(id)));
+                    }
+                    self.switcher.start_close();
+                    Task::none()
+                }
+                SwitcherMsg::CloseWindow(id) => {
+                    self.switcher.entries.retain(|e| e.id != id);
+                    if !self.switcher.entries.is_empty() {
+                        self.switcher.selected =
+                            self.switcher.selected.min(self.switcher.entries.len() - 1);
+                    } else {
+                        self.switcher.selected = 0;
+                    }
+                    Task::perform(
+                        async move {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _ = rpc(&Request::NiriCloseWindow { id });
+                            })
+                            .await;
+                        },
+                        |()| DaemonMsg::NiriEvent,
+                    )
+                }
+                SwitcherMsg::CloseSelected => {
+                    if let Some(id) = self.switcher.selected_window_id() {
+                        return self.update(DaemonMsg::Switcher(SwitcherMsg::CloseWindow(id)));
+                    }
+                    Task::none()
+                }
+            },
+            DaemonMsg::SysMonTick => {
+                if self.sysmon_vis {
+                    Self::fetch_sysmon_task()
+                } else {
+                    Task::none()
+                }
+            }
+            DaemonMsg::SysMonLoaded(snap) => {
+                self.sys_monitor.push_snapshot(snap);
+                Task::none()
+            }
+            DaemonMsg::SysKillDone(res) => {
+                match res {
+                    Ok(m) => self.sys_monitor.set_status(m),
+                    Err(e) => self.sys_monitor.set_status(e),
+                }
+                Self::fetch_sysmon_task()
+            }
+            DaemonMsg::SysMon(msg) => match msg {
+                SysMonMsg::Noop => Task::none(),
+                SysMonMsg::Close => {
+                    self.sys_monitor.start_close();
+                    Task::none()
+                }
+                SysMonMsg::Refresh => Self::fetch_sysmon_task(),
+                SysMonMsg::QueryChanged(q) => {
+                    self.sys_monitor.query = q;
+                    Task::none()
+                }
+                SysMonMsg::SetSort(s) => {
+                    self.sys_monitor.sort = s;
+                    Task::none()
+                }
+                SysMonMsg::ArmKillPid(pid) => {
+                    self.sys_monitor.armed_kill = Some((pid, Instant::now()));
+                    Task::none()
+                }
+                SysMonMsg::TerminatePid(pid) => Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || match rpc(&Request::SysKillProcess {
+                            pid,
+                            force: false,
+                        }) {
+                            Ok(Response::Ok { message }) => Ok(message),
+                            Ok(Response::Error { message }) => Err(message),
+                            Err(e) => Err(e),
+                            _ => Err("Gagal mengirim SIGTERM".into()),
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    DaemonMsg::SysKillDone,
+                ),
+                SysMonMsg::ConfirmKillPid(pid) => {
+                    self.sys_monitor.armed_kill = None;
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || match rpc(&Request::SysKillProcess {
+                                pid,
+                                force: true,
+                            }) {
+                                Ok(Response::Ok { message }) => Ok(message),
+                                Ok(Response::Error { message }) => Err(message),
+                                Err(e) => Err(e),
+                                _ => Err("Gagal mengirim SIGKILL".into()),
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
+                        },
+                        DaemonMsg::SysKillDone,
+                    )
+                }
+            },
+            DaemonMsg::OutputsLoaded(res, ok_msg) => {
+                match res {
+                    Ok(outs) => {
+                        self.settings_studio.set_outputs(outs);
+                        if let Some(m) = ok_msg {
+                            self.settings_studio.set_status(m);
+                        }
+                    }
+                    Err(e) => {
+                        self.settings_studio.set_status(format!("Display error: {e}"));
+                    }
+                }
+                Task::none()
+            }
             DaemonMsg::ShazamDone(res) => {
                 self.shazam_busy = false;
                 match res {
@@ -3757,8 +4223,11 @@ impl WibuUiDaemon {
                 }
                 SettingsMsg::SetTab(tab) => {
                     self.settings_studio.tab = tab;
-                    if tab == crate::settings_studio::SettingsTab::Modes {
+                    if tab == SettingsTab::Modes {
                         return Self::fetch_smart_modes_task();
+                    }
+                    if tab == SettingsTab::Display {
+                        return Self::fetch_outputs_task();
                     }
                     Task::none()
                 }
@@ -3897,6 +4366,106 @@ impl WibuUiDaemon {
                 SettingsMsg::OpenEqPad => {
                     self.settings_studio.start_close();
                     self.toggle_eq_pad()
+                }
+                SettingsMsg::OpenSysMonitor => {
+                    self.settings_studio.start_close();
+                    self.toggle_sysmon()
+                }
+                SettingsMsg::OpenColorPicker => {
+                    self.settings_studio.start_close();
+                    self.open_picker()
+                }
+                SettingsMsg::ToggleBarKbLayout => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.bar_show_kb_layout = !cfg.bar_show_kb_layout;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio.set_status(if cfg.bar_show_kb_layout {
+                        "Indikator Keyboard Layout selalu tampil di Top Bar"
+                    } else {
+                        "Indikator Keyboard Layout otomatis tampil saat >1 layout"
+                    });
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::RefreshOutputs => {
+                    self.settings_studio.set_status("Memuat ulang daftar monitor...");
+                    Self::fetch_outputs_task()
+                }
+                SettingsMsg::SelectOutput(idx) => {
+                    self.settings_studio.selected_output = idx;
+                    self.settings_studio.sync_draft_from_selected();
+                    Task::none()
+                }
+                SettingsMsg::SetDisplayMode(m) => {
+                    self.settings_studio.display_draft.mode = Some(m);
+                    Task::none()
+                }
+                SettingsMsg::SetDisplayScale(sc) => {
+                    self.settings_studio.display_draft.scale = sc;
+                    Task::none()
+                }
+                SettingsMsg::SetDisplayTransform(tr) => {
+                    self.settings_studio.display_draft.transform = tr;
+                    Task::none()
+                }
+                SettingsMsg::SetDisplayVrr(v) => {
+                    self.settings_studio.display_draft.vrr = v;
+                    Task::none()
+                }
+                SettingsMsg::NudgeDisplayPos(dx, dy) => {
+                    self.settings_studio.display_draft.x += dx;
+                    self.settings_studio.display_draft.y += dy;
+                    Task::none()
+                }
+                SettingsMsg::ApplyDisplay(persist) => {
+                    let Some(out) = self
+                        .settings_studio
+                        .outputs
+                        .get(self.settings_studio.selected_output)
+                        .cloned()
+                    else {
+                        return Task::none();
+                    };
+                    let d = self.settings_studio.display_draft.clone();
+                    let name = out.name.clone();
+                    let vrr = if out.vrr_supported {
+                        Some(d.vrr)
+                    } else {
+                        None
+                    };
+                    let done_msg = if persist {
+                        format!("Display {name} diterapkan & disimpan ke display.kdl")
+                    } else {
+                        format!("Display {name} diterapkan live")
+                    };
+                    self.settings_studio.set_status(if persist {
+                        format!("Menerapkan & menyimpan {name} ke display.kdl...")
+                    } else {
+                        format!("Menerapkan {name} secara live...")
+                    });
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                match rpc(&Request::NiriApplyOutput {
+                                    name,
+                                    mode: d.mode,
+                                    scale: Some(d.scale),
+                                    x: Some(d.x),
+                                    y: Some(d.y),
+                                    transform: Some(d.transform),
+                                    vrr,
+                                    persist,
+                                }) {
+                                    Ok(Response::NiriOutputs { outputs }) => Ok(outputs),
+                                    Ok(Response::Error { message }) => Err(message),
+                                    Err(e) => Err(e),
+                                    _ => Err("Gagal menerapkan pengaturan display".into()),
+                                }
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
+                        },
+                        move |res| DaemonMsg::OutputsLoaded(res, Some(done_msg)),
+                    )
                 }
                 SettingsMsg::SelfUpdateWibu => {
                     self.settings_studio.start_close();
@@ -4804,6 +5373,15 @@ impl WibuUiDaemon {
             }
             DaemonMsg::NiriLoaded(n) => {
                 self.niri = n;
+                self.record_window_mru();
+                if self.switcher_vis {
+                    self.switcher.sync_windows(
+                        &self.niri,
+                        &self.window_mru,
+                        &self.launcher.apps,
+                        false,
+                    );
+                }
                 self.launcher.niri = self.niri.clone();
                 self.refresh_active_icon();
                 self.dock.rebuild_items(&self.launcher.apps, &self.niri);
@@ -5379,6 +5957,56 @@ impl WibuUiDaemon {
                         }
                         return Task::none();
                     }
+                    if self.picker_vis {
+                        match key.as_ref() {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                return self.update(DaemonMsg::Picker(PickerMsg::Cancel));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Tab) => {
+                                return self.update(DaemonMsg::Picker(PickerMsg::CycleFormat));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Enter) => {
+                                return self.update(DaemonMsg::Picker(PickerMsg::Pick));
+                            }
+                            _ => {}
+                        }
+                        return Task::none();
+                    }
+                    if self.switcher_vis {
+                        match key.as_ref() {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                self.switcher.start_close();
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Enter) => {
+                                return self
+                                    .update(DaemonMsg::Switcher(SwitcherMsg::ActivateSelected));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowRight) => {
+                                self.switcher.step(1);
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
+                                self.switcher.step(-1);
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Tab) => {
+                                self.switcher.step(if self.shift_held { -1 } else { 1 });
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Delete) => {
+                                return self
+                                    .update(DaemonMsg::Switcher(SwitcherMsg::CloseSelected));
+                            }
+                            _ => {}
+                        }
+                        return Task::none();
+                    }
+                    if self.sysmon_vis {
+                        if matches!(
+                            key.as_ref(),
+                            keyboard::Key::Named(keyboard::key::Named::Escape)
+                        ) {
+                            self.sys_monitor.start_close();
+                        }
+                        return Task::none();
+                    }
                     if self.eq_pad_vis {
                         match key.as_ref() {
                             keyboard::Key::Named(keyboard::key::Named::Escape) => {
@@ -5525,6 +6153,24 @@ impl WibuUiDaemon {
                                     self.mc_cache.clear();
                                 }
                                 return self.sync_scrim();
+                            }
+                            keyboard::Key::Character(ch)
+                                if modifiers.control() && ch.eq_ignore_ascii_case("v") =>
+                            {
+                                return Task::perform(
+                                    async {
+                                        tokio::task::spawn_blocking(
+                                            crate::mc_tablet::read_wayland_clipboard_text,
+                                        )
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                    },
+                                    |opt| match opt {
+                                        Some(s) => DaemonMsg::Mc(McMsg::PasteText(s)),
+                                        None => DaemonMsg::Noop,
+                                    },
+                                );
                             }
                             keyboard::Key::Named(keyboard::key::Named::ArrowLeft) if modifiers.alt() => {
                                 self.mc.nudge_pose(-7.0, 0.0, &self.palette);
@@ -6747,6 +7393,18 @@ impl WibuUiDaemon {
                     .spawn();
                 Task::none()
             }
+            ViewAction::SwitchKbLayout => Task::perform(
+                async {
+                    let _ = tokio::task::spawn_blocking(|| {
+                        let _ = rpc(&Request::NiriSwitchLayout {
+                            next: true,
+                            index: None,
+                        });
+                    })
+                    .await;
+                },
+                |()| DaemonMsg::NiriEvent,
+            ),
             ViewAction::OpenEqPad => self.toggle_eq_pad(),
             ViewAction::RunCommand(cmd) => {
                 if cmd == "screenshot" {
@@ -6998,6 +7656,16 @@ impl WibuUiDaemon {
                     self.shazam_busy,
                 )
                 .map(DaemonMsg::EqPad)
+        } else if self.picker_id == Some(id) && self.picker_vis {
+            if let Some(ref picker) = self.color_picker {
+                picker.view(&self.palette).map(DaemonMsg::Picker)
+            } else {
+                Space::new().into()
+            }
+        } else if self.switcher_id == Some(id) && self.switcher_vis {
+            self.switcher.view(&self.palette).map(DaemonMsg::Switcher)
+        } else if self.sysmon_id == Some(id) && self.sysmon_vis {
+            self.sys_monitor.view(&self.palette).map(DaemonMsg::SysMon)
         } else if self.transition_id == Some(id) && self.transition_vis {
             self.transition_fx.view(&self.palette)
         } else if self.hud_id == Some(id) && self.hud_vis {
@@ -7070,6 +7738,7 @@ impl WibuUiDaemon {
                     privacy: &self.privacy,
                     updates: &self.updates,
                     bar_show_updates: self.shell_cfg.bar_show_updates,
+                    bar_show_kb_layout: self.shell_cfg.bar_show_kb_layout,
                     bar_style: &self.shell_cfg.bar_style,
                     lyrics: &self.lyrics,
                     media_pos_ms: self.current_media_pos_ms(),
@@ -7117,6 +7786,7 @@ impl WibuUiDaemon {
                     privacy: &self.privacy,
                     updates: &self.updates,
                     bar_show_updates: self.shell_cfg.bar_show_updates,
+                    bar_show_kb_layout: self.shell_cfg.bar_show_kb_layout,
                     bar_style: &self.shell_cfg.bar_style,
                     lyrics: &self.lyrics,
                     media_pos_ms: self.current_media_pos_ms(),

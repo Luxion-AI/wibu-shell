@@ -133,6 +133,7 @@ pub enum ViewAction {
     UpdatesRefresh,
     UpdatesUpgrade,
     UpdatesSelfUpdate,
+    SwitchKbLayout,
     OpenEqPad,
     Close,
 }
@@ -940,6 +941,7 @@ pub struct BarViewArgs<'a> {
     pub privacy: &'a PrivacySnapshot,
     pub updates: &'a UpdatesSnapshot,
     pub bar_show_updates: bool,
+    pub bar_show_kb_layout: bool,
     pub bar_style: &'a str,
     pub lyrics: &'a LyricsSnapshot,
     pub media_pos_ms: i64,
@@ -4562,6 +4564,7 @@ where
         privacy,
         updates,
         bar_show_updates,
+        bar_show_kb_layout,
         bar_style,
         ..
     } = &args;
@@ -5362,6 +5365,28 @@ where
         right_zone = right_zone.push(upd_pill);
     }
 
+    if niri.keyboard_layouts.len() > 1 || (*bar_show_kb_layout && !niri.keyboard_layouts.is_empty()) {
+        let cur_name = niri
+            .keyboard_layouts
+            .get(niri.current_layout_idx)
+            .or_else(|| niri.keyboard_layouts.first())
+            .map(String::as_str)
+            .unwrap_or("US");
+        let code = short_kb_layout_code(cur_name);
+        let kb_pill = sekai_pill(
+            row![
+                ms_icon("\u{e312}", 14.5, mint),
+                text(code).font(BOLD_FONT).size(10.5).color(white),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into(),
+            chip_ps(dark, 8),
+            Some(map_msg(ViewAction::SwitchKbLayout)),
+        );
+        right_zone = right_zone.push(kb_pill);
+    }
+
     if !tray.items.is_empty() {
         let mut tray_row = row![].spacing(3).align_y(Alignment::Center);
         let mut unpinned_count = 0usize;
@@ -5676,4 +5701,42 @@ where
         .height(Length::Fill)
         .clip(true)
         .into()
+}
+
+fn short_kb_layout_code(name: &str) -> String {
+    let low = name.to_ascii_lowercase();
+    if low.contains("(us)") || low == "us" || low.starts_with("english (us") {
+        return "US".into();
+    }
+    if low.contains("(uk)") || low.contains("british") {
+        return "UK".into();
+    }
+    if low.contains("japan") || low == "jp" {
+        return "JP".into();
+    }
+    if low.contains("indones") || low == "id" {
+        return "ID".into();
+    }
+    if low.contains("german") || low == "de" {
+        return "DE".into();
+    }
+    if low.contains("french") || low == "fr" {
+        return "FR".into();
+    }
+    if low.contains("korean") || low == "kr" {
+        return "KR".into();
+    }
+    if low.contains("russian") || low == "ru" {
+        return "RU".into();
+    }
+    let letters: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .take(2)
+        .collect();
+    if letters.is_empty() {
+        "KB".into()
+    } else {
+        letters.to_ascii_uppercase()
+    }
 }

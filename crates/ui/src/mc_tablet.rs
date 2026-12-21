@@ -165,6 +165,8 @@ pub enum McMsg {
     DayClear,
     CmdInputChanged(String),
     CmdSubmit,
+    PasteClipboard,
+    PasteText(String),
     ToggleAutoScroll,
     ClearConsole,
     BackupNameChanged(String),
@@ -817,6 +819,16 @@ impl McTabletState {
                 self.cmd_input = v;
                 McOutcome::None
             }
+            McMsg::PasteClipboard => {
+                if let Some(clip) = read_wayland_clipboard_text() {
+                    self.apply_pasted_text(&clip);
+                }
+                McOutcome::None
+            }
+            McMsg::PasteText(clip) => {
+                self.apply_pasted_text(&clip);
+                McOutcome::None
+            }
             McMsg::CmdSubmit => {
                 let cmd = self.cmd_input.trim().to_string();
                 if cmd.is_empty() {
@@ -964,7 +976,9 @@ impl McTabletState {
     }
 
     pub fn scroll_console_to_bottom<M: 'static>() -> Task<M> {
-        snap_to(WidgetId::new(CONSOLE_SCROLL_ID), RelativeOffset::END)
+        // Because the console `scrollable` uses `.anchor_bottom()` (`Anchor::End`),
+        // `RelativeOffset::START` (offset 0.0 from the anchor) is the very bottom!
+        snap_to(WidgetId::new(CONSOLE_SCROLL_ID), RelativeOffset::START)
     }
 
     fn effective_mem_limit(&self) -> u64 {
@@ -1138,14 +1152,13 @@ impl McTabletState {
     }
 
     fn view_screen_content<'a>(&'a self, t: McTheme) -> Element<'a, McMsg> {
-        let mut col = column![self.view_header(t), self.view_status_power_strip(t)]
-            .spacing(8)
-            .width(Length::Fill)
-            .height(Length::Fill);
-
-        if self.game_hud && self.tab != McTab::Setup {
-            col = col.push(self.view_game_hud(t));
-        }
+        // Always keep identical widget tree structure (Stack -> [Column(header, status, hud_slot, body), toast_slot])
+        // so Iced NEVER destroys/resets `scrollable` scroll position or `text_input` focus when a toast appears/fades!
+        let hud_slot: Element<'a, McMsg> = if self.game_hud && self.tab != McTab::Setup {
+            self.view_game_hud(t)
+        } else {
+            Space::new().height(0.0).into()
+        };
 
         let body: Element<'a, McMsg> = match self.tab {
             McTab::Console => self.view_console(t),
@@ -1163,9 +1176,18 @@ impl McTabletState {
         .width(Length::Fill)
         .height(Length::Fill)
         .clip(true);
-        col = col.push(body_wrap);
 
-        if let Some((msg, is_err, _)) = &self.toast {
+        let col = column![
+            self.view_header(t),
+            self.view_status_power_strip(t),
+            hud_slot,
+            body_wrap,
+        ]
+        .spacing(8)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        let toast_overlay: Element<'a, McMsg> = if let Some((msg, is_err, _)) = &self.toast {
             let bg = if *is_err { t.danger } else { t.ok };
             let toast_pill = sticker_wrap(
                 text(msg.as_str()).size(12.0).font(BOLD_FONT).color(t.on_accent),
@@ -1178,7 +1200,7 @@ impl McTabletState {
                 5,
                 2.5,
             );
-            let overlay = container(toast_pill)
+            container(toast_pill)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(iced::alignment::Horizontal::Center)
@@ -1188,14 +1210,16 @@ impl McTabletState {
                     right: 0.0,
                     bottom: 6.0,
                     left: 0.0,
-                });
-            return stack![col, overlay]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into();
-        }
+                })
+                .into()
+        } else {
+            Space::new().width(0.0).height(0.0).into()
+        };
 
-        col.into()
+        stack![col, toast_overlay]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     // --------------------- Header Sticker Pills ---------------------
@@ -1563,6 +1587,7 @@ impl McTabletState {
         let log_view = container(
             scrollable(container(log_col).padding([8, 12]).width(Length::Fill))
                 .id(WidgetId::new(CONSOLE_SCROLL_ID))
+                .anchor_bottom()
                 .width(Length::Fill)
                 .height(Length::Fill),
         )
@@ -1664,9 +1689,24 @@ impl McTabletState {
             McMsg::CmdSubmit,
         );
 
+        let paste_btn = sticker_btn(
+            ms("\u{e14f}", 15.0, t.ink),
+            t.surface_tile,
+            t.surface_hover,
+            t.rim,
+            t.shadow,
+            t.ring,
+            1.6,
+            12,
+            6,
+            2.2,
+            McMsg::PasteClipboard,
+        );
+
         let prompt_bar = row![
             text(">").size(14.0).font(BOLD_FONT).color(t.accent_hi),
             input,
+            paste_btn,
             send_btn,
         ]
         .spacing(8)
@@ -3143,5 +3183,72 @@ fn compact(s: &str, max_chars: usize) -> String {
         let mut out: String = chars.into_iter().take(max_chars.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+/// Reads plain UTF-8 text from the Wayland clipboard via `wl-paste` (works reliably inside
+/// `iced_layershell` surfaces where winit's built-in clipboard backend is unavailable).
+pub fn read_wayland_clipboard_text() -> Option<String> {
+    let out = std::process::Command::new("wl-paste")
+        .args(["--no-newline", "--type", "text/plain;charset=utf-8"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .or_else(|| {
+            std::process::Command::new("wl-paste")
+                .arg("--no-newline")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+        })?;
+    let s = String::from_utf8_lossy(&out.stdout).to_string();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+impl McTabletState {
+    pub fn apply_pasted_text(&mut self, raw: &str) {
+        let cleaned = raw
+            .replace("\r\n", " ")
+            .replace(['\n', '\r'], " ")
+            .trim()
+            .to_string();
+        if cleaned.is_empty() {
+            return;
+        }
+        match self.tab {
+            McTab::Console => self.cmd_input.push_str(&cleaned),
+            McTab::Backups => self.backup_name.push_str(&cleaned),
+            McTab::Setup => {
+                if self.setup_url.trim().is_empty() && cleaned.starts_with("http") {
+                    self.setup_url = cleaned;
+                } else if self.setup_key.trim().is_empty() {
+                    self.setup_key = cleaned;
+                } else {
+                    self.setup_server = cleaned;
+                }
+            }
+            _ => {
+                self.tab = McTab::Console;
+                self.cmd_input.push_str(&cleaned);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pastes_sanitized_command_into_active_tab_input() {
+        let mut st = McTabletState::new(false);
+        st.tab = McTab::Console;
+        st.cmd_input = "give @a ".into();
+        st.apply_pasted_text("diamond\r\n64\n");
+        assert_eq!(st.cmd_input, "give @a diamond 64");
+
+        st.tab = McTab::Backups;
+        st.apply_pasted_text("pre-boss-fight\n");
+        assert_eq!(st.backup_name, "pre-boss-fight");
     }
 }
