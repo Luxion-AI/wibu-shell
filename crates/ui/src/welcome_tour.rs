@@ -5,8 +5,8 @@
 
 use crate::anim::{ease_in_cubic, ease_out_back};
 use crate::sekai::{
-    BOLD_FONT, MED_FONT, MS_FONT, SekaiPalette, mix_col, sekai_card, sekai_diamond,
-    sekai_pill_btn, sekai_plate, sticker_text,
+    BOLD_FONT, MED_FONT, MS_FONT, SekaiPalette, mix_col, sekai_card, sekai_diamond, sekai_pill_btn,
+    sekai_plate, sticker_text,
 };
 use iced::widget::{Space, button, column, container, float, mouse_area, row, stack, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Vector};
@@ -143,10 +143,7 @@ impl WelcomeTourState {
                 column![
                     row![
                         sekai_diamond(7.5, c.on_accent, Color::TRANSPARENT),
-                        text(slide_tag)
-                            .font(BOLD_FONT)
-                            .size(9.8)
-                            .color(c.on_accent),
+                        text(slide_tag).font(BOLD_FONT).size(9.8).color(c.on_accent),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -179,19 +176,48 @@ impl WelcomeTourState {
         let slide_body = match self.slide {
             0 => slide_card(
                 "\u{e88a}",
-                "Selamat Datang di Wibu-Shell",
-                "Desktop shell Wayland 100% Native Rust + Iced yang berjalan mulus di 144Hz VSync, hemat RAM (~58 MB idle), dan tanpa bangun dGPU NVIDIA saat idle.",
+                "Top Bar & Workspaces",
+                "A glanceable 144Hz status rail: album-art accent from the last playing track, a live spectrum, and double-ring workspace coins.",
                 vec![
-                    ("Tema Adaptif", "Matugen wallpaper + 6 Unit Project SEKAI + Monochrome + Custom 5-Swatch"),
-                    ("3 Mode Kontras", "Ganti live antara Dark, Darker OLED, dan Light Mode kapan saja"),
-                    ("Transisi 144Hz", "Efek wipe Iris, Star, Ring, dan Blocks otomatis saat ganti tema/wallpaper"),
+                    (
+                        "Album-Art Accent",
+                        "The Top Bar tints itself from the current track's album art, with a live PipeWire FFT spectrum beside it",
+                    ),
+                    (
+                        "Workspace Coins",
+                        "Double-ring Niri workspace tokens show focus, urgency, and occupied slots at a glance",
+                    ),
+                    (
+                        "Try Themes Live",
+                        "Switch Dark, Darker OLED, or Light right here — then open the Wallpaper Studio",
+                    ),
                 ],
                 row![
-                    action_btn("Dark", palette.theme_mode == "dark", c, WelcomeMsg::SetThemeMode("dark".into())),
-                    action_btn("Darker", palette.theme_mode == "darker", c, WelcomeMsg::SetThemeMode("darker".into())),
-                    action_btn("Light", palette.theme_mode == "light", c, WelcomeMsg::SetThemeMode("light".into())),
+                    action_btn(
+                        "Dark",
+                        palette.theme_mode == "dark",
+                        c,
+                        WelcomeMsg::SetThemeMode("dark".into())
+                    ),
+                    action_btn(
+                        "Darker",
+                        palette.theme_mode == "darker",
+                        c,
+                        WelcomeMsg::SetThemeMode("darker".into())
+                    ),
+                    action_btn(
+                        "Light",
+                        palette.theme_mode == "light",
+                        c,
+                        WelcomeMsg::SetThemeMode("light".into())
+                    ),
                     Space::new().width(Length::Fill),
-                    action_btn("Buka Tema & Wallpaper", true, c, WelcomeMsg::OpenWallpaperStudio),
+                    action_btn(
+                        "Open Wallpaper Studio",
+                        true,
+                        c,
+                        WelcomeMsg::OpenWallpaperStudio
+                    ),
                 ]
                 .spacing(6)
                 .into(),
@@ -199,17 +225,25 @@ impl WelcomeTourState {
             ),
             1 => slide_card(
                 "\u{e5c3}",
-                "Launcher, Dock & Visual Alt+Tab",
-                "Navigasi super cepat lintas aplikasi, jendela, dan workspace Niri hanya dari keyboard atau tepi layar.",
+                "Armoury Hub & 2.5D Phone Launcher",
+                "Your two one-keystroke command centers: a full system control panel and a pocket ROG Phone OS.",
                 vec![
-                    ("Mod + Space", "2.5D ROG Phone Omni-Launcher (App, Kalkulator, Konversi, Terjemahan, Emoji)"),
-                    ("Alt + Tab", "Visual Window Switcher MRU dengan ikon asli, badge workspace, dan tutup cepat"),
-                    ("Side Dock", "Dock samping adaptif + Quick Files browser, Wibu Shelf (Copy URI), & Pomodoro"),
+                    (
+                        "Mod + A",
+                        "Armoury Hub — Wi-Fi, Bluetooth, fan curves, RGB, and system telemetry in one tabbed control panel",
+                    ),
+                    (
+                        "Mod + Space",
+                        "2.5D Phone Launcher — a pocket ROG phone with Apps, Calculator, Converter, Translate, and Emoji",
+                    ),
+                    (
+                        "Zero Mouse Required",
+                        "Every hub panel and phone widget is reachable from the keyboard alone",
+                    ),
                 ],
                 row![
-                    hint_pill("Mod+Space · Launcher", c),
-                    hint_pill("Alt+Tab · Switcher", c),
-                    hint_pill("Mod+M · WibuPhone OS", c),
+                    hint_pill("Mod+A · Armoury Hub", c),
+                    hint_pill("Mod+Space · Phone Launcher", c),
                 ]
                 .spacing(6)
                 .into(),
@@ -217,17 +251,25 @@ impl WelcomeTourState {
             ),
             2 => slide_card(
                 "\u{e029}",
-                "Audiophile Studio & ROG Ally Wibu Pad",
-                "Kontrol penuh EasyEffects 10-band EQ + PipeWire 2048-pt FFT spectrum dalam balutan konsol handheld ASUS ROG Ally interaktif.",
+                "Radial Quick-Wheel & Window Stash Deck",
+                "Keyboard-first window control: summon a radial launcher anywhere, or tuck windows away for later.",
                 vec![
-                    ("Mod + Alt + Q", "Buka ROG Ally Wibu Pad (Obsidian di Dark, Moonlight White di Light Mode)"),
-                    ("Gamepad Fisik", "Colok stik Xbox/PS/Ally untuk geser band EQ, preamp, & ganti preset langsung"),
-                    ("Live Karaoke", "Lirik word-by-word sinkron (LRCLIB, NetEase YRC, Kugou, QQ, & .lrc lokal)"),
+                    (
+                        "Mod + X",
+                        "Radial Quick-Wheel — a finger-friendly pie menu for windows, workspaces, and quick commands",
+                    ),
+                    (
+                        "Mod + Alt + S",
+                        "Window Stash Deck — park minimized windows into an animated deck and bring them back in one press",
+                    ),
+                    (
+                        "Always One Keystroke Away",
+                        "Both surfaces hover on their own layer and stay invisible until you call them",
+                    ),
                 ],
                 row![
-                    hint_pill("Mod+Alt+L · Floating Lyrics", c),
-                    Space::new().width(Length::Fill),
-                    action_btn("Coba ROG Ally Wibu Pad", true, c, WelcomeMsg::OpenEqPad),
+                    hint_pill("Mod+X · Quick-Wheel", c),
+                    hint_pill("Mod+Alt+S · Stash Deck", c),
                 ]
                 .spacing(6)
                 .into(),
@@ -235,17 +277,31 @@ impl WelcomeTourState {
             ),
             3 => slide_card(
                 "\u{e43f}",
-                "Produktivitas & Capture Pro",
-                "Peralatan harian lengkap bawaan shell — tanpa perlu install puluhan utility terpisah.",
+                "Ticket Toasts, Clipboard & Wallpaper Studio",
+                "Notifications as die-cut concert tickets, plus your clipboard and wallpaper workflow in one place.",
                 vec![
-                    ("Mod + V / Mod + .", "Clipboard Studio (riwayat teks & gambar + auto-paste) & Emoji/Kaomoji Picker"),
-                    ("Mod + /", "Keybind Cheatsheet live Niri dengan mode Daftar & Keyboard Visual QWERTY"),
-                    ("Mod + P / Mod + Alt + P", "Screenshot Region (Copy, Save, Annotate, OCR, QR, Google Lens) & Zoom Loupe Color Picker"),
+                    (
+                        "Die-Cut Ticket Toasts",
+                        "Notifications arrive as perforated arcade ticket stubs with corner stamps and quick actions",
+                    ),
+                    (
+                        "Mod + V",
+                        "Clipboard Studio — text and image history with click-to-copy, search, and pinned items",
+                    ),
+                    (
+                        "Wallpaper Studio",
+                        "Curate Matugen palettes and 144Hz wallpaper transition wipes (Iris, Star, Ring, Blocks)",
+                    ),
                 ],
                 row![
-                    hint_pill("Mod+V · Clipboard", c),
-                    hint_pill("Mod+/ · Keybinds", c),
-                    hint_pill("Mod+Alt+P · Loupe Picker", c),
+                    action_btn(
+                        "Open Wallpaper Studio",
+                        true,
+                        c,
+                        WelcomeMsg::OpenWallpaperStudio
+                    ),
+                    Space::new().width(Length::Fill),
+                    hint_pill("Mod+V · Clipboard Studio", c),
                 ]
                 .spacing(6)
                 .into(),
@@ -253,16 +309,32 @@ impl WelcomeTourState {
             ),
             _ => slide_card(
                 "\u{e871}",
-                "Desktop Widgets, Display & Telemetry",
-                "Personalisasi wallpaper dengan 9 widget interaktif yang otomatis tidur 0% CPU saat kamu bekerja, plus monitor sistem & display manager.",
+                "Audiophile Suite: EQ Pad, Presets & Lyrics",
+                "Everything for people who listen: an interactive ROG Ally EQ pad, EasyEffects presets, and synced live lyrics.",
                 vec![
-                    ("Mod + Alt + E", "Edit Desktop Mode (Clock, Calendar+Events, Photo Polaroid, Palette, 6-Mode FFT Visualizer)"),
-                    ("Mod + Shift + Esc", "Mini System Monitor & Task Manager (sparkline 60d + safe End/Kill proses)"),
-                    ("Mod + A / Settings", "Control Hub 4-tab (Wi-Fi, Bluetooth, Fan/RGB) + Display & Output Manager (144Hz/VRR)"),
+                    (
+                        "Mod + Alt + Q",
+                        "ROG Ally EQ Pad — 10-band EQ console with live 2048-pt PipeWire spectrum",
+                    ),
+                    (
+                        "EasyEffects Presets",
+                        "Save, name, and switch audio presets live; plug in a gamepad to ride the EQ sticks",
+                    ),
+                    (
+                        "Mod + Alt + L",
+                        "Live Lyrics — word-by-word floating karaoke synced from LRCLIB and local .lrc files",
+                    ),
                 ],
                 row![
-                    action_btn("Edit Desktop Widgets", false, c, WelcomeMsg::OpenDesktopEdit),
-                    action_btn("Buka System Monitor", true, c, WelcomeMsg::OpenSysMonitor),
+                    action_btn("Open EQ Pad", true, c, WelcomeMsg::OpenEqPad),
+                    Space::new().width(Length::Fill),
+                    action_btn(
+                        "Edit Desktop Widgets",
+                        false,
+                        c,
+                        WelcomeMsg::OpenDesktopEdit
+                    ),
+                    action_btn("Open System Monitor", false, c, WelcomeMsg::OpenSysMonitor),
                 ]
                 .spacing(8)
                 .into(),
@@ -299,7 +371,7 @@ impl WelcomeTourState {
             dots,
             Space::new().width(Length::Fill),
             action_btn(
-                "Sebelumnya",
+                "Back",
                 false,
                 c,
                 if self.slide > 0 {
@@ -309,7 +381,7 @@ impl WelcomeTourState {
                 },
             ),
             action_btn(
-                if is_last { "Selesai & Mulai" } else { "Lanjut" },
+                if is_last { "Finish & Start" } else { "Next" },
                 true,
                 c,
                 if is_last {
@@ -395,19 +467,17 @@ fn slide_card<'a>(
         list = list.push(
             container(
                 row![
-                    container(
-                        text(k).font(BOLD_FONT).size(10.0).color(c.on_accent),
-                    )
-                    .padding([3, 9])
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(c.accent_cyan)),
-                        border: Border {
-                            color: c.line,
-                            width: 1.1,
-                            radius: 8.0.into(),
-                        },
-                        ..Default::default()
-                    }),
+                    container(text(k).font(BOLD_FONT).size(10.0).color(c.on_accent),)
+                        .padding([3, 9])
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c.accent_cyan)),
+                            border: Border {
+                                color: c.line,
+                                width: 1.1,
+                                radius: 8.0.into(),
+                            },
+                            ..Default::default()
+                        }),
                     text(desc)
                         .font(MED_FONT)
                         .size(10.8)

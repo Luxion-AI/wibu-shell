@@ -34,6 +34,10 @@ pub struct PopupTickResult<T: Copy + Eq> {
 }
 
 /// Smooth open -> open -> close (and switch-to-next) transition controller for popups.
+///
+/// Motion is driven by a `Spring1D`: mid-flight toggles (open→close→open, or
+/// switching between popups) preserve velocity & momentum instead of snapping
+/// back from an opposite-endpoint timer clock.
 #[derive(Debug, Clone)]
 pub struct PopupAnim<T: Copy + Eq> {
     pub phase: PopupPhase<T>,
@@ -42,10 +46,26 @@ pub struct PopupAnim<T: Copy + Eq> {
     pub close_secs: f32,
     pub switch_close_secs: f32,
     pub overshoot: f32,
+    progress_spring: Spring1D,
+    last_tick: Instant,
+}
+
+/// Spring constants derived from the configured durations & overshoot so
+/// opening stays fast-attack/settled and close timings match `close_secs` /
+/// `switch_close_secs`.
+fn open_spring(dur: f32, _overshoot: f32) -> (f32, f32) {
+    let d = dur.max(0.01);
+    (16.0 / d / d, 8.0 / d)
+}
+
+fn close_spring(dur: f32) -> (f32, f32) {
+    let d = dur.max(0.01);
+    (16.0 / d / d, 8.0 / d)
 }
 
 impl<T: Copy + Eq> PopupAnim<T> {
     pub fn new(open_secs: f32, close_secs: f32, switch_close_secs: f32, overshoot: f32) -> Self {
+        let (stiffness, damping) = open_spring(open_secs, overshoot);
         Self {
             phase: PopupPhase::Closed,
             progress: 0.0,
@@ -53,6 +73,8 @@ impl<T: Copy + Eq> PopupAnim<T> {
             close_secs,
             switch_close_secs,
             overshoot,
+            progress_spring: Spring1D::new(0.0, stiffness, damping),
+            last_tick: Instant::now(),
         }
     }
 

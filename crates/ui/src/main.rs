@@ -30,6 +30,7 @@ mod polkit;
 mod power_screen;
 mod ptero;
 mod radial_wheel;
+mod scratchpad;
 mod screenshot;
 mod sekai;
 mod settings_studio;
@@ -227,6 +228,8 @@ pub fn main() -> Result<(), iced_layershell::Error> {
                 | "wheel"
                 | "radial"
                 | "quickwheel"
+                | "stash"
+                | "scratchpad"
         )
     {
         let sub = std::env::args().nth(2);

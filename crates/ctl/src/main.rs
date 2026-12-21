@@ -391,7 +391,7 @@ fn usage() -> i32 {
               mc | dock | dock-clipboard | dock-timer | dock-files | dock-shelf |\n\
               bar | bar-media [eq|presets|lyrics] | bar-weather | bar-calendar | bar-battery |\n\
               bar-resources | bar-notifications | bar-workspaces | bar-tray |\n\
-              bar-privacy | bar-updates | powermenu | wheel |\n\
+              bar-privacy | bar-updates | powermenu | wheel | stash |\n\
               screenshot | osd <title> [value] | close [panel]"
     );
     2
@@ -961,6 +961,10 @@ fn run() -> Result<i32> {
         ),
         ["ui", "wheel" | "radial" | "quickwheel"] => (
             Request::UiShow { panel: "wheel".into(), title: None, value: None },
+            false,
+        ),
+        ["ui", "stash" | "scratchpad"] => (
+            Request::UiShow { panel: "stash".into(), title: None, value: None },
             false,
         ),
         ["ui", "osd", title] => (

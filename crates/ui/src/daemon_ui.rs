@@ -56,6 +56,7 @@ use crate::wallpaper_studio::{
 };
 use crate::welcome_tour::{WelcomeMsg, WelcomeTourState};
 use crate::radial_wheel::{RadialWheelState, WheelAction, WheelMsg};
+use crate::scratchpad::{ScratchpadState, StashMsg};
 use crate::window_switcher::{SwitcherMsg, WindowSwitcherState};
 use crate::{handle_hub_key, handle_launcher_key, handle_power_key, run_desktop_cmd, run_power_action};
 use iced::futures::SinkExt;
@@ -123,6 +124,7 @@ enum DaemonMsg {
     PickerCaptured(Option<FrozenCapture>),
     Switcher(SwitcherMsg),
     Wheel(WheelMsg),
+    Stash(StashMsg),
     SysMon(SysMonMsg),
     SysMonLoaded(SysMonitorSnapshot),
     SysMonTick,
@@ -222,6 +224,7 @@ struct WibuUiDaemon {
     color_picker: Option<ColorPickerState>,
     switcher: WindowSwitcherState,
     wheel: RadialWheelState,
+    stash: ScratchpadState,
     sys_monitor: SysMonitorState,
     welcome_tour: WelcomeTourState,
     window_mru: Vec<u64>,
@@ -253,6 +256,7 @@ struct WibuUiDaemon {
     picker_id: Option<Id>,
     switcher_id: Option<Id>,
     wheel_id: Option<Id>,
+    stash_id: Option<Id>,
     sysmon_id: Option<Id>,
     welcome_id: Option<Id>,
     transition_id: Option<Id>,
@@ -288,6 +292,7 @@ struct WibuUiDaemon {
     picker_vis: bool,
     switcher_vis: bool,
     wheel_vis: bool,
+    stash_vis: bool,
     sysmon_vis: bool,
     welcome_vis: bool,
     transition_vis: bool,
@@ -626,6 +631,7 @@ impl WibuUiDaemon {
                 color_picker: None,
                 switcher: WindowSwitcherState::new(),
                 wheel: RadialWheelState::new(),
+                stash: ScratchpadState::load(),
                 sys_monitor: SysMonitorState::new(),
                 welcome_tour: WelcomeTourState::new(),
                 window_mru: Vec::new(),
@@ -655,6 +661,7 @@ impl WibuUiDaemon {
                 picker_id: None,
                 switcher_id: None,
                 wheel_id: None,
+                stash_id: None,
                 sysmon_id: None,
                 welcome_id: None,
                 transition_id: None,
@@ -690,6 +697,7 @@ impl WibuUiDaemon {
                 picker_vis: false,
                 switcher_vis: false,
                 wheel_vis: false,
+                stash_vis: false,
                 sysmon_vis: false,
                 welcome_vis: false,
                 transition_vis: false,
@@ -761,6 +769,7 @@ impl WibuUiDaemon {
             || (self.picker_id == Some(id) && self.picker_vis)
             || (self.switcher_id == Some(id) && self.switcher_vis)
             || (self.wheel_id == Some(id) && self.wheel_vis)
+            || (self.stash_id == Some(id) && self.stash_vis)
             || (self.sysmon_id == Some(id) && self.sysmon_vis)
             || (self.welcome_id == Some(id) && self.welcome_vis)
             || (self.transition_id == Some(id) && self.transition_vis)
@@ -791,6 +800,7 @@ impl WibuUiDaemon {
             || (self.eq_pad_vis && self.eq_pad.has_active_anim())
             || (self.switcher_vis && self.switcher.has_active_anim())
             || (self.wheel_vis && self.wheel.has_active_anim())
+            || (self.stash_vis && self.stash.has_active_anim())
             || (self.sysmon_vis && self.sys_monitor.has_active_anim())
             || (self.welcome_vis && self.welcome_tour.has_active_anim())
             || (self.transition_vis && self.transition_fx.is_active())
@@ -822,6 +832,7 @@ impl WibuUiDaemon {
             || self.picker_vis
             || self.switcher_vis
             || self.wheel_vis
+            || self.stash_vis
             || self.sysmon_vis
             || self.welcome_vis
             || (self.desktop_vis && self.desktop_widgets.edit_mode)
@@ -1189,6 +1200,9 @@ impl WibuUiDaemon {
         }
         if keep != "wheel" && self.wheel_vis && !self.wheel.is_closing() {
             self.wheel.start_close();
+        }
+        if keep != "stash" && self.stash_vis && !self.stash.is_closing() {
+            self.stash.start_close();
         }
         if keep != "monitor" && self.sysmon_vis && !self.sys_monitor.is_closing() {
             self.sys_monitor.start_close();
@@ -1800,6 +1814,48 @@ impl WibuUiDaemon {
                 DaemonMsg::PickerCaptured,
             ),
         ])
+    }
+
+    fn hide_stash(&mut self) -> Task<DaemonMsg> {
+        self.stash_vis = false;
+        close_overlay(&mut self.stash_id)
+    }
+
+    fn toggle_stash(&mut self) -> Task<DaemonMsg> {
+        if self.stash_vis && !self.stash.is_closing() {
+            self.stash.start_close();
+            return Task::none();
+        }
+        let close_others = self.close_competing_overlays("stash");
+        self.stash.prune_closed_windows(&self.niri);
+        self.stash_vis = true;
+        self.stash.start_open();
+        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+        let (id, show) = spawn_overlay(
+            SCRIM_SZ,
+            full_anchor,
+            (0, 0, 0, 0),
+            Layer::Overlay,
+            KeyboardInteractivity::Exclusive,
+            false,
+        );
+        self.stash_id = Some(id);
+        let refresh = Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| match rpc(&Request::NiriSnapshot) {
+                    Ok(Response::NiriSnapshot(n)) => Some(n),
+                    _ => None,
+                })
+                .await
+                .ok()
+                .flatten()
+            },
+            |opt| match opt {
+                Some(n) => DaemonMsg::NiriLoaded(n),
+                None => DaemonMsg::Noop,
+            },
+        );
+        Task::batch([close_others, show, refresh])
     }
 
     fn hide_wheel(&mut self) -> Task<DaemonMsg> {
@@ -2706,6 +2762,9 @@ impl WibuUiDaemon {
         if self.wheel_vis && self.wheel.has_active_anim() && self.wheel.step_anim(now) {
             tasks.push(self.hide_wheel());
         }
+        if self.stash_vis && self.stash.has_active_anim() && self.stash.step_anim(now) {
+            tasks.push(self.hide_stash());
+        }
         if self.sysmon_vis
             && self.sys_monitor.has_active_anim()
             && self.sys_monitor.step_anim(now)
@@ -2798,6 +2857,10 @@ impl WibuUiDaemon {
                 }
                 if self.wheel_id == Some(id) && self.wheel_vis {
                     self.wheel.notify_surface_ready(now);
+                    return Task::none();
+                }
+                if self.stash_id == Some(id) && self.stash_vis {
+                    self.stash.notify_surface_ready(now);
                     return Task::none();
                 }
                 if self.sysmon_id == Some(id) && self.sysmon_vis {
@@ -3215,6 +3278,7 @@ impl WibuUiDaemon {
                         self.toggle_switcher(prev)
                     }
                     "wheel" | "radial" | "quickwheel" => self.toggle_wheel(),
+                    "stash" | "scratchpad" => self.toggle_stash(),
                     "monitor" | "sysmon" | "task-manager" | "tasks" => self.toggle_sysmon(),
                     "welcome" | "tour" | "onboarding" => self.toggle_welcome(),
                     "transition" => self.trigger_transition(title.as_deref()),
@@ -3409,6 +3473,7 @@ impl WibuUiDaemon {
                             if self.picker_vis { tasks.push(self.hide_picker()); }
                             if self.switcher_vis { tasks.push(self.hide_switcher()); }
                             if self.wheel_vis { tasks.push(self.hide_wheel()); }
+                            if self.stash_vis { tasks.push(self.hide_stash()); }
                             if self.sysmon_vis { tasks.push(self.hide_sysmon()); }
                             if self.welcome_vis { tasks.push(self.hide_welcome()); }
                             if self.osd_vis { tasks.push(self.hide_osd()); }
@@ -3443,6 +3508,9 @@ impl WibuUiDaemon {
                         Some("switcher" | "alt-tab") if self.switcher_vis => tasks.push(self.hide_switcher()),
                         Some("wheel" | "radial" | "quickwheel") if self.wheel_vis => {
                             tasks.push(self.hide_wheel())
+                        }
+                        Some("stash" | "scratchpad") if self.stash_vis => {
+                            tasks.push(self.hide_stash())
                         }
                         Some("monitor" | "sysmon") if self.sysmon_vis => tasks.push(self.hide_sysmon()),
                         Some("welcome" | "tour") if self.welcome_vis => tasks.push(self.hide_welcome()),
@@ -3526,6 +3594,9 @@ impl WibuUiDaemon {
                 }
                 if self.wheel_vis && !self.wheel.is_closing() {
                     self.wheel.start_close();
+                }
+                if self.stash_vis && !self.stash.is_closing() {
+                    self.stash.start_close();
                 }
                 if self.sysmon_vis && !self.sys_monitor.is_closing() {
                     self.sys_monitor.start_close();
@@ -3871,6 +3942,43 @@ impl WibuUiDaemon {
                     self.hide_picker()
                 }
                 PickerMsg::Cancel => self.hide_picker(),
+            },
+            DaemonMsg::Stash(msg) => match msg {
+                StashMsg::Noop => Task::none(),
+                StashMsg::Close => {
+                    self.stash.start_close();
+                    Task::none()
+                }
+                StashMsg::StashFocused(slot) => {
+                    match self.stash.stash_focused(slot, &self.niri) {
+                        Ok(txt) => Self::send_toast_bg("Stash Deck".into(), txt),
+                        Err(e) => self.stash.set_status(e),
+                    }
+                    self.hide_stash()
+                }
+                StashMsg::Summon(slot) => {
+                    match self.stash.summon_slot(slot, &self.niri) {
+                        Ok(txt) => Self::send_toast_bg("Stash Deck".into(), txt),
+                        Err(e) => self.stash.set_status(e),
+                    }
+                    self.hide_stash()
+                }
+                StashMsg::ClearSlot(slot) => {
+                    self.stash.clear_slot(slot);
+                    Task::none()
+                }
+                StashMsg::ToggleSlot(slot) => {
+                    let occupied = self
+                        .stash
+                        .slots
+                        .get(slot.saturating_sub(1) as usize)
+                        .is_some_and(|s| s.is_occupied());
+                    if occupied {
+                        self.update(DaemonMsg::Stash(StashMsg::Summon(slot)))
+                    } else {
+                        self.update(DaemonMsg::Stash(StashMsg::StashFocused(slot)))
+                    }
+                }
             },
             DaemonMsg::Wheel(msg) => match msg {
                 WheelMsg::Hover(idx) => {
@@ -6269,6 +6377,33 @@ impl WibuUiDaemon {
                         }
                         return Task::none();
                     }
+                    if self.stash_vis {
+                        match key.as_ref() {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                self.stash.start_close();
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
+                                self.stash.step_sel(1);
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
+                                self.stash.step_sel(-1);
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Enter) => {
+                                let slot = (self.stash.selected as u8) + 1;
+                                return self.update(DaemonMsg::Stash(StashMsg::ToggleSlot(slot)));
+                            }
+                            keyboard::Key::Character(ch) => {
+                                if let Some(d) = ch.chars().next().and_then(|c| c.to_digit(10))
+                                    && (1..=3).contains(&d)
+                                {
+                                    return self
+                                        .update(DaemonMsg::Stash(StashMsg::ToggleSlot(d as u8)));
+                                }
+                            }
+                            _ => {}
+                        }
+                        return Task::none();
+                    }
                     if self.wheel_vis {
                         match key.as_ref() {
                             keyboard::Key::Named(keyboard::key::Named::Escape) => {
@@ -8016,6 +8151,8 @@ impl WibuUiDaemon {
             self.switcher.view(&self.palette).map(DaemonMsg::Switcher)
         } else if self.wheel_id == Some(id) && self.wheel_vis {
             self.wheel.view(&self.palette).map(DaemonMsg::Wheel)
+        } else if self.stash_id == Some(id) && self.stash_vis {
+            self.stash.view(&self.palette, &self.niri).map(DaemonMsg::Stash)
         } else if self.sysmon_id == Some(id) && self.sysmon_vis {
             self.sys_monitor.view(&self.palette).map(DaemonMsg::SysMon)
         } else if self.welcome_id == Some(id) && self.welcome_vis {

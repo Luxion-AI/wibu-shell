@@ -40,6 +40,7 @@ binds {
     Mod+Shift+Escape                    hotkey-overlay-title="Wibu System Monitor & Task Manager" { spawn "wibu-ctl" "ui" "monitor"; }
     Mod+Alt+W                           hotkey-overlay-title="Wibu Welcome Tour" { spawn "wibu-ctl" "ui" "welcome"; }
     Mod+X                               hotkey-overlay-title="Wibu Radial Quick-Wheel" { spawn "wibu-ctl" "ui" "wheel"; }
+    Mod+Alt+S                           hotkey-overlay-title="Wibu Stash Deck (Scratchpads)" { spawn "wibu-ctl" "ui" "stash"; }
 
     // ─── Media, Volume & Brightness (Native Wibu OSD) ───
     XF86AudioRaiseVolume                allow-when-locked=true { spawn "wibu-ctl" "osd" "volume-up"; }

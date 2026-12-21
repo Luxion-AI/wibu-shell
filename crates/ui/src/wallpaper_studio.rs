@@ -494,7 +494,7 @@ impl WallpaperStudioState {
         let tabs = sekai_segment_switch(
             vec![
                 (
-                    "Lokal",
+                    "Local",
                     self.tab == WallStudioTab::Local,
                     WallStudioMsg::SetTab(WallStudioTab::Local),
                 ),
@@ -504,7 +504,7 @@ impl WallpaperStudioState {
                     WallStudioMsg::SetTab(WallStudioTab::Wallhaven),
                 ),
                 (
-                    "Tema & Unit",
+                    "Theme & Unit",
                     self.tab == WallStudioTab::Themes,
                     WallStudioMsg::SetTab(WallStudioTab::Themes),
                 ),
@@ -521,9 +521,9 @@ impl WallpaperStudioState {
         let default_status = match self.tab {
             WallStudioTab::Local => {
                 if self.busy {
-                    "Menerapkan wallpaper & menyinkronkan palet Matugen..."
+                    "Applying wallpaper & syncing Matugen palette..."
                 } else {
-                    "Klik wallpaper untuk terapkan via skwd-wall + Matugen · Esc: Tutup"
+                    "Click wallpaper to apply via swww + Matugen · Esc close"
                 }
             }
             WallStudioTab::Wallhaven => {
@@ -594,7 +594,7 @@ impl WallpaperStudioState {
                         .font(MS_FONT)
                         .size(34.0)
                         .color(c.accent_mint),
-                    text("Taruh gambar atau video wallpaper di ~/Pictures/Wallpapers")
+                    text("Drop wallpaper images or videos into ~/Pictures/Wallpapers")
                         .font(MED_FONT)
                         .size(12.5)
                         .color(c.ink_sub),
@@ -674,31 +674,51 @@ impl WallpaperStudioState {
                         .style(move |_| container::Style {
                             background: Some(Background::Color(c.chip_fill)),
                             border: Border {
+                                // Crisp white ring keeps pitch-black thumbnails
+                                // (e.g. `wallpaper.png`) readable on dark enamel.
                                 color: if active {
-                                    c.accent_mint
+                                    c.ring_white
                                 } else {
                                     Color {
-                                        a: 0.45,
-                                        ..c.surface_divider
+                                        a: 0.5,
+                                        ..c.ring_white
                                     }
                                 },
-                                width: if active { 2.2 } else { 1.2 },
+                                width: if active { 2.0 } else { 1.4 },
                                 radius: 11.0.into(),
                             },
                             ..Default::default()
                         });
 
                     let short_name: String = ent.name.chars().take(20).collect();
+                    // Dark enamel caption bar: separates the label from the
+                    // thumbnail and from the button hover fill.
+                    let caption_bar = container(
+                        text(short_name)
+                            .font(BOLD_FONT)
+                            .size(10.5)
+                            .color(if active { c.accent_mint } else { c.ink })
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .width(Length::Fill)
+                    .padding([5, 8])
+                    .center_x(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c.chip_fill)),
+                        border: Border {
+                            color: Color {
+                                a: 0.45,
+                                ..c.ring_white
+                            },
+                            width: 1.0,
+                            radius: 9.0.into(),
+                        },
+                        ..Default::default()
+                    });
                     let tile = button(
-                        column![
-                            preview_box,
-                            text(short_name)
-                                .font(BOLD_FONT)
-                                .size(10.5)
-                                .color(if active { c.accent_mint } else { c.ink }),
-                        ]
-                        .spacing(5)
-                        .align_x(Alignment::Center),
+                        column![preview_box, caption_bar]
+                            .spacing(5)
+                            .align_x(Alignment::Center),
                     )
                     .width(Length::Fill)
                     .padding(5)
@@ -760,7 +780,7 @@ impl WallpaperStudioState {
         let mut swatch_row = row![
             text("PALETTE")
                 .font(BOLD_FONT)
-                .size(9.5)
+                .size(10.0)
                 .color(c.ink_sub),
         ]
         .spacing(6)
@@ -905,7 +925,112 @@ impl WallpaperStudioState {
                 ..Default::default()
             });
 
-        column![gallery, style_deck].spacing(10).into()
+        // Active Theme Swatch Deck: live SekaiPalette sticker tiles with
+        // #RRGGBB tags, plus the active wallpaper filename + total count pill.
+        let palette_tiles = [
+            ("PRIMARY", hex_color(&palette.primary)),
+            ("ACCENT", hex_color(&palette.light_accent)),
+            ("TERTIARY", hex_color(&palette.tertiary)),
+            ("GREEN", hex_color(&palette.green)),
+            ("YELLOW", hex_color(&palette.yellow)),
+            ("CORAL", hex_color(&palette.red)),
+        ];
+        let mut swatch_grid = column![].spacing(6).width(Length::Fill);
+        for chunk in palette_tiles.chunks(3) {
+            let mut tr = row![].spacing(6).width(Length::Fill);
+            for &(lbl, col) in chunk {
+                let hex = hex_tag(col);
+                tr = tr.push(
+                    container(
+                        row![
+                            container(Space::new().width(26.0).height(26.0)).style(move |_| {
+                                container::Style {
+                                    background: Some(Background::Color(col)),
+                                    border: Border {
+                                        color: c.ring_white,
+                                        width: 1.2,
+                                        radius: 8.0.into(),
+                                    },
+                                    ..Default::default()
+                                }
+                            }),
+                            column![
+                                text(lbl).font(BOLD_FONT).size(9.5).color(c.ink),
+                                text(hex).font(MED_FONT).size(9.0).color(c.ink_sub),
+                            ]
+                            .spacing(1),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([7, 9])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c.surface_tile)),
+                        border: Border {
+                            color: Color {
+                                a: 0.4,
+                                ..c.surface_divider
+                            },
+                            width: 1.1,
+                            radius: 12.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                );
+            }
+            swatch_grid = swatch_grid.push(tr);
+        }
+
+        let active_name: String = {
+            let file = std::path::Path::new(self.snapshot.current_path.as_str())
+                .file_name()
+                .map(|f| f.to_string_lossy().chars().take(26).collect::<String>());
+            file.unwrap_or_else(|| "No wallpaper set".to_string())
+        };
+        let deck_header = row![
+            text("ACTIVE THEME")
+                .font(BOLD_FONT)
+                .size(10.0)
+                .color(c.ink_sub),
+            Space::new().width(Length::Fill),
+            text(active_name)
+                .font(BOLD_FONT)
+                .size(10.5)
+                .color(c.ink)
+                .wrapping(text::Wrapping::None),
+            sekai_chip_pill(
+                text(format!("{} WALLS", self.snapshot.items.len()))
+                    .font(BOLD_FONT)
+                    .size(8.5)
+                    .color(c.on_accent)
+                    .into(),
+                Background::Color(c.accent_mint),
+                8.0,
+                [2, 6],
+                c,
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let swatch_deck = container(column![deck_header, swatch_grid].spacing(8))
+            .width(Length::Fill)
+            .padding(10)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.surface_hover)),
+                border: Border {
+                    color: Color {
+                        a: 0.35,
+                        ..c.surface_divider
+                    },
+                    width: 1.1,
+                    radius: 14.0.into(),
+                },
+                ..Default::default()
+            });
+
+        column![gallery, style_deck, swatch_deck].spacing(10).into()
     }
 
     fn view_wallhaven<'a>(&'a self, c: SekaiPalette) -> Element<'a, WallStudioMsg> {
@@ -1418,31 +1543,42 @@ impl WallpaperStudioState {
 fn swatch_badge<'a>(lbl: &'static str, col: Color, c: SekaiPalette) -> Element<'a, WallStudioMsg> {
     container(
         row![
-            container(Space::new().width(10.0).height(10.0)).style(move |_| container::Style {
+            container(Space::new().width(12.0).height(12.0)).style(move |_| container::Style {
                 background: Some(Background::Color(col)),
                 border: Border {
                     color: c.ring_white,
-                    width: 1.0,
-                    radius: 5.0.into(),
+                    width: 1.1,
+                    radius: 6.0.into(),
                 },
                 ..Default::default()
             }),
-            text(lbl).font(BOLD_FONT).size(8.5).color(c.ink),
+            text(lbl).font(BOLD_FONT).size(9.5).color(c.ink),
         ]
-        .spacing(4)
+        .spacing(5)
         .align_y(Alignment::Center),
     )
-    .padding([3, 7])
+    .padding([4, 8])
     .style(move |_| container::Style {
         background: Some(Background::Color(c.surface_tile)),
         border: Border {
-            color: c.surface_divider,
+            color: Color {
+                a: 0.45,
+                ..c.surface_divider
+            },
             width: 1.0,
-            radius: 8.0.into(),
+            radius: 9.0.into(),
         },
         ..Default::default()
     })
     .into()
+}
+
+/// Formats an Iced `Color` as a crisp `#RRGGBB` sticker tag.
+fn hex_tag(col: Color) -> String {
+    let r = (col.r * 255.0).round().clamp(0.0, 255.0) as u8;
+    let g = (col.g * 255.0).round().clamp(0.0, 255.0) as u8;
+    let b = (col.b * 255.0).round().clamp(0.0, 255.0) as u8;
+    format!("#{r:02X}{g:02X}{b:02X}")
 }
 
 fn chip_toggle<'a>(

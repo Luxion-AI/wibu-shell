@@ -425,7 +425,7 @@ impl canvas::Program<WheelMsg> for WheelCanvas {
         let outer = WEDGE_OUTER * scale;
 
         // Outer enamel backing shadow & ring.
-        let backing_r = (WEDGE_OUTER + 16.0) * scale;
+        let backing_r = (WEDGE_OUTER + 18.0) * scale;
         frame.fill(
             &Path::circle(Point::new(center.x + 3.0, center.y + 6.0), backing_r),
             c.line_shadow,
@@ -496,19 +496,19 @@ impl canvas::Program<WheelMsg> for WheelCanvas {
                 );
             }
 
-            // Icon + label + digit chip along slice bisector.
+            // Icon + label + digit chip along slice bisector (extra separation prevents brush).
             let label_r = (inner + outer) * 0.5;
             let icon_pt = Point::new(
-                popped.x + mid.cos() * (label_r - 12.0 * scale),
-                popped.y + mid.sin() * (label_r - 12.0 * scale),
+                popped.x + mid.cos() * (label_r - 16.0 * scale),
+                popped.y + mid.sin() * (label_r - 16.0 * scale),
             );
             let txt_pt = Point::new(
-                popped.x + mid.cos() * (label_r + 18.0 * scale),
-                popped.y + mid.sin() * (label_r + 18.0 * scale),
+                popped.x + mid.cos() * (label_r + 20.0 * scale),
+                popped.y + mid.sin() * (label_r + 20.0 * scale),
             );
             let digit_pt = Point::new(
-                popped.x + mid.cos() * (outer - 22.0 * scale),
-                popped.y + mid.sin() * (outer - 22.0 * scale),
+                popped.x + mid.cos() * (outer - 21.0 * scale),
+                popped.y + mid.sin() * (outer - 21.0 * scale),
             );
 
             let fg = if selected { c.on_accent } else { c.ink };
@@ -518,7 +518,7 @@ impl canvas::Program<WheelMsg> for WheelCanvas {
                 &mut frame,
                 action.icon().to_string(),
                 icon_pt,
-                25.0 * scale,
+                24.0 * scale,
                 MS_FONT,
                 fg,
             );
@@ -526,7 +526,7 @@ impl canvas::Program<WheelMsg> for WheelCanvas {
                 &mut frame,
                 action.label().to_string(),
                 txt_pt,
-                11.5 * scale,
+                10.8 * scale,
                 BOLD_FONT,
                 sub_fg,
             );

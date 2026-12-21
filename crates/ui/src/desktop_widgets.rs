@@ -254,7 +254,8 @@ impl Default for DesktopWidgetsData {
                 StickyNote {
                     id: 10,
                     title: "Catatan Cepat".into(),
-                    body: "Klik tab + atau ketik langsung untuk simpan ide harian di desktop.".into(),
+                    body: "Klik tab + atau ketik langsung untuk simpan ide harian di desktop."
+                        .into(),
                     tint: NoteTint::Mint,
                 },
                 StickyNote {
@@ -281,37 +282,226 @@ impl Default for DesktopWidgetsData {
 pub fn preset_layouts(preset: LayoutPreset) -> Vec<WidgetLayout> {
     match preset {
         LayoutPreset::SekaiStudio => vec![
-            WidgetLayout { kind: WidgetKind::Clock, enabled: true, x: 80.0, y: 80.0, w: 320.0, h: 176.0 },
-            WidgetLayout { kind: WidgetKind::Todo, enabled: true, x: 80.0, y: 272.0, w: 320.0, h: 256.0 },
-            WidgetLayout { kind: WidgetKind::Notes, enabled: true, x: 80.0, y: 544.0, w: 320.0, h: 224.0 },
-            WidgetLayout { kind: WidgetKind::Profile, enabled: true, x: 1520.0, y: 80.0, w: 320.0, h: 208.0 },
-            WidgetLayout { kind: WidgetKind::Lyrics, enabled: true, x: 1440.0, y: 560.0, w: 400.0, h: 208.0 },
-            WidgetLayout { kind: WidgetKind::Visualizer, enabled: true, x: 448.0, y: 800.0, w: 1024.0, h: 208.0 },
-            WidgetLayout { kind: WidgetKind::Calendar, enabled: false, x: 1520.0, y: 304.0, w: 320.0, h: 256.0 },
-            WidgetLayout { kind: WidgetKind::Photo, enabled: false, x: 432.0, y: 80.0, w: 272.0, h: 288.0 },
-            WidgetLayout { kind: WidgetKind::Palette, enabled: false, x: 432.0, y: 384.0, w: 304.0, h: 160.0 },
+            WidgetLayout {
+                kind: WidgetKind::Clock,
+                enabled: true,
+                x: 80.0,
+                y: 80.0,
+                w: 320.0,
+                h: 176.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Todo,
+                enabled: true,
+                x: 80.0,
+                y: 272.0,
+                w: 320.0,
+                h: 256.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Notes,
+                enabled: true,
+                x: 80.0,
+                y: 544.0,
+                w: 320.0,
+                h: 224.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Profile,
+                enabled: true,
+                x: 1520.0,
+                y: 80.0,
+                w: 320.0,
+                h: 208.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Lyrics,
+                enabled: true,
+                x: 1440.0,
+                y: 560.0,
+                w: 400.0,
+                h: 208.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Visualizer,
+                enabled: true,
+                x: 448.0,
+                y: 800.0,
+                w: 1024.0,
+                h: 208.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Calendar,
+                enabled: false,
+                x: 1520.0,
+                y: 304.0,
+                w: 320.0,
+                h: 256.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Photo,
+                enabled: false,
+                x: 432.0,
+                y: 80.0,
+                w: 272.0,
+                h: 288.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Palette,
+                enabled: false,
+                x: 432.0,
+                y: 384.0,
+                w: 304.0,
+                h: 160.0,
+            },
         ],
         LayoutPreset::Minimal => vec![
-            WidgetLayout { kind: WidgetKind::Clock, enabled: true, x: 80.0, y: 80.0, w: 320.0, h: 176.0 },
-            WidgetLayout { kind: WidgetKind::Todo, enabled: false, x: 80.0, y: 272.0, w: 320.0, h: 256.0 },
-            WidgetLayout { kind: WidgetKind::Notes, enabled: false, x: 80.0, y: 544.0, w: 320.0, h: 224.0 },
-            WidgetLayout { kind: WidgetKind::Profile, enabled: true, x: 1520.0, y: 80.0, w: 320.0, h: 208.0 },
-            WidgetLayout { kind: WidgetKind::Lyrics, enabled: false, x: 1440.0, y: 560.0, w: 400.0, h: 208.0 },
-            WidgetLayout { kind: WidgetKind::Visualizer, enabled: true, x: 464.0, y: 832.0, w: 992.0, h: 176.0 },
-            WidgetLayout { kind: WidgetKind::Calendar, enabled: false, x: 1520.0, y: 304.0, w: 320.0, h: 256.0 },
-            WidgetLayout { kind: WidgetKind::Photo, enabled: false, x: 432.0, y: 80.0, w: 272.0, h: 288.0 },
-            WidgetLayout { kind: WidgetKind::Palette, enabled: false, x: 432.0, y: 384.0, w: 304.0, h: 160.0 },
+            WidgetLayout {
+                kind: WidgetKind::Clock,
+                enabled: true,
+                x: 80.0,
+                y: 80.0,
+                w: 320.0,
+                h: 176.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Todo,
+                enabled: false,
+                x: 80.0,
+                y: 272.0,
+                w: 320.0,
+                h: 256.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Notes,
+                enabled: false,
+                x: 80.0,
+                y: 544.0,
+                w: 320.0,
+                h: 224.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Profile,
+                enabled: true,
+                x: 1520.0,
+                y: 80.0,
+                w: 320.0,
+                h: 208.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Lyrics,
+                enabled: false,
+                x: 1440.0,
+                y: 560.0,
+                w: 400.0,
+                h: 208.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Visualizer,
+                enabled: true,
+                x: 464.0,
+                y: 832.0,
+                w: 992.0,
+                h: 176.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Calendar,
+                enabled: false,
+                x: 1520.0,
+                y: 304.0,
+                w: 320.0,
+                h: 256.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Photo,
+                enabled: false,
+                x: 432.0,
+                y: 80.0,
+                w: 272.0,
+                h: 288.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Palette,
+                enabled: false,
+                x: 432.0,
+                y: 384.0,
+                w: 304.0,
+                h: 160.0,
+            },
         ],
         LayoutPreset::Audiophile => vec![
-            WidgetLayout { kind: WidgetKind::Clock, enabled: true, x: 80.0, y: 80.0, w: 320.0, h: 176.0 },
-            WidgetLayout { kind: WidgetKind::Todo, enabled: false, x: 80.0, y: 272.0, w: 320.0, h: 256.0 },
-            WidgetLayout { kind: WidgetKind::Notes, enabled: false, x: 80.0, y: 544.0, w: 320.0, h: 224.0 },
-            WidgetLayout { kind: WidgetKind::Profile, enabled: true, x: 80.0, y: 272.0, w: 320.0, h: 208.0 },
-            WidgetLayout { kind: WidgetKind::Lyrics, enabled: true, x: 1424.0, y: 80.0, w: 416.0, h: 224.0 },
-            WidgetLayout { kind: WidgetKind::Visualizer, enabled: true, x: 384.0, y: 768.0, w: 1152.0, h: 240.0 },
-            WidgetLayout { kind: WidgetKind::Calendar, enabled: false, x: 1520.0, y: 320.0, w: 320.0, h: 256.0 },
-            WidgetLayout { kind: WidgetKind::Photo, enabled: false, x: 432.0, y: 80.0, w: 272.0, h: 288.0 },
-            WidgetLayout { kind: WidgetKind::Palette, enabled: true, x: 1520.0, y: 320.0, w: 320.0, h: 160.0 },
+            WidgetLayout {
+                kind: WidgetKind::Clock,
+                enabled: true,
+                x: 80.0,
+                y: 80.0,
+                w: 320.0,
+                h: 176.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Todo,
+                enabled: false,
+                x: 80.0,
+                y: 272.0,
+                w: 320.0,
+                h: 256.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Notes,
+                enabled: false,
+                x: 80.0,
+                y: 544.0,
+                w: 320.0,
+                h: 224.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Profile,
+                enabled: true,
+                x: 80.0,
+                y: 272.0,
+                w: 320.0,
+                h: 208.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Lyrics,
+                enabled: true,
+                x: 1424.0,
+                y: 80.0,
+                w: 416.0,
+                h: 224.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Visualizer,
+                enabled: true,
+                x: 384.0,
+                y: 768.0,
+                w: 1152.0,
+                h: 240.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Calendar,
+                enabled: false,
+                x: 1520.0,
+                y: 320.0,
+                w: 320.0,
+                h: 256.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Photo,
+                enabled: false,
+                x: 432.0,
+                y: 80.0,
+                w: 272.0,
+                h: 288.0,
+            },
+            WidgetLayout {
+                kind: WidgetKind::Palette,
+                enabled: true,
+                x: 1520.0,
+                y: 320.0,
+                w: 320.0,
+                h: 160.0,
+            },
         ],
     }
 }
@@ -594,8 +784,7 @@ impl DesktopWidgetsState {
                 let snap = self.data.widgets.clone();
                 let mut resized = false;
                 if let Some(w) = self.data.widgets.iter_mut().find(|w| w.kind == kind) {
-                    let (nx, ny, nw, nh) =
-                        clamp_widget_rect(kind, w.x, w.y, w.w + dw, w.h + dh);
+                    let (nx, ny, nw, nh) = clamp_widget_rect(kind, w.x, w.y, w.w + dw, w.h + dh);
                     if (nw - w.w).abs() > 0.5 || (nh - w.h).abs() > 0.5 {
                         w.x = nx;
                         w.y = ny;
@@ -731,8 +920,7 @@ impl DesktopWidgetsState {
             DesktopMsg::NoteDelete(idx) => {
                 if self.data.notes.len() > 1 && idx < self.data.notes.len() {
                     self.data.notes.remove(idx);
-                    self.data.active_note =
-                        self.data.active_note.min(self.data.notes.len() - 1);
+                    self.data.active_note = self.data.active_note.min(self.data.notes.len() - 1);
                     self.save();
                     return true;
                 }
@@ -768,7 +956,11 @@ impl DesktopWidgetsState {
                         0,
                         DesktopEvent {
                             id,
-                            date: format!("{} {}", cal.today_num, &cal.month_name[..3.min(cal.month_name.len())]),
+                            date: format!(
+                                "{} {}",
+                                cal.today_num,
+                                &cal.month_name[..3.min(cal.month_name.len())]
+                            ),
                             title: trimmed,
                         },
                     );
@@ -895,9 +1087,7 @@ impl DesktopWidgetsState {
                 WidgetKind::Todo => self.view_todo(c),
                 WidgetKind::Notes => self.view_notes(c, palette.is_dark),
                 WidgetKind::Profile => self.view_profile(c, palette, laptop, extras),
-                WidgetKind::Lyrics => {
-                    self.view_lyrics(c, extras, lyrics, album_art, media_pos_ms)
-                }
+                WidgetKind::Lyrics => self.view_lyrics(c, extras, lyrics, album_art, media_pos_ms),
                 WidgetKind::Visualizer => {
                     self.view_visualizer(c, extras, spectrum_bars, spectrum_peaks)
                 }
@@ -956,10 +1146,7 @@ impl DesktopWidgetsState {
         let handle = mouse_area(
             container(
                 row![
-                    text("\u{e945}")
-                        .font(MS_FONT)
-                        .size(14.0)
-                        .color(c.on_accent),
+                    text("\u{e945}").font(MS_FONT).size(14.0).color(c.on_accent),
                     text(kind.label())
                         .font(BOLD_FONT)
                         .size(10.0)
@@ -1000,9 +1187,7 @@ impl DesktopWidgetsState {
         container(
             column![
                 handle,
-                container(inner)
-                    .width(Length::Fill)
-                    .height(Length::Fill),
+                container(inner).width(Length::Fill).height(Length::Fill),
             ]
             .spacing(2),
         )
@@ -1010,7 +1195,11 @@ impl DesktopWidgetsState {
         .height(wl.h)
         .style(move |_| container::Style {
             border: Border {
-                color: if selected { c.accent_mint } else { c.ring_white },
+                color: if selected {
+                    c.accent_mint
+                } else {
+                    c.ring_white
+                },
                 width: if selected { 2.4 } else { 1.4 },
                 radius: 15.0.into(),
             },
@@ -1026,10 +1215,7 @@ impl DesktopWidgetsState {
     ) -> Element<'a, DesktopMsg> {
         let mut widgets_row = row![
             sekai_diamond(8.0, c.accent_mint, Color::TRANSPARENT),
-            text("EDIT DESKTOP")
-                .font(BOLD_FONT)
-                .size(10.5)
-                .color(c.ink),
+            text("EDIT DESKTOP").font(BOLD_FONT).size(10.5).color(c.ink),
         ]
         .spacing(5)
         .align_y(Alignment::Center);
@@ -1039,10 +1225,11 @@ impl DesktopWidgetsState {
             widgets_row = widgets_row.push(
                 button(
                     row![
-                        text(kind.icon())
-                            .font(MS_FONT)
-                            .size(13.0)
-                            .color(if on { c.on_accent } else { c.accent_mint }),
+                        text(kind.icon()).font(MS_FONT).size(13.0).color(if on {
+                            c.on_accent
+                        } else {
+                            c.accent_mint
+                        }),
                         text(kind.label())
                             .font(BOLD_FONT)
                             .size(9.5)
@@ -1082,10 +1269,7 @@ impl DesktopWidgetsState {
         };
 
         let mut actions_row = row![
-            text("PRESET")
-                .font(BOLD_FONT)
-                .size(9.5)
-                .color(c.ink_sub),
+            text("PRESET").font(BOLD_FONT).size(9.5).color(c.ink_sub),
             toolbar_chip(
                 "Studio",
                 false,
@@ -1192,7 +1376,11 @@ impl DesktopWidgetsState {
         clock_24h: bool,
     ) -> Element<'a, DesktopMsg> {
         let (hm, dt) = local_clock_formatted(clock_24h, false);
-        let digits: Vec<char> = hm.chars().filter(|ch| ch.is_ascii_digit()).take(4).collect();
+        let digits: Vec<char> = hm
+            .chars()
+            .filter(|ch| ch.is_ascii_digit())
+            .take(4)
+            .collect();
         let d0 = digits.first().copied().unwrap_or('0');
         let d1 = digits.get(1).copied().unwrap_or('0');
         let d2 = digits.get(2).copied().unwrap_or('0');
@@ -1246,11 +1434,14 @@ impl DesktopWidgetsState {
         let day_pct = (day_frac * 100.0).round() as u8;
 
         let weather_chip = sekai_chip_pill(
-            text(format!("{} · {}", extras.weather_temp, extras.weather_label))
-                .font(BOLD_FONT)
-                .size(9.5)
-                .color(c.ring_white)
-                .into(),
+            text(format!(
+                "{} · {}",
+                extras.weather_temp, extras.weather_label
+            ))
+            .font(BOLD_FONT)
+            .size(9.5)
+            .color(c.ring_white)
+            .into(),
             Background::Color(c.chip_fill),
             9.0,
             [2, 8],
@@ -1283,8 +1474,12 @@ impl DesktopWidgetsState {
         .spacing(8)
         .align_y(Alignment::Center);
 
-        let content = column![top_row, container(caps).width(Length::Fill).center_x(Length::Fill), day_bar]
-            .spacing(10);
+        let content = column![
+            top_row,
+            container(caps).width(Length::Fill).center_x(Length::Fill),
+            day_bar
+        ]
+        .spacing(10);
 
         desktop_card(content.into(), c)
     }
@@ -1339,25 +1534,23 @@ impl DesktopWidgetsState {
                     icon: c.accent_mint,
                     placeholder: c.ink_sub,
                     value: c.ink,
-                    selection: Color { a: 0.35, ..c.accent_cyan },
+                    selection: Color {
+                        a: 0.35,
+                        ..c.accent_cyan
+                    },
                 }),
-            button(
-                text("\u{e145}")
-                    .font(MS_FONT)
-                    .size(15.0)
-                    .color(c.on_accent),
-            )
-            .padding([4, 7])
-            .on_press(DesktopMsg::TodoAdd)
-            .style(move |_, _| button::Style {
-                background: Some(Background::Color(c.accent_mint)),
-                border: Border {
-                    color: c.line,
-                    width: 1.2,
-                    radius: 9.0.into(),
-                },
-                ..Default::default()
-            }),
+            button(text("\u{e145}").font(MS_FONT).size(15.0).color(c.on_accent),)
+                .padding([4, 7])
+                .on_press(DesktopMsg::TodoAdd)
+                .style(move |_, _| button::Style {
+                    background: Some(Background::Color(c.accent_mint)),
+                    border: Border {
+                        color: c.line,
+                        width: 1.2,
+                        radius: 9.0.into(),
+                    },
+                    ..Default::default()
+                }),
         ]
         .spacing(5)
         .align_y(Alignment::Center);
@@ -1405,7 +1598,10 @@ impl DesktopWidgetsState {
                             c.surface_hover
                         })),
                         border: Border {
-                            color: Color { a: 0.30, ..c.surface_divider },
+                            color: Color {
+                                a: 0.30,
+                                ..c.surface_divider
+                            },
                             width: 1.0,
                             radius: 9.0.into(),
                         },
@@ -1413,15 +1609,10 @@ impl DesktopWidgetsState {
                     }
                 });
 
-                let del = button(
-                    text("\u{e5cd}")
-                        .font(MS_FONT)
-                        .size(13.0)
-                        .color(c.coral),
-                )
-                .padding([4, 5])
-                .on_press(DesktopMsg::TodoDelete(id))
-                .style(|_, _| button::Style::default());
+                let del = button(text("\u{e5cd}").font(MS_FONT).size(13.0).color(c.coral))
+                    .padding([4, 5])
+                    .on_press(DesktopMsg::TodoDelete(id))
+                    .style(|_, _| button::Style::default());
 
                 list = list.push(row![chk, del].spacing(3).align_y(Alignment::Center));
             }
@@ -1441,7 +1632,10 @@ impl DesktopWidgetsState {
     // 3. Sticky Notes Widget (4 pastel tints + multi-note tabs)
     // -----------------------------------------------------------------------
     fn view_notes<'a>(&'a self, c: SekaiPalette, is_dark: bool) -> Element<'a, DesktopMsg> {
-        let active_idx = self.data.active_note.min(self.data.notes.len().saturating_sub(1));
+        let active_idx = self
+            .data
+            .active_note
+            .min(self.data.notes.len().saturating_sub(1));
         let note = &self.data.notes[active_idx];
         let (accent, body_bg) = note.tint.colors(c, is_dark);
 
@@ -1590,22 +1784,20 @@ impl DesktopWidgetsState {
             palette.theme_mode.to_ascii_uppercase()
         );
 
-        let avatar = container(
-            text(initial).font(BOLD_FONT).size(22.0).color(c.ring_white),
-        )
-        .width(44.0)
-        .height(44.0)
-        .center_x(44.0)
-        .center_y(44.0)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(c.chip_fill)),
-            border: Border {
-                color: c.ring_white,
-                width: 2.0,
-                radius: 22.0.into(),
-            },
-            ..Default::default()
-        });
+        let avatar = container(text(initial).font(BOLD_FONT).size(22.0).color(c.ring_white))
+            .width(44.0)
+            .height(44.0)
+            .center_x(44.0)
+            .center_y(44.0)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.chip_fill)),
+                border: Border {
+                    color: c.ring_white,
+                    width: 2.0,
+                    radius: 22.0.into(),
+                },
+                ..Default::default()
+            });
 
         let banner = sekai_plate(
             row![
@@ -1618,7 +1810,10 @@ impl DesktopWidgetsState {
                     text(format!("@{host} · Niri Wayland"))
                         .font(MED_FONT)
                         .size(10.0)
-                        .color(Color { a: 0.82, ..c.on_accent }),
+                        .color(Color {
+                            a: 0.82,
+                            ..c.on_accent
+                        }),
                 ]
                 .spacing(1),
                 Space::new().width(Length::Fill),
@@ -1647,7 +1842,10 @@ impl DesktopWidgetsState {
             .style(move |_| container::Style {
                 background: Some(Background::Color(c.surface_hover)),
                 border: Border {
-                    color: Color { a: 0.35, ..c.surface_divider },
+                    color: Color {
+                        a: 0.35,
+                        ..c.surface_divider
+                    },
                     width: 1.0,
                     radius: 10.0.into(),
                 },
@@ -1657,7 +1855,10 @@ impl DesktopWidgetsState {
 
         let stats = row![
             stat_tile("UPTIME", uptime),
-            stat_tile("CPU / RAM", format!("{}% · {}%", extras.cpu_pct, extras.ram_pct)),
+            stat_tile(
+                "CPU / RAM",
+                format!("{}% · {}%", extras.cpu_pct, extras.ram_pct)
+            ),
             stat_tile("BATTERY", format!("{bat_pct}%")),
         ]
         .spacing(6);
@@ -1814,35 +2015,39 @@ impl DesktopWidgetsState {
                         let col = if media_pos_ms >= w.start_ms as i64 {
                             c.on_accent
                         } else {
-                            Color { a: 0.48, ..c.on_accent }
+                            Color {
+                                a: 0.48,
+                                ..c.on_accent
+                            }
                         };
                         wr = wr.push(text(w.text.as_str()).font(BOLD_FONT).size(13.5).color(col));
                     }
                     wr.into()
                 }
-                _ => text(act_l).font(BOLD_FONT).size(13.5).color(c.on_accent).into(),
+                _ => text(act_l)
+                    .font(BOLD_FONT)
+                    .size(13.5)
+                    .color(c.on_accent)
+                    .into(),
             };
             column![
-                text(prev_l)
-                    .font(MED_FONT)
-                    .size(10.5)
-                    .color(Color { a: 0.62, ..c.ink_sub }),
-                container(act_line_el)
-                .width(Length::Fill)
-                .padding([5, 9])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(c.accent_mint)),
-                    border: Border {
-                        color: c.line,
-                        width: 1.2,
-                        radius: 9.0.into(),
-                    },
-                    ..Default::default()
+                text(prev_l).font(MED_FONT).size(10.5).color(Color {
+                    a: 0.62,
+                    ..c.ink_sub
                 }),
-                text(next_l)
-                    .font(MED_FONT)
-                    .size(10.8)
-                    .color(c.ink_sub),
+                container(act_line_el)
+                    .width(Length::Fill)
+                    .padding([5, 9])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c.accent_mint)),
+                        border: Border {
+                            color: c.line,
+                            width: 1.2,
+                            radius: 9.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                text(next_l).font(MED_FONT).size(10.8).color(c.ink_sub),
             ]
             .spacing(4)
             .width(Length::Fill)
@@ -1971,16 +2176,21 @@ impl DesktopWidgetsState {
             let id = ev.id;
             ev_col = ev_col.push(
                 row![
-                    container(text(ev.date.as_str()).font(BOLD_FONT).size(8.2).color(c.on_accent))
-                        .padding([1, 5])
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(c.accent_cyan)),
-                            border: Border {
-                                radius: 5.0.into(),
-                                ..Default::default()
-                            },
+                    container(
+                        text(ev.date.as_str())
+                            .font(BOLD_FONT)
+                            .size(8.2)
+                            .color(c.on_accent)
+                    )
+                    .padding([1, 5])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c.accent_cyan)),
+                        border: Border {
+                            radius: 5.0.into(),
                             ..Default::default()
-                        }),
+                        },
+                        ..Default::default()
+                    }),
                     text(truncate_s(&ev.title, 24))
                         .font(MED_FONT)
                         .size(9.8)
@@ -2038,7 +2248,10 @@ impl DesktopWidgetsState {
         } else {
             container(
                 column![
-                    text("\u{e410}").font(MS_FONT).size(28.0).color(c.accent_mint),
+                    text("\u{e410}")
+                        .font(MS_FONT)
+                        .size(28.0)
+                        .color(c.accent_mint),
                     text("Taruh foto di ~/Pictures")
                         .font(MED_FONT)
                         .size(10.0)
@@ -2167,10 +2380,13 @@ impl DesktopWidgetsState {
         let style_pill = button(
             row![
                 sekai_diamond(6.0, c.accent_mint, Color::TRANSPARENT),
-                text(format!("FFT · {}", self.data.viz_style.label().to_ascii_uppercase()))
-                    .font(BOLD_FONT)
-                    .size(9.5)
-                    .color(c.ink),
+                text(format!(
+                    "FFT · {}",
+                    self.data.viz_style.label().to_ascii_uppercase()
+                ))
+                .font(BOLD_FONT)
+                .size(9.5)
+                .color(c.ink),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -2183,7 +2399,10 @@ impl DesktopWidgetsState {
                 background: Some(Background::Color(if hov {
                     mix_col(c.surface, c.accent_cyan, 0.22)
                 } else {
-                    Color { a: 0.78, ..c.surface }
+                    Color {
+                        a: 0.78,
+                        ..c.surface
+                    }
                 })),
                 border: Border {
                     color: c.surface_divider,
@@ -2221,7 +2440,10 @@ impl DesktopWidgetsState {
                 ..c.surface
             })),
             border: Border {
-                color: Color { a: 0.42, ..c.ring_white },
+                color: Color {
+                    a: 0.42,
+                    ..c.ring_white
+                },
                 width: 1.4,
                 radius: 18.0.into(),
             },
@@ -2514,9 +2736,33 @@ impl canvas::Program<DesktopMsg> for DesktopVizCanvas {
             VizStyle::Tide => {
                 let base_y = h - 12.0;
                 let layers = [
-                    (0.75_f32, 0.0_f32, Color { a: 0.28, ..self.c.lavender }, self.c.lavender),
-                    (0.90_f32, 1.2_f32, Color { a: 0.40, ..self.c.accent_cyan }, self.c.accent_cyan),
-                    (1.00_f32, 2.4_f32, Color { a: 0.52, ..self.c.accent_mint }, self.c.ring_white),
+                    (
+                        0.75_f32,
+                        0.0_f32,
+                        Color {
+                            a: 0.28,
+                            ..self.c.lavender
+                        },
+                        self.c.lavender,
+                    ),
+                    (
+                        0.90_f32,
+                        1.2_f32,
+                        Color {
+                            a: 0.40,
+                            ..self.c.accent_cyan
+                        },
+                        self.c.accent_cyan,
+                    ),
+                    (
+                        1.00_f32,
+                        2.4_f32,
+                        Color {
+                            a: 0.52,
+                            ..self.c.accent_mint
+                        },
+                        self.c.ring_white,
+                    ),
                 ];
                 for (scale, shift, fill_col, stroke_col) in layers {
                     let wave = Path::new(|b| {
@@ -2548,7 +2794,10 @@ impl canvas::Program<DesktopMsg> for DesktopVizCanvas {
                             }
                         }
                     });
-                    frame.stroke(&crest, Stroke::default().with_color(stroke_col).with_width(2.0));
+                    frame.stroke(
+                        &crest,
+                        Stroke::default().with_color(stroke_col).with_width(2.0),
+                    );
                 }
             }
             VizStyle::Bars => {
@@ -2579,11 +2828,7 @@ impl canvas::Program<DesktopMsg> for DesktopVizCanvas {
                         Stroke::default().with_color(self.c.line).with_width(1.3),
                     );
                     let py = (base_y - pk * inner_h * 0.92 - 4.0).clamp(pad_y, base_y - 4.0);
-                    frame.fill_rectangle(
-                        Point::new(x, py),
-                        Size::new(bw, 3.0),
-                        self.c.ring_white,
-                    );
+                    frame.fill_rectangle(Point::new(x, py), Size::new(bw, 3.0), self.c.ring_white);
                 }
             }
             VizStyle::Ring => {
@@ -2616,11 +2861,7 @@ impl canvas::Program<DesktopMsg> for DesktopVizCanvas {
                     let r1 = r0 + 5.0 + lv * max_ext;
                     let p0 = Point::new(cx + ang.cos() * r0, cy + ang.sin() * r0);
                     let p1 = Point::new(cx + ang.cos() * r1, cy + ang.sin() * r1);
-                    let col = mix_col(
-                        self.c.accent_mint,
-                        self.c.pink,
-                        i as f32 / NUM_BARS as f32,
-                    );
+                    let col = mix_col(self.c.accent_mint, self.c.pink, i as f32 / NUM_BARS as f32);
                     frame.stroke(
                         &Path::line(p0, p1),
                         Stroke::default().with_color(col).with_width(3.4),
@@ -2751,7 +2992,8 @@ impl canvas::Program<DesktopMsg> for DesktopVizCanvas {
                 // 3 intertwined harmonic glowing sine ribbons driven by bass/mid/treble energy
                 let bass: f32 = bars.iter().take(6).sum::<f32>() / 6.0;
                 let mid: f32 = bars.iter().skip(6).take(12).sum::<f32>() / 12.0;
-                let high: f32 = bars.iter().skip(18).sum::<f32>() / (NUM_BARS.saturating_sub(18).max(1) as f32);
+                let high: f32 =
+                    bars.iter().skip(18).sum::<f32>() / (NUM_BARS.saturating_sub(18).max(1) as f32);
                 let mid_y = h * 0.54;
                 let ribbons = [
                     (bass, 2.2_f32, 0.0_f32, 3.2_f32, self.c.accent_mint),
@@ -2764,7 +3006,8 @@ impl canvas::Program<DesktopMsg> for DesktopVizCanvas {
                         for i in 0..=samples {
                             let frac = i as f32 / (samples as f32);
                             let env = (frac * std::f32::consts::PI).sin().powf(0.8);
-                            let bin = ((frac * (NUM_BARS - 1) as f32).round() as usize).min(NUM_BARS - 1);
+                            let bin =
+                                ((frac * (NUM_BARS - 1) as f32).round() as usize).min(NUM_BARS - 1);
                             let local = (bars[bin] * 0.55 + energy * 0.45).max(0.08);
                             let y = mid_y
                                 + (frac * freq * TAU + self.phase * 2.1 + ph).sin()
@@ -2785,10 +3028,7 @@ impl canvas::Program<DesktopMsg> for DesktopVizCanvas {
                             .with_color(Color { a: 0.28, ..col })
                             .with_width(width * 2.8),
                     );
-                    frame.stroke(
-                        &path,
-                        Stroke::default().with_color(col).with_width(width),
-                    );
+                    frame.stroke(&path, Stroke::default().with_color(col).with_width(width));
                 }
             }
         }
