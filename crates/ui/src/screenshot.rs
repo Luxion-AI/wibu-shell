@@ -44,16 +44,18 @@ pub enum ShotAction {
     Save,
     Annotate,
     Ocr,
+    Qr,
     Record,
     RecordAudio,
 }
 
 impl ShotAction {
-    pub const ALL: [ShotAction; 6] = [
+    pub const ALL: [ShotAction; 7] = [
         ShotAction::Copy,
         ShotAction::Save,
         ShotAction::Annotate,
         ShotAction::Ocr,
+        ShotAction::Qr,
         ShotAction::Record,
         ShotAction::RecordAudio,
     ];
@@ -63,6 +65,7 @@ impl ShotAction {
             "save" => Self::Save,
             "annotate" | "swappy" => Self::Annotate,
             "ocr" | "text" => Self::Ocr,
+            "qr" | "qrcode" | "barcode" => Self::Qr,
             "record" | "rec" => Self::Record,
             "record-audio" | "recordaudio" | "recordsound" | "audio" => Self::RecordAudio,
             _ => Self::Copy,
@@ -75,6 +78,7 @@ impl ShotAction {
             Self::Save => "\u{e161}",        // save
             Self::Annotate => "\u{e746}",    // draw
             Self::Ocr => "\u{e5fa}",         // document_scanner
+            Self::Qr => "\u{ef6b}",          // qr_code_scanner
             Self::Record => "\u{e04b}",      // videocam
             Self::RecordAudio => "\u{e029}", // mic
         }
@@ -86,6 +90,7 @@ impl ShotAction {
             Self::Save => "Save",
             Self::Annotate => "Annotate",
             Self::Ocr => "OCR",
+            Self::Qr => "QR",
             Self::Record => "Record",
             Self::RecordAudio => "Rec+Audio",
         }
@@ -97,6 +102,7 @@ impl ShotAction {
             Self::Save => "S",
             Self::Annotate => "A",
             Self::Ocr => "T",
+            Self::Qr => "Q",
             Self::Record => "R",
             Self::RecordAudio => "M",
         }
@@ -1381,6 +1387,21 @@ pub fn execute_shot_action(
                 height: ph,
             }
         }
+        ShotAction::Qr => {
+            let tmp = runtime_shot_dir().join(format!("qr-{}.png", timestamp_tag()));
+            if std::fs::write(&tmp, &png_bytes).is_ok() {
+                run_qr_decode(&tmp);
+                let _ = std::fs::remove_file(&tmp);
+            }
+            ShotExecResult {
+                show_preview: false,
+                saved: false,
+                preview_path: None,
+                preview_handle: None,
+                width: pw,
+                height: ph,
+            }
+        }
         ShotAction::Record | ShotAction::RecordAudio => unreachable!(),
     }
 }
@@ -1473,6 +1494,24 @@ fn run_ocr(file: &FsPath) {
         copy_text_to_clipboard(&text);
         let preview: String = text.chars().take(120).collect();
         send_toast("Teks disalin (OCR)", &preview);
+    }
+}
+
+fn run_qr_decode(file: &FsPath) {
+    let Ok(out) = Command::new("zbarimg")
+        .args(["--raw", "--quiet", &file.to_string_lossy()])
+        .output()
+    else {
+        send_toast("QR Decoder", "Pasang zbar (sudo pacman -S zbar) untuk scan QR lokal");
+        return;
+    };
+    let decoded = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if decoded.is_empty() {
+        send_toast("QR Decoder", "Tidak ada QR / barcode terdeteksi di area ini");
+    } else {
+        copy_text_to_clipboard(&decoded);
+        let preview: String = decoded.chars().take(120).collect();
+        send_toast("QR Disalin (100% Lokal)", &preview);
     }
 }
 

@@ -4924,15 +4924,22 @@ where
         Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Weather))),
     );
 
+    let any_ws_focused = niri.workspaces.iter().any(|w| w.is_focused);
     let mut ws_row = row![].spacing(5).align_y(Alignment::Center);
     for (i, ws) in niri.workspaces.iter().enumerate() {
         let label = ws.name.clone().unwrap_or_else(|| format!("{}", ws.idx));
-        let active = ws.is_focused || ws.is_active;
+        let active = if any_ws_focused {
+            ws.is_focused
+        } else {
+            ws.is_active
+        };
+        let other_display_active = any_ws_focused && ws.is_active && !ws.is_focused;
         let occupied = niri.windows.iter().any(|w| w.workspace_id == Some(ws.id));
-        let urgent = niri
-            .windows
-            .iter()
-            .any(|w| w.workspace_id == Some(ws.id) && w.is_urgent);
+        let urgent = !active
+            && niri
+                .windows
+                .iter()
+                .any(|w| w.workspace_id == Some(ws.id) && w.is_urgent);
         let (ws_w, ws_h) = if is_capsule {
             (if active { 42.0 } else { 26.0 }, 26.0)
         } else if is_straight || is_transparent {
@@ -4952,6 +4959,8 @@ where
             coral
         } else if active {
             ws_colors[i % ws_colors.len()]
+        } else if other_display_active {
+            mix_col(ws_colors[i % ws_colors.len()], surface_var, 0.45)
         } else if occupied {
             mint
         } else {
@@ -4993,9 +5002,7 @@ where
         .style(move |_, status| {
             let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
-                background: Some(Background::Color(if urgent {
-                    mix_col(coral, white, 0.35)
-                } else if hov {
+                background: Some(Background::Color(if hov {
                     ring_hover
                 } else if is_capsule || is_straight || is_transparent {
                     Color::TRANSPARENT
@@ -5003,9 +5010,7 @@ where
                     white
                 })),
                 border: Border {
-                    color: if urgent {
-                        coral
-                    } else if is_capsule || is_straight || is_transparent {
+                    color: if is_capsule || is_straight || is_transparent {
                         Color::from_rgba(1.0, 1.0, 1.0, if active { 0.80 } else { 0.35 })
                     } else {
                         dark

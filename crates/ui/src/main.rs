@@ -6,10 +6,12 @@ mod daemon_ui;
 mod desktop_info;
 mod desktop_widgets;
 mod dock;
+mod emoji_picker;
 mod eq_widget;
 mod game_hud;
 mod hub_screen;
 mod ipc;
+mod keybinds_studio;
 mod launcher;
 mod lyrics_hud;
 mod mc_tablet;
@@ -163,7 +165,8 @@ pub fn main() -> Result<(), iced_layershell::Error> {
         println!(
             "wibu-ui {} — Native Wayland UI daemon & overlay shell for Wibu-Shell\n\
              Usage: wibu-ui [serve | launcher | panel | pocket [sub] | clipboard | wallpapers [wallhaven|themes] |\n\
-                             lyrics | desktop [on|off|edit] | settings | hud | powermenu | mc | dock | bar | screenshot | osd <title> [val]]",
+                             lyrics | desktop [on|off|edit] | keybinds | emoji | settings | hud | powermenu |\n\
+                             mc | dock | dock-files | dock-shelf | bar | screenshot | osd <title> [val]]",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
@@ -184,6 +187,12 @@ pub fn main() -> Result<(), iced_layershell::Error> {
                 | "clipboard"
                 | "dock-clipboard"
                 | "dock-timer"
+                | "dock-files"
+                | "dock-shelf"
+                | "keybinds"
+                | "cheatsheet"
+                | "emoji"
+                | "kaomoji"
                 | "wallpapers"
                 | "wallpaper"
                 | "lyrics"

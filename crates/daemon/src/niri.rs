@@ -124,7 +124,25 @@ pub fn apply_event(snap: &mut NiriSnapshot, msg: &Value) {
                 w.is_focused = w.id == id;
             }
         }
+        if focused {
+            for win in &mut snap.windows {
+                if win.workspace_id == Some(id) {
+                    win.is_urgent = false;
+                }
+            }
+        }
         update_focused_output(snap);
+    } else if let Some(obj) = msg.get("WorkspaceUrgencyChanged") {
+        if let Some(id) = obj.get("id").and_then(|v| v.as_u64())
+            && let Some(urgent) = obj.get("urgent").and_then(|v| v.as_bool())
+            && !urgent
+        {
+            for win in &mut snap.windows {
+                if win.workspace_id == Some(id) {
+                    win.is_urgent = false;
+                }
+            }
+        }
     } else if let Some(obj) = msg.get("WindowsChanged") {
         if let Some(list) = obj.get("windows").and_then(|v| v.as_array()) {
             snap.windows = list.iter().filter_map(parse_window).collect();
@@ -149,7 +167,11 @@ pub fn apply_event(snap: &mut NiriSnapshot, msg: &Value) {
     } else if let Some(obj) = msg.get("WindowFocusChanged") {
         let id = obj.get("id").and_then(|v| v.as_u64());
         for w in &mut snap.windows {
-            w.is_focused = id == Some(w.id);
+            let foc = id == Some(w.id);
+            w.is_focused = foc;
+            if foc {
+                w.is_urgent = false;
+            }
         }
     } else if let Some(obj) = msg.get("WindowUrgencyChanged") {
         if let Some(id) = obj.get("id").and_then(|v| v.as_u64())
@@ -253,6 +275,12 @@ mod tests {
         });
         apply_event(&mut snap, &urg_evt);
         assert!(snap.windows[0].is_urgent);
+
+        let foc_evt = serde_json::json!({
+            "WindowFocusChanged": { "id": 42 }
+        });
+        apply_event(&mut snap, &foc_evt);
+        assert!(!snap.windows[0].is_urgent);
 
         // Fullscreen check must accept standard monitor sizes and reject tiled 1440p/4K sizes
         assert!(is_standard_fullscreen_size(1920, 1080));

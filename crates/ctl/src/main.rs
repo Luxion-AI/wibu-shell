@@ -374,10 +374,11 @@ fn usage() -> i32 {
            launcher list | launch <id>\n\
            notify [app] <summary> [body] | notify-list | notify-clear | dnd <on|off>\n\
            osd brightness-up | brightness-down | volume-up | volume-down | volume-mute | mic-mute\n\
-           polkit-demo | polkit-cancel | screenshot [--fullscreen|--save|--annotate|--ocr|--record]\n\
+           polkit-demo | polkit-cancel | screenshot [--fullscreen|--save|--annotate|--ocr|--qr|--record]\n\
            pick-color | record | lock | wallpaper\n\
            ui launcher | panel [quick|audio|net|power] | pocket [sub] | clipboard |\n\
-              wallpapers [wallhaven|themes] | settings | hud [on|off] | lyrics [on|off] | desktop [on|off|edit] | mc | dock | dock-clipboard | dock-timer |\n\
+              wallpapers [wallhaven|themes] | settings | hud [on|off] | lyrics [on|off] | desktop [on|off|edit] |\n\
+              keybinds | emoji | mc | dock | dock-clipboard | dock-timer | dock-files | dock-shelf |\n\
               bar | bar-media [eq|presets|lyrics] | bar-weather | bar-calendar | bar-battery |\n\
               bar-resources | bar-notifications | bar-workspaces | bar-tray |\n\
               bar-privacy | bar-updates | powermenu |\n\
@@ -399,6 +400,7 @@ fn run() -> Result<i32> {
         ["screenshot", "--save"] => return run_screenshot(Some("save")),
         ["screenshot", "--annotate"] => return run_screenshot(Some("annotate")),
         ["screenshot", "--ocr"] => return run_screenshot(Some("ocr")),
+        ["screenshot", "--qr"] => return run_screenshot(Some("qr")),
         ["screenshot", "--record"] => return run_screenshot(Some("record")),
         ["osd", kind] => return run_osd_step(kind),
         ["theme", "apply", path] => return run_theme_apply(path),
@@ -731,6 +733,38 @@ fn run() -> Result<i32> {
             Request::UiShow {
                 panel: "desktop".into(),
                 title: Some("edit".into()),
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "keybinds" | "cheatsheet"] => (
+            Request::UiShow {
+                panel: "keybinds".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "emoji" | "kaomoji"] => (
+            Request::UiShow {
+                panel: "emoji".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "dock-files"] => (
+            Request::UiShow {
+                panel: "dock-files".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "dock-shelf"] => (
+            Request::UiShow {
+                panel: "dock-shelf".into(),
+                title: None,
                 value: None,
             },
             false,

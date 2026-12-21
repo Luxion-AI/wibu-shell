@@ -7,8 +7,10 @@ use crate::sekai::{
 };
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::widget::{
-    Space, button, column, container, float, image, mouse_area, row, stack, svg, text,
+    Space, button, column, container, float, image, mouse_area, row, scrollable, stack, svg, text,
 };
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Point, Radians,
     Rectangle, Shadow, Size, Vector, mouse,
@@ -101,6 +103,70 @@ pub enum DockPopup {
     None,
     Clipboard,
     Timer,
+    Files,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesTab {
+    QuickFiles,
+    Shelf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickFolder {
+    Downloads,
+    Screenshots,
+    Pictures,
+    Videos,
+    Music,
+}
+
+impl QuickFolder {
+    pub const ALL: [Self; 5] = [
+        Self::Downloads,
+        Self::Screenshots,
+        Self::Pictures,
+        Self::Videos,
+        Self::Music,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Downloads => "Downloads",
+            Self::Screenshots => "Shots",
+            Self::Pictures => "Pictures",
+            Self::Videos => "Videos",
+            Self::Music => "Music",
+        }
+    }
+
+    pub fn dir_path(self) -> PathBuf {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        match self {
+            Self::Downloads => home.join("Downloads"),
+            Self::Screenshots => home.join("Pictures/Screenshots"),
+            Self::Pictures => home.join("Pictures"),
+            Self::Videos => home.join("Videos"),
+            Self::Music => home.join("Music"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct QuickFileEntry {
+    pub name: String,
+    pub path: String,
+    pub size_label: String,
+    pub is_dir: bool,
+    pub icon_cp: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShelfItem {
+    pub id: u64,
+    pub kind: String, // "file" | "link" | "note"
+    pub label: String,
+    pub payload: String,
 }
 
 #[derive(Debug, Clone)]
@@ -266,6 +332,18 @@ pub enum DockMsg {
     PomoToggle,
     PomoSkip,
     PomoReset,
+    FilesSelectTab(FilesTab),
+    FilesSelectFolder(QuickFolder),
+    FilesOpenPath(String),
+    FilesCopyUri(String),
+    FilesPinToShelf { name: String, path: String },
+    FilesOpenThunar,
+    ShelfAddClipboard,
+    ShelfCopyAllUri,
+    ShelfCopyItem(String, String),
+    ShelfOpenItem(String),
+    ShelfRemove(u64),
+    ShelfClear,
     ClickApp { window_ids: Vec<u64>, launch_id: Option<String> },
     TogglePin,
     MediaToggle,
@@ -303,6 +381,11 @@ pub struct DockState {
     pub clip_entries: Vec<ClipEntry>,
     pub clip_missing: bool,
     pub timer: DockTimerState,
+    pub files_tab: FilesTab,
+    pub files_folder: QuickFolder,
+    pub quick_files: Vec<QuickFileEntry>,
+    pub shelf_items: Vec<ShelfItem>,
+    shelf_next_id: u64,
     lifts: HashMap<String, f32>,
     leave_at: Option<Instant>,
     last_tick: Instant,
@@ -331,6 +414,11 @@ impl DockState {
             clip_entries: Vec::new(),
             clip_missing: false,
             timer: DockTimerState::default(),
+            files_tab: FilesTab::QuickFiles,
+            files_folder: QuickFolder::Downloads,
+            quick_files: Vec::new(),
+            shelf_items: load_shelf_items(),
+            shelf_next_id: 1,
             lifts: HashMap::new(),
             leave_at: None,
             last_tick: Instant::now(),
@@ -881,7 +969,7 @@ impl DockState {
             "tool:files",
             "\u{e2c7}",
             c.yellow,
-            false,
+            self.active_popup() == DockPopup::Files,
             c,
             DockMsg::ToolFiles,
         ));
@@ -1149,6 +1237,11 @@ impl DockState {
             ),
             DockPopup::Timer => Some(
                 mouse_area(self.view_timer_popup(c))
+                    .on_press(DockMsg::Noop)
+                    .into(),
+            ),
+            DockPopup::Files => Some(
+                mouse_area(self.view_files_shelf_popup(c))
                     .on_press(DockMsg::Noop)
                     .into(),
             ),
@@ -1565,7 +1658,7 @@ impl DockState {
             "tool:files",
             "\u{e2c7}",
             c.yellow,
-            false,
+            self.active_popup() == DockPopup::Files,
             c,
             DockMsg::ToolFiles,
         ));
@@ -1825,6 +1918,11 @@ impl DockState {
             ),
             DockPopup::Timer => Some(
                 mouse_area(self.view_timer_popup(c))
+                    .on_press(DockMsg::Noop)
+                    .into(),
+            ),
+            DockPopup::Files => Some(
+                mouse_area(self.view_files_shelf_popup(c))
                     .on_press(DockMsg::Noop)
                     .into(),
             ),
@@ -2325,6 +2423,479 @@ impl DockState {
         }
 
         sekai_card(column![header, list_col].spacing(10).into(), 422.0, 13, c)
+    }
+
+    pub fn refresh_quick_files(&mut self) {
+        self.quick_files = scan_quick_folder(self.files_folder);
+    }
+
+    pub fn add_shelf_entry(&mut self, kind: &str, label: String, payload: String) {
+        if payload.trim().is_empty() {
+            return;
+        }
+        if self.shelf_items.iter().any(|s| s.payload == payload) {
+            return;
+        }
+        let next = self
+            .shelf_items
+            .iter()
+            .map(|s| s.id)
+            .max()
+            .unwrap_or(0)
+            .max(self.shelf_next_id)
+            + 1;
+        self.shelf_next_id = next;
+        self.shelf_items.insert(
+            0,
+            ShelfItem {
+                id: next,
+                kind: kind.to_string(),
+                label,
+                payload,
+            },
+        );
+        self.shelf_items.truncate(24);
+        save_shelf_items(&self.shelf_items);
+    }
+
+    pub fn remove_shelf_item(&mut self, id: u64) {
+        self.shelf_items.retain(|s| s.id != id);
+        save_shelf_items(&self.shelf_items);
+    }
+
+    pub fn clear_shelf(&mut self) {
+        self.shelf_items.clear();
+        save_shelf_items(&self.shelf_items);
+    }
+
+    fn view_files_shelf_popup<'a>(&'a self, c: SekaiPalette) -> Element<'a, DockMsg> {
+        let thunar_btn = container(sekai_pill_btn(
+            row![
+                text("\u{e2c8}")
+                    .font(MS_FONT)
+                    .size(14.0)
+                    .color(c.on_accent),
+                text("Thunar")
+                    .font(BOLD_FONT)
+                    .size(9.5)
+                    .color(c.on_accent)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into(),
+            Background::Color(c.accent_mint),
+            10.0,
+            [4, 8],
+            c,
+            DockMsg::FilesOpenThunar,
+        ))
+        .width(Length::Shrink);
+
+        let close_btn = container(sekai_pill_btn(
+            text("\u{e5cd}")
+                .font(MS_FONT)
+                .size(15.0)
+                .color(c.ring_white)
+                .into(),
+            Background::Color(c.chip_fill),
+            11.0,
+            [4, 4],
+            c,
+            DockMsg::ClosePopup,
+        ))
+        .width(34.0);
+
+        let header = row![
+            sekai_segment_switch(
+                vec![
+                    (
+                        "Quick Files",
+                        self.files_tab == FilesTab::QuickFiles,
+                        DockMsg::FilesSelectTab(FilesTab::QuickFiles),
+                    ),
+                    (
+                        "Wibu Shelf",
+                        self.files_tab == FilesTab::Shelf,
+                        DockMsg::FilesSelectTab(FilesTab::Shelf),
+                    ),
+                ],
+                c,
+            ),
+            thunar_btn,
+            close_btn,
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let body: Element<'a, DockMsg> = match self.files_tab {
+            FilesTab::QuickFiles => {
+                let mut frow = row![].spacing(5).width(Length::Fill);
+                for f in QuickFolder::ALL {
+                    let act = self.files_folder == f;
+                    frow = frow.push(
+                        button(
+                            container(
+                                text(f.label())
+                                    .font(BOLD_FONT)
+                                    .size(9.5)
+                                    .color(if act { c.on_accent } else { c.ink }),
+                            )
+                            .width(Length::Fill)
+                            .center_x(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .padding([5, 4])
+                        .on_press(DockMsg::FilesSelectFolder(f))
+                        .style(move |_, st| {
+                            let hov = matches!(st, button::Status::Hovered);
+                            button::Style {
+                                background: Some(Background::Color(if act {
+                                    c.accent_mint
+                                } else if hov {
+                                    mix(c.surface_tile, c.accent_cyan, 0.24)
+                                } else {
+                                    c.surface_tile
+                                })),
+                                border: Border {
+                                    color: if act { c.line } else { c.surface_divider },
+                                    width: 1.1,
+                                    radius: 8.0.into(),
+                                },
+                                ..Default::default()
+                            }
+                        }),
+                    );
+                }
+
+                let mut list = column![].spacing(5).width(Length::Fill);
+                if self.quick_files.is_empty() {
+                    list = list.push(
+                        container(
+                            text("Folder ini kosong atau belum ada file.")
+                                .font(MED_FONT)
+                                .size(11.5)
+                                .color(c.ink_sub),
+                        )
+                        .width(Length::Fill)
+                        .padding([22, 8])
+                        .center_x(Length::Fill),
+                    );
+                } else {
+                    for ent in &self.quick_files {
+                        let open_p = ent.path.clone();
+                        let uri_p = ent.path.clone();
+                        let shelf_n = ent.name.clone();
+                        let shelf_p = ent.path.clone();
+                        let short_n: String = ent.name.chars().take(28).collect();
+                        let open_btn = button(
+                            row![
+                                text(ent.icon_cp)
+                                    .font(MS_FONT)
+                                    .size(16.0)
+                                    .color(if ent.is_dir { c.yellow } else { c.accent_mint }),
+                                column![
+                                    text(short_n).font(BOLD_FONT).size(11.0).color(c.ink),
+                                    text(ent.size_label.as_str())
+                                        .font(MED_FONT)
+                                        .size(9.0)
+                                        .color(c.ink_sub),
+                                ]
+                                .spacing(1)
+                                .width(Length::Fill),
+                            ]
+                            .spacing(7)
+                            .align_y(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding([6, 8])
+                        .on_press(DockMsg::FilesOpenPath(open_p))
+                        .style(move |_, st| {
+                            let hov = matches!(st, button::Status::Hovered);
+                            button::Style {
+                                background: Some(Background::Color(if hov {
+                                    mix(c.surface_hover, c.accent_cyan, 0.22)
+                                } else {
+                                    c.surface_hover
+                                })),
+                                border: Border {
+                                    color: Color { a: 0.30, ..c.surface_divider },
+                                    width: 1.0,
+                                    radius: 9.0.into(),
+                                },
+                                ..Default::default()
+                            }
+                        });
+
+                        let pin_btn = button(
+                            text("\u{e145}")
+                                .font(MS_FONT)
+                                .size(15.0)
+                                .color(c.accent_mint),
+                        )
+                        .padding([6, 7])
+                        .on_press(DockMsg::FilesPinToShelf {
+                            name: shelf_n,
+                            path: shelf_p,
+                        })
+                        .style(move |_, _| button::Style {
+                            background: Some(Background::Color(c.surface_tile)),
+                            border: Border {
+                                color: c.surface_divider,
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..Default::default()
+                        });
+
+                        let uri_btn = button(
+                            text("\u{e14d}")
+                                .font(MS_FONT)
+                                .size(14.0)
+                                .color(c.ink),
+                        )
+                        .padding([6, 7])
+                        .on_press(DockMsg::FilesCopyUri(uri_p))
+                        .style(move |_, _| button::Style {
+                            background: Some(Background::Color(c.surface_tile)),
+                            border: Border {
+                                color: c.surface_divider,
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..Default::default()
+                        });
+
+                        list = list.push(
+                            row![open_btn, pin_btn, uri_btn]
+                                .spacing(4)
+                                .align_y(Alignment::Center),
+                        );
+                    }
+                }
+
+                let scroll = scrollable(list)
+                    .direction(scrollable::Direction::Vertical(
+                        scrollable::Scrollbar::hidden(),
+                    ))
+                    .height(268.0)
+                    .width(Length::Fill);
+
+                column![
+                    frow,
+                    scroll,
+                    text("Klik file: Buka · +: Simpan ke Shelf · Copy: Salin URI untuk paste ke Discord/Browser")
+                        .font(MED_FONT)
+                        .size(9.2)
+                        .color(c.ink_sub),
+                ]
+                .spacing(8)
+                .into()
+            }
+            FilesTab::Shelf => {
+                let actions = row![
+                    button(
+                        row![
+                            text("\u{e145}").font(MS_FONT).size(14.0).color(c.on_accent),
+                            text("Dari Clipboard")
+                                .font(BOLD_FONT)
+                                .size(9.8)
+                                .color(c.on_accent),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([5, 9])
+                    .on_press(DockMsg::ShelfAddClipboard)
+                    .style(move |_, _| button::Style {
+                        background: Some(Background::Color(c.accent_mint)),
+                        border: Border {
+                            color: c.line,
+                            width: 1.2,
+                            radius: 9.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                    button(
+                        row![
+                            text("\u{e14d}").font(MS_FONT).size(13.5).color(c.ink),
+                            text("Copy All URI")
+                                .font(BOLD_FONT)
+                                .size(9.8)
+                                .color(c.ink),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([5, 9])
+                    .on_press(DockMsg::ShelfCopyAllUri)
+                    .style(move |_, _| button::Style {
+                        background: Some(Background::Color(c.surface_tile)),
+                        border: Border {
+                            color: c.surface_divider,
+                            width: 1.0,
+                            radius: 9.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                    Space::new().width(Length::Fill),
+                    button(
+                        text("Clear")
+                            .font(BOLD_FONT)
+                            .size(9.8)
+                            .color(c.coral),
+                    )
+                    .padding([5, 9])
+                    .on_press(DockMsg::ShelfClear)
+                    .style(move |_, _| button::Style {
+                        background: Some(Background::Color(c.surface_tile)),
+                        border: Border {
+                            color: c.surface_divider,
+                            width: 1.0,
+                            radius: 9.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+
+                let mut list = column![].spacing(6).width(Length::Fill);
+                if self.shelf_items.is_empty() {
+                    list = list.push(
+                        container(
+                            column![
+                                text("\u{e8f9}")
+                                    .font(MS_FONT)
+                                    .size(28.0)
+                                    .color(c.accent_mint),
+                                text("Wibu Shelf kosong — klik '+' di Quick Files atau 'Dari Clipboard'")
+                                    .font(MED_FONT)
+                                    .size(11.0)
+                                    .color(c.ink_sub),
+                            ]
+                            .spacing(6)
+                            .align_x(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding([28, 12])
+                        .center_x(Length::Fill),
+                    );
+                } else {
+                    for it in &self.shelf_items {
+                        let kind_col = match it.kind.as_str() {
+                            "file" => c.accent_mint,
+                            "link" => c.accent_cyan,
+                            _ => c.lavender,
+                        };
+                        let open_p = it.payload.clone();
+                        let copy_k = it.kind.clone();
+                        let copy_p = it.payload.clone();
+                        let id = it.id;
+                        let short_lbl: String = it.label.chars().take(30).collect();
+
+                        let card_row = row![
+                            button(
+                                row![
+                                    container(
+                                        text(it.kind.to_ascii_uppercase())
+                                            .font(BOLD_FONT)
+                                            .size(8.2)
+                                            .color(c.on_accent),
+                                    )
+                                    .padding([2, 6])
+                                    .style(move |_| container::Style {
+                                        background: Some(Background::Color(kind_col)),
+                                        border: Border {
+                                            radius: 6.0.into(),
+                                            ..Default::default()
+                                        },
+                                        ..Default::default()
+                                    }),
+                                    text(short_lbl)
+                                        .font(BOLD_FONT)
+                                        .size(11.0)
+                                        .color(c.ink),
+                                ]
+                                .spacing(7)
+                                .align_y(Alignment::Center),
+                            )
+                            .width(Length::Fill)
+                            .padding([7, 9])
+                            .on_press(DockMsg::ShelfOpenItem(open_p))
+                            .style(move |_, st| {
+                                let hov = matches!(st, button::Status::Hovered);
+                                button::Style {
+                                    background: Some(Background::Color(if hov {
+                                        mix(c.surface_hover, c.accent_cyan, 0.22)
+                                    } else {
+                                        c.surface_hover
+                                    })),
+                                    border: Border {
+                                        color: Color { a: 0.30, ..c.surface_divider },
+                                        width: 1.0,
+                                        radius: 9.0.into(),
+                                    },
+                                    ..Default::default()
+                                }
+                            }),
+                            button(
+                                text("\u{e14d}")
+                                    .font(MS_FONT)
+                                    .size(14.0)
+                                    .color(c.ink),
+                            )
+                            .padding([6, 7])
+                            .on_press(DockMsg::ShelfCopyItem(copy_k, copy_p))
+                            .style(move |_, _| button::Style {
+                                background: Some(Background::Color(c.surface_tile)),
+                                border: Border {
+                                    color: c.surface_divider,
+                                    width: 1.0,
+                                    radius: 8.0.into(),
+                                },
+                                ..Default::default()
+                            }),
+                            button(
+                                text("\u{e5cd}")
+                                    .font(MS_FONT)
+                                    .size(14.0)
+                                    .color(c.coral),
+                            )
+                            .padding([6, 6])
+                            .on_press(DockMsg::ShelfRemove(id))
+                            .style(|_, _| button::Style::default()),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center);
+                        list = list.push(card_row);
+                    }
+                }
+
+                let scroll = scrollable(list)
+                    .direction(scrollable::Direction::Vertical(
+                        scrollable::Scrollbar::hidden(),
+                    ))
+                    .height(268.0)
+                    .width(Length::Fill);
+
+                column![
+                    actions,
+                    scroll,
+                    text(format!(
+                        "{} item tersimpan di Shelf · Copy All URI untuk drop banyak file sekaligus",
+                        self.shelf_items.len()
+                    ))
+                    .font(MED_FONT)
+                    .size(9.2)
+                    .color(c.ink_sub),
+                ]
+                .spacing(8)
+                .into()
+            }
+        };
+
+        sekai_card(column![header, body].spacing(10).into(), 464.0, 13, c)
     }
 
     fn view_timer_popup<'a>(&'a self, c: SekaiPalette) -> Element<'a, DockMsg> {
@@ -2861,6 +3432,164 @@ pub fn delete_cliphist_entry(id: &str) {
         .spawn();
 }
 
+fn shelf_state_path() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
+        })
+        .join("wibu-shell/shelf.json")
+}
+
+fn load_shelf_items() -> Vec<ShelfItem> {
+    std::fs::read_to_string(shelf_state_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<ShelfItem>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_shelf_items(items: &[ShelfItem]) {
+    #[cfg(not(test))]
+    {
+        let p = shelf_state_path();
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(items) {
+            let _ = std::fs::write(p, json);
+        }
+    }
+    #[cfg(test)]
+    let _ = items;
+}
+
+fn format_file_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 * 1024 {
+        format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    } else if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn file_icon_cp(name: &str, is_dir: bool) -> &'static str {
+    if is_dir {
+        return "\u{e2c7}";
+    }
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" => "\u{e3f4}",
+        "mp4" | "mkv" | "webm" | "mov" => "\u{e02c}",
+        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "opus" => "\u{e405}",
+        "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" => "\u{e149}",
+        "pdf" | "md" | "txt" | "rs" | "py" | "toml" | "json" => "\u{e873}",
+        _ => "\u{e24d}",
+    }
+}
+
+pub fn scan_quick_folder(folder: QuickFolder) -> Vec<QuickFileEntry> {
+    let dir = folder.dir_path();
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut raw: Vec<(std::time::SystemTime, QuickFileEntry)> = Vec::new();
+    for ent in rd.flatten() {
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(meta) = ent.metadata() else {
+            continue;
+        };
+        let is_dir = meta.is_dir();
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        let size_label = if is_dir {
+            "Folder".into()
+        } else {
+            format_file_size(meta.len())
+        };
+        raw.push((
+            mtime,
+            QuickFileEntry {
+                icon_cp: file_icon_cp(&name, is_dir),
+                name,
+                path: ent.path().to_string_lossy().to_string(),
+                size_label,
+                is_dir,
+            },
+        ));
+    }
+    raw.sort_by_key(|a| std::cmp::Reverse(a.0));
+    raw.into_iter().take(16).map(|(_, e)| e).collect()
+}
+
+pub fn copy_file_uris(paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let uris = paths
+        .iter()
+        .map(|p| {
+            if p.starts_with("file://") {
+                p.clone()
+            } else {
+                format!("file://{p}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    if let Ok(mut ch) = Command::new("wl-copy")
+        .args(["--type", "text/uri-list"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+    {
+        if let Some(mut stdin) = ch.stdin.take() {
+            use std::io::Write;
+            let _ = stdin.write_all(uris.as_bytes());
+        }
+        let _ = ch.wait();
+    }
+}
+
+pub fn classify_clipboard_for_shelf(raw: &str) -> Option<(&'static str, String, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(first) = trimmed.lines().find(|l| !l.trim().is_empty()) {
+        let s = first.trim();
+        if let Some(path) = s.strip_prefix("file://") {
+            let name = std::path::Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.to_string());
+            return Some(("file", name, path.to_string()));
+        }
+        if s.starts_with('/') && std::path::Path::new(s).exists() {
+            let name = std::path::Path::new(s)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| s.to_string());
+            return Some(("file", name, s.to_string()));
+        }
+        if s.starts_with("http://") || s.starts_with("https://") {
+            let label = s
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .chars()
+                .take(36)
+                .collect();
+            return Some(("link", label, s.to_string()));
+        }
+        let label = s.chars().take(36).collect();
+        return Some(("note", label, trimmed.to_string()));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2931,5 +3660,26 @@ mod tests {
         assert_eq!(s.exclusive_zone(true), 0);
         s.toggle_pin();
         assert_eq!(s.exclusive_zone(true), DOCK_SIDE_EXCLUSIVE_W);
+    }
+
+    #[test]
+    fn shelf_classifies_uris_links_notes_and_crud() {
+        let (k1, l1, p1) = classify_clipboard_for_shelf("file:///tmp/demo.png").unwrap();
+        assert_eq!((k1, l1.as_str(), p1.as_str()), ("file", "demo.png", "/tmp/demo.png"));
+
+        let (k2, _, p2) = classify_clipboard_for_shelf("https://github.com/Luxion-AI/wibu-shell").unwrap();
+        assert_eq!(k2, "link");
+        assert!(p2.contains("wibu-shell"));
+
+        let (k3, _, _) = classify_clipboard_for_shelf("hello shelf note").unwrap();
+        assert_eq!(k3, "note");
+
+        let mut d = DockState::new();
+        d.shelf_items.clear();
+        d.add_shelf_entry("file", "demo.png".into(), "/tmp/demo.png".into());
+        assert_eq!(d.shelf_items.len(), 1);
+        let id = d.shelf_items[0].id;
+        d.remove_shelf_item(id);
+        assert!(d.shelf_items.is_empty());
     }
 }

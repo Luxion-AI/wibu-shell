@@ -12,13 +12,18 @@ use crate::desktop_info::{
 };
 use crate::desktop_widgets::{DESKTOP_SZ, DesktopMsg, DesktopWidgetsState, WidgetKind};
 use crate::dock::{
-    ClipEntry, DockMsg, DockPopup, DockPosition, DockState, PomoPhase, copy_cliphist_entry,
-    delete_cliphist_entry, load_cliphist_sync,
+    ClipEntry, DockMsg, DockPopup, DockPosition, DockState, FilesTab, PomoPhase,
+    classify_clipboard_for_shelf, copy_cliphist_entry, copy_file_uris, delete_cliphist_entry,
+    load_cliphist_sync,
 };
+use crate::emoji_picker::{EMOJI_SEARCH_ID, EmojiMsg, EmojiPickerState};
 use crate::eq_widget::PresetCategory;
 use crate::game_hud::{HUD_SZ, view_game_hud};
 use crate::hub_screen::{HubData, HubHit, HubPhoneState, HubTab};
 use crate::ipc::{fetch_all_sync, fetch_apps_sync, rpc};
+use crate::keybinds_studio::{
+    KEYBINDS_SEARCH_ID, KeybindsMsg, KeybindsStudioState, execute_keybind,
+};
 use crate::launcher::{LauncherFilter, LauncherState};
 use crate::lyrics_hud::{LYRICS_HUD_SZ, view_lyrics_hud};
 use crate::mc_tablet::{MC_LAYER_SZ, McMsg, McOutcome, McTabletState};
@@ -102,6 +107,8 @@ enum DaemonMsg {
     LyricsTick,
     Desktop(DesktopMsg),
     DesktopVizTick,
+    Keybinds(KeybindsMsg),
+    Emoji(EmojiMsg),
     ShazamDone(Result<String, String>),
     Settings(SettingsMsg),
     SettingsCmdDone(String),
@@ -188,6 +195,8 @@ struct WibuUiDaemon {
     wall_studio: WallpaperStudioState,
     settings_studio: SettingsStudioState,
     desktop_widgets: DesktopWidgetsState,
+    keybinds_studio: KeybindsStudioState,
+    emoji_picker: EmojiPickerState,
     osd: OsdState,
     // Only Top Bar & Dock stay persistent (2 surfaces idle -> 7.5x fewer Vulkan presents!).
     // All 14 on-demand overlays spawn via NewLayerShell at exact size and destroy via RemoveWindow.
@@ -209,6 +218,8 @@ struct WibuUiDaemon {
     hud_id: Option<Id>,
     lyrics_hud_id: Option<Id>,
     desktop_id: Option<Id>,
+    keybinds_id: Option<Id>,
+    emoji_id: Option<Id>,
     osd_id: Option<Id>,
     last_frame_step: Instant,
     launcher_dirty: bool,
@@ -235,6 +246,8 @@ struct WibuUiDaemon {
     lyrics_hud_vis: bool,
     desktop_vis: bool,
     desktop_edit_layer: bool,
+    keybinds_vis: bool,
+    emoji_vis: bool,
     shift_held: bool,
     power_opened_at: Option<Instant>,
     osd_vis: bool,
@@ -560,6 +573,8 @@ impl WibuUiDaemon {
                 wall_studio: WallpaperStudioState::new(),
                 settings_studio: SettingsStudioState::new(),
                 desktop_widgets: DesktopWidgetsState::load(),
+                keybinds_studio: KeybindsStudioState::new(),
+                emoji_picker: EmojiPickerState::new(),
                 osd,
                 bar_id,
                 dock_id,
@@ -579,6 +594,8 @@ impl WibuUiDaemon {
                 hud_id: None,
                 lyrics_hud_id: None,
                 desktop_id: None,
+                keybinds_id: None,
+                emoji_id: None,
                 osd_id: None,
                 last_frame_step: Instant::now() - Duration::from_secs(1),
                 launcher_dirty: false,
@@ -605,6 +622,8 @@ impl WibuUiDaemon {
                 lyrics_hud_vis: false,
                 desktop_vis: false,
                 desktop_edit_layer: false,
+                keybinds_vis: false,
+                emoji_vis: false,
                 shift_held: false,
                 power_opened_at: None,
                 osd_vis: false,
@@ -664,6 +683,8 @@ impl WibuUiDaemon {
             || (self.hud_id == Some(id) && self.hud_vis)
             || (self.lyrics_hud_id == Some(id) && self.lyrics_hud_vis)
             || (self.desktop_id == Some(id) && self.desktop_vis)
+            || (self.keybinds_id == Some(id) && self.keybinds_vis)
+            || (self.emoji_id == Some(id) && self.emoji_vis)
             || (self.osd_id == Some(id) && self.osd_vis)
             || (self.bar_popup_id == Some(id) && self.bar_popup_anim.is_active())
             || (id == self.bar_id && self.bar_vis)
@@ -686,6 +707,8 @@ impl WibuUiDaemon {
             || (self.clip_vis && self.clip_studio.has_active_anim())
             || (self.wall_vis && self.wall_studio.has_active_anim())
             || (self.settings_vis && self.settings_studio.has_active_anim())
+            || (self.keybinds_vis && self.keybinds_studio.has_active_anim())
+            || (self.emoji_vis && self.emoji_picker.has_active_anim())
             || (self.shot_preview_vis && self.shot_preview.has_active_animation())
     }
 
@@ -708,6 +731,8 @@ impl WibuUiDaemon {
             || self.clip_vis
             || self.wall_vis
             || self.settings_vis
+            || self.keybinds_vis
+            || self.emoji_vis
             || (self.desktop_vis && self.desktop_widgets.edit_mode)
             || self.bar_popup_anim.is_active()
             || self.dock.has_popup();
@@ -1030,6 +1055,12 @@ impl WibuUiDaemon {
         }
         if keep != "settings" && self.settings_vis && !self.settings_studio.is_closing() {
             self.settings_studio.start_close();
+        }
+        if keep != "keybinds" && self.keybinds_vis && !self.keybinds_studio.is_closing() {
+            self.keybinds_studio.start_close();
+        }
+        if keep != "emoji" && self.emoji_vis && !self.emoji_picker.is_closing() {
+            self.emoji_picker.start_close();
         }
         self.sync_scrim()
     }
@@ -1569,6 +1600,90 @@ impl WibuUiDaemon {
         close_overlay(&mut self.settings_id)
     }
 
+    fn hide_keybinds(&mut self) -> Task<DaemonMsg> {
+        self.keybinds_vis = false;
+        close_overlay(&mut self.keybinds_id)
+    }
+
+    fn toggle_keybinds(&mut self) -> Task<DaemonMsg> {
+        if self.keybinds_vis {
+            if !self.keybinds_studio.is_closing() {
+                self.keybinds_studio.start_close();
+            }
+            return Task::none();
+        }
+        let close_others = self.close_competing_overlays("keybinds");
+        self.keybinds_vis = true;
+        self.keybinds_studio.start_open();
+        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+        let (id, show) = spawn_overlay(
+            SCRIM_SZ,
+            full_anchor,
+            (0, 0, 0, 0),
+            Layer::Overlay,
+            KeyboardInteractivity::Exclusive,
+            false,
+        );
+        self.keybinds_id = Some(id);
+        Task::batch([close_others, show, focus(WidgetId::new(KEYBINDS_SEARCH_ID))])
+    }
+
+    fn hide_emoji(&mut self) -> Task<DaemonMsg> {
+        self.emoji_vis = false;
+        close_overlay(&mut self.emoji_id)
+    }
+
+    fn toggle_emoji(&mut self) -> Task<DaemonMsg> {
+        if self.emoji_vis {
+            if !self.emoji_picker.is_closing() {
+                self.emoji_picker.start_close();
+            }
+            return Task::none();
+        }
+        let close_others = self.close_competing_overlays("emoji");
+        self.emoji_vis = true;
+        self.emoji_picker.auto_paste = self.shell_cfg.clip_auto_paste;
+        self.emoji_picker.start_open();
+        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+        let (id, show) = spawn_overlay(
+            SCRIM_SZ,
+            full_anchor,
+            (0, 0, 0, 0),
+            Layer::Overlay,
+            KeyboardInteractivity::Exclusive,
+            false,
+        );
+        self.emoji_id = Some(id);
+        Task::batch([close_others, show, focus(WidgetId::new(EMOJI_SEARCH_ID))])
+    }
+
+    fn open_dock_files_popup(&mut self, tab: FilesTab) -> Task<DaemonMsg> {
+        self.dock.files_tab = tab;
+        self.dock.refresh_quick_files();
+        let mut tasks = vec![self.close_competing_overlays("dock_popup")];
+        if !self.dock_vis {
+            self.dock_vis = true;
+            self.dock.rebuild_items(&self.launcher.apps, &self.niri);
+            self.dock.set_popup(DockPopup::Files);
+            let sz = self.dock.surface_size();
+            let ez = self.dock.exclusive_zone(true);
+            tasks.push(show_surface(
+                self.dock_id,
+                Layer::Top,
+                KeyboardInteractivity::OnDemand,
+                sz,
+                ez,
+                (0, 0, 0, 0),
+                false,
+            ));
+            tasks.push(self.sync_dock_input_region(true));
+        } else {
+            self.dock.set_popup(DockPopup::Files);
+            tasks.push(self.sync_dock_popup_surface());
+        }
+        Task::batch(tasks)
+    }
+
     fn fetch_config_task() -> Task<DaemonMsg> {
         Task::perform(
             async {
@@ -1892,6 +2007,14 @@ impl WibuUiDaemon {
                     let next = !self.lyrics_hud_vis;
                     self.set_lyrics_hud_visible(next)
                 }
+                "keybinds" => self.toggle_keybinds(),
+                "emoji" => self.toggle_emoji(),
+                "shelf" => self.open_dock_files_popup(FilesTab::Shelf),
+                "qr" => self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                    panel: "screenshot".into(),
+                    title: Some("qr".into()),
+                    value: None,
+                })),
                 "settings" => self.toggle_settings(),
                 "game_mode" => {
                     let next = !self.modes.game_active;
@@ -2177,6 +2300,18 @@ impl WibuUiDaemon {
         {
             tasks.push(self.hide_settings());
         }
+        if self.keybinds_vis
+            && self.keybinds_studio.has_active_anim()
+            && self.keybinds_studio.step_anim(now)
+        {
+            tasks.push(self.hide_keybinds());
+        }
+        if self.emoji_vis
+            && self.emoji_picker.has_active_anim()
+            && self.emoji_picker.step_anim(now)
+        {
+            tasks.push(self.hide_emoji());
+        }
         if self.shot_preview_vis
             && self.shot_preview.has_active_animation()
             && self.shot_preview.tick(now)
@@ -2232,6 +2367,14 @@ impl WibuUiDaemon {
                 if self.settings_id == Some(id) && self.settings_vis {
                     self.settings_studio.notify_surface_ready(now);
                     return Task::none();
+                }
+                if self.keybinds_id == Some(id) && self.keybinds_vis {
+                    self.keybinds_studio.notify_surface_ready(now);
+                    return focus(WidgetId::new(KEYBINDS_SEARCH_ID));
+                }
+                if self.emoji_id == Some(id) && self.emoji_vis {
+                    self.emoji_picker.notify_surface_ready(now);
+                    return focus(WidgetId::new(EMOJI_SEARCH_ID));
                 }
                 if self.bar_popup_id == Some(id) {
                     self.bar_popup_anim.reset_open_clock(now);
@@ -2614,6 +2757,10 @@ impl WibuUiDaemon {
                         Task::batch([Self::save_config_task(cfg), self.sync_desktop_widgets_surface()])
                     }
                     "settings" | "config" => self.toggle_settings(),
+                    "keybinds" | "cheatsheet" => self.toggle_keybinds(),
+                    "emoji" | "kaomoji" => self.toggle_emoji(),
+                    "dock-files" => self.open_dock_files_popup(FilesTab::QuickFiles),
+                    "dock-shelf" => self.open_dock_files_popup(FilesTab::Shelf),
                     "hud" => {
                         let target = match title.as_deref() {
                             Some("on") | Some("true") | Some("1") => true,
@@ -2777,6 +2924,8 @@ impl WibuUiDaemon {
                             if self.clip_vis { tasks.push(self.hide_clipboard()); }
                             if self.wall_vis { tasks.push(self.hide_wallpapers()); }
                             if self.settings_vis { tasks.push(self.hide_settings()); }
+                            if self.keybinds_vis { tasks.push(self.hide_keybinds()); }
+                            if self.emoji_vis { tasks.push(self.hide_emoji()); }
                             if self.osd_vis { tasks.push(self.hide_osd()); }
                             if self.desktop_widgets.edit_mode {
                                 self.desktop_widgets.edit_mode = false;
@@ -2802,6 +2951,8 @@ impl WibuUiDaemon {
                         Some("clipboard" | "dock-clipboard") if self.clip_vis => tasks.push(self.hide_clipboard()),
                         Some("wallpapers" | "wallpaper") if self.wall_vis => tasks.push(self.hide_wallpapers()),
                         Some("settings" | "config") if self.settings_vis => tasks.push(self.hide_settings()),
+                        Some("keybinds" | "cheatsheet") if self.keybinds_vis => tasks.push(self.hide_keybinds()),
+                        Some("emoji" | "kaomoji") if self.emoji_vis => tasks.push(self.hide_emoji()),
                         Some("hud") if self.hud_vis => tasks.push(self.set_hud_visible(false)),
                         Some("lyrics" | "lyric") if self.lyrics_hud_vis => {
                             tasks.push(self.set_lyrics_hud_visible(false))
@@ -2867,6 +3018,12 @@ impl WibuUiDaemon {
                 }
                 if self.settings_vis && !self.settings_studio.is_closing() {
                     self.settings_studio.start_close();
+                }
+                if self.keybinds_vis && !self.keybinds_studio.is_closing() {
+                    self.keybinds_studio.start_close();
+                }
+                if self.emoji_vis && !self.emoji_picker.is_closing() {
+                    self.emoji_picker.start_close();
                 }
                 tasks.push(self.sync_scrim());
                 Task::batch(tasks)
@@ -2971,6 +3128,72 @@ impl WibuUiDaemon {
                         return self.maybe_fetch_lyrics(false);
                     }
                     Task::none()
+                }
+            },
+            DaemonMsg::Keybinds(msg) => match msg {
+                KeybindsMsg::Noop => Task::none(),
+                KeybindsMsg::Close => {
+                    self.keybinds_studio.start_close();
+                    Task::none()
+                }
+                KeybindsMsg::Refresh => {
+                    self.keybinds_studio.reload();
+                    Task::none()
+                }
+                KeybindsMsg::QueryChanged(q) => {
+                    self.keybinds_studio.query = q;
+                    Task::none()
+                }
+                KeybindsMsg::SetFilter(f) => {
+                    self.keybinds_studio.filter = f;
+                    Task::none()
+                }
+                KeybindsMsg::RunBind(idx) => {
+                    if let Some(entry) = self.keybinds_studio.entries.get(idx).cloned() {
+                        self.keybinds_studio.start_close();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(120));
+                            execute_keybind(&entry);
+                        });
+                    }
+                    Task::none()
+                }
+            },
+            DaemonMsg::Emoji(msg) => match msg {
+                EmojiMsg::Noop => Task::none(),
+                EmojiMsg::Close => {
+                    self.emoji_picker.start_close();
+                    Task::none()
+                }
+                EmojiMsg::QueryChanged(q) => {
+                    self.emoji_picker.query = q;
+                    Task::none()
+                }
+                EmojiMsg::SetCat(cat) => {
+                    self.emoji_picker.cat = cat;
+                    self.emoji_picker.query.clear();
+                    Task::none()
+                }
+                EmojiMsg::ToggleAutoPaste => {
+                    self.emoji_picker.auto_paste = !self.emoji_picker.auto_paste;
+                    Task::none()
+                }
+                EmojiMsg::Pick(glyph) => {
+                    self.emoji_picker.record_recent(&glyph);
+                    let do_paste = self.emoji_picker.auto_paste;
+                    self.emoji_picker.start_close();
+                    Task::perform(
+                        async move {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                copy_text_to_clipboard(&glyph);
+                                if do_paste {
+                                    spawn_delayed_auto_paste();
+                                }
+                            })
+                            .await;
+                        },
+                        |()| DaemonMsg::Noop,
+                    )
                 }
             },
             DaemonMsg::ShazamDone(res) => {
@@ -3840,7 +4063,100 @@ impl WibuUiDaemon {
                         }));
                     }
                     DockMsg::ToolFiles => {
-                        let _ = Command::new("thunar").spawn();
+                        return self.open_dock_files_popup(FilesTab::QuickFiles);
+                    }
+                    DockMsg::FilesSelectTab(tab) => {
+                        self.dock.files_tab = tab;
+                        if tab == FilesTab::QuickFiles {
+                            self.dock.refresh_quick_files();
+                        }
+                    }
+                    DockMsg::FilesSelectFolder(folder) => {
+                        self.dock.files_folder = folder;
+                        self.dock.refresh_quick_files();
+                    }
+                    DockMsg::FilesOpenPath(path) => {
+                        let _ = Command::new("xdg-open").arg(&path).spawn();
+                        self.dock.close_popup_smooth();
+                    }
+                    DockMsg::FilesCopyUri(path) => {
+                        copy_file_uris(std::slice::from_ref(&path));
+                        let name = std::path::Path::new(&path)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or(path);
+                        Self::send_toast_bg("URI Disalin".into(), name);
+                    }
+                    DockMsg::FilesPinToShelf { name, path } => {
+                        self.dock.add_shelf_entry("file", name.clone(), path);
+                        Self::send_toast_bg("Wibu Shelf".into(), format!("Disimpan: {name}"));
+                    }
+                    DockMsg::FilesOpenThunar => {
+                        let dir = self.dock.files_folder.dir_path();
+                        let _ = Command::new("thunar").arg(dir).spawn();
+                        self.dock.close_popup_smooth();
+                    }
+                    DockMsg::ShelfAddClipboard => {
+                        if let Ok(out) = Command::new("wl-paste").arg("--no-newline").output() {
+                            let raw = String::from_utf8_lossy(&out.stdout).to_string();
+                            if let Some((kind, label, payload)) =
+                                classify_clipboard_for_shelf(&raw)
+                            {
+                                self.dock.add_shelf_entry(kind, label.clone(), payload);
+                                Self::send_toast_bg(
+                                    "Wibu Shelf".into(),
+                                    format!("Ditambahkan: {label}"),
+                                );
+                            }
+                        }
+                    }
+                    DockMsg::ShelfCopyAllUri => {
+                        let files: Vec<String> = self
+                            .dock
+                            .shelf_items
+                            .iter()
+                            .filter(|s| s.kind == "file")
+                            .map(|s| s.payload.clone())
+                            .collect();
+                        if files.is_empty() {
+                            Self::send_toast_bg(
+                                "Wibu Shelf".into(),
+                                "Belum ada item file di Shelf.".into(),
+                            );
+                        } else {
+                            let n = files.len();
+                            copy_file_uris(&files);
+                            Self::send_toast_bg(
+                                "Wibu Shelf".into(),
+                                format!("{n} file URI disalin (siap paste ke Discord/Browser)"),
+                            );
+                        }
+                    }
+                    DockMsg::ShelfCopyItem(kind, payload) => {
+                        if kind == "file" {
+                            copy_file_uris(&[payload]);
+                        } else {
+                            copy_text_to_clipboard(&payload);
+                        }
+                        Self::send_toast_bg("Wibu Shelf".into(), "Item disalin ke clipboard.".into());
+                    }
+                    DockMsg::ShelfOpenItem(payload) => {
+                        if payload.starts_with('/')
+                            || payload.starts_with("http://")
+                            || payload.starts_with("https://")
+                        {
+                            let _ = Command::new("xdg-open").arg(&payload).spawn();
+                            self.dock.close_popup_smooth();
+                        } else {
+                            copy_text_to_clipboard(&payload);
+                            Self::send_toast_bg("Wibu Shelf".into(), "Catatan disalin.".into());
+                        }
+                    }
+                    DockMsg::ShelfRemove(id) => {
+                        self.dock.remove_shelf_item(id);
+                    }
+                    DockMsg::ShelfClear => {
+                        self.dock.clear_shelf();
                     }
                     DockMsg::ToolMcTablet => {
                         return self.update(DaemonMsg::IpcRequest(Request::UiShow {
@@ -4818,6 +5134,24 @@ impl WibuUiDaemon {
                         }
                         return Task::none();
                     }
+                    if self.keybinds_vis {
+                        if matches!(
+                            key.as_ref(),
+                            keyboard::Key::Named(keyboard::key::Named::Escape)
+                        ) {
+                            self.keybinds_studio.start_close();
+                        }
+                        return Task::none();
+                    }
+                    if self.emoji_vis {
+                        if matches!(
+                            key.as_ref(),
+                            keyboard::Key::Named(keyboard::key::Named::Escape)
+                        ) {
+                            self.emoji_picker.start_close();
+                        }
+                        return Task::none();
+                    }
                     if self.clip_vis {
                         match key.as_ref() {
                             keyboard::Key::Named(keyboard::key::Named::Escape) => {
@@ -4890,6 +5224,7 @@ impl WibuUiDaemon {
                                         "s" => Some(ShotAction::Save),
                                         "a" => Some(ShotAction::Annotate),
                                         "t" | "x" => Some(ShotAction::Ocr),
+                                        "q" => Some(ShotAction::Qr),
                                         "r" if modifiers.shift() => Some(ShotAction::RecordAudio),
                                         "r" => Some(ShotAction::Record),
                                         "m" => Some(ShotAction::RecordAudio),
@@ -6361,6 +6696,14 @@ impl WibuUiDaemon {
             self.settings_studio
                 .view(&self.palette, &self.modes)
                 .map(DaemonMsg::Settings)
+        } else if self.keybinds_id == Some(id) && self.keybinds_vis {
+            self.keybinds_studio
+                .view(&self.palette)
+                .map(DaemonMsg::Keybinds)
+        } else if self.emoji_id == Some(id) && self.emoji_vis {
+            self.emoji_picker
+                .view(&self.palette)
+                .map(DaemonMsg::Emoji)
         } else if self.hud_id == Some(id) && self.hud_vis {
             view_game_hud(&self.palette, &self.laptop, &self.extras, &self.modes)
         } else if self.lyrics_hud_id == Some(id) && self.lyrics_hud_vis {
@@ -6586,21 +6929,30 @@ fn mc_ws_stream() -> impl iced::futures::Stream<Item = DaemonMsg> {
 fn find_niri_socket() -> Option<String> {
     if let Ok(s) = std::env::var("NIRI_SOCKET")
         && !s.is_empty()
+        && std::path::Path::new(&s).exists()
     {
         return Some(s);
     }
     let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
     let entries = std::fs::read_dir(runtime).ok()?;
+    let mut best: Option<(std::time::SystemTime, String)> = None;
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         if name.starts_with("niri.") && name.ends_with(".sock") {
-            return Some(e.path().to_string_lossy().to_string());
+            let mtime = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            if best.as_ref().is_none_or(|(t, _)| mtime >= *t) {
+                best = Some((mtime, e.path().to_string_lossy().to_string()));
+            }
         }
     }
-    None
+    best.map(|(_, p)| p)
 }
 
-/// Real-time push stream straight from Niri's IPC EventStream (0ms polling delay, 0% idle CPU).
+/// Real-time push stream straight from Niri's IPC EventStream (coalesced 18ms so wibud's snapshot
+/// is 100% up-to-date on bursts like WorkspaceActivated + WindowFocusChanged + UrgencyChanged).
 fn niri_event_stream() -> impl iced::futures::Stream<Item = DaemonMsg> {
     iced::stream::channel(
         32,
@@ -6629,6 +6981,8 @@ fn niri_event_stream() -> impl iced::futures::Stream<Item = DaemonMsg> {
                     }
                     let trimmed = line.trim();
                     if trimmed.starts_with("{\"Workspace") || trimmed.starts_with("{\"Window") {
+                        // Brief yield lets wibud finish applying this event before we RPC NiriSnapshot.
+                        tokio::time::sleep(Duration::from_millis(18)).await;
                         let _ = tx.send(DaemonMsg::NiriEvent).await;
                     }
                     line.clear();

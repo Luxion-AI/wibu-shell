@@ -1,0 +1,763 @@
+//! Wave D — Live Niri Keybind Cheatsheet (`Mod+Slash` / `wibu-ctl ui keybinds`).
+//! Parses `~/.config/niri/cfg/keybinds.kdl` (with `~/.config/niri/config.kdl` fallback),
+//! groups bindings by section, supports instant search + modifier filter chips, and
+//! can execute any binding directly in 1 click!
+
+use crate::anim::{ease_in_cubic, ease_out_back};
+use crate::sekai::{
+    BOLD_FONT, MED_FONT, MS_FONT, SekaiPalette, mix_col, sekai_card, sekai_diamond,
+    sekai_pill_btn, sekai_plate, sticker_text,
+};
+use iced::widget::{
+    Space, button, column, container, float, mouse_area, row, scrollable, stack, text, text_input,
+};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Vector};
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Instant;
+use wibu_proto::ThemePalette;
+
+const OPEN_SECS: f32 = 0.26;
+const CLOSE_SECS: f32 = 0.18;
+const CARD_W: f32 = 780.0;
+pub const KEYBINDS_SEARCH_ID: &str = "wibu-keybinds-search";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModFilter {
+    All,
+    Mod,
+    Shift,
+    Alt,
+    Ctrl,
+    Media,
+}
+
+impl ModFilter {
+    pub const ALL: [Self; 6] = [
+        Self::All,
+        Self::Mod,
+        Self::Shift,
+        Self::Alt,
+        Self::Ctrl,
+        Self::Media,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "Semua",
+            Self::Mod => "Mod",
+            Self::Shift => "Shift",
+            Self::Alt => "Alt",
+            Self::Ctrl => "Ctrl",
+            Self::Media => "XF86 / Media",
+        }
+    }
+
+    pub fn matches(self, combo: &str) -> bool {
+        let low = combo.to_ascii_lowercase();
+        match self {
+            Self::All => true,
+            Self::Mod => low.contains("mod+"),
+            Self::Shift => low.contains("shift+"),
+            Self::Alt => low.contains("alt+"),
+            Self::Ctrl => low.contains("ctrl+"),
+            Self::Media => low.starts_with("xf86"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindAction {
+    Spawn(Vec<String>),
+    NiriAction(Vec<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeybindEntry {
+    pub category: String,
+    pub combo: String,
+    pub keys: Vec<String>,
+    pub title: String,
+    pub raw_action: String,
+    pub action: Option<BindAction>,
+}
+
+#[derive(Debug, Clone)]
+pub enum KeybindsMsg {
+    Noop,
+    Close,
+    Refresh,
+    QueryChanged(String),
+    SetFilter(ModFilter),
+    RunBind(usize),
+}
+
+pub struct KeybindsStudioState {
+    pub entries: Vec<KeybindEntry>,
+    pub query: String,
+    pub filter: ModFilter,
+    pub source_label: String,
+    open_started: Option<Instant>,
+    close_started: Option<Instant>,
+    pub progress: f32,
+}
+
+impl Default for KeybindsStudioState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn keybinds_kdl_paths() -> Vec<PathBuf> {
+    let cfg = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+        });
+    vec![
+        cfg.join("niri/cfg/keybinds.kdl"),
+        cfg.join("niri/config.kdl"),
+    ]
+}
+
+fn unquote_kdl_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for ch in s.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            if !in_quotes {
+                out.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        if in_quotes {
+            cur.push(ch);
+        } else if ch.is_whitespace() || ch == ';' {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn prettify_action(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches(';').trim();
+    if let Some(rest) = trimmed.strip_prefix("spawn ") {
+        let parts = unquote_kdl_args(rest);
+        if !parts.is_empty() {
+            return parts.join(" ");
+        }
+    }
+    let clean = trimmed.replace('-', " ");
+    let mut chars = clean.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => "Action".into(),
+    }
+}
+
+pub fn parse_niri_keybinds_kdl(raw: &str) -> Vec<KeybindEntry> {
+    let mut out = Vec::new();
+    let mut category = "Umum".to_string();
+    let mut in_binds = !raw.contains("binds {");
+
+    for line in raw.lines() {
+        let s = line.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if s.starts_with("binds") && s.contains('{') {
+            in_binds = true;
+            continue;
+        }
+        if !in_binds {
+            continue;
+        }
+        if s == "}" {
+            break;
+        }
+        if let Some(comment) = s.strip_prefix("//") {
+            let cleaned = comment
+                .trim()
+                .trim_matches(|c: char| c == '─' || c == '-' || c == '=' || c == ' ')
+                .trim();
+            if !cleaned.is_empty()
+                && !cleaned.starts_with("http")
+                && !cleaned.eq_ignore_ascii_case("keybindings")
+                && cleaned.chars().count() <= 46
+            {
+                category = cleaned.to_string();
+            }
+            continue;
+        }
+
+        let Some((lhs, rhs_full)) = s.split_once('{') else {
+            continue;
+        };
+        let Some((action_inner, _)) = rhs_full.rsplit_once('}') else {
+            continue;
+        };
+        let mut lhs_tokens = lhs.split_whitespace();
+        let Some(combo) = lhs_tokens.next() else {
+            continue;
+        };
+        if combo.starts_with("//") || combo == "binds" {
+            continue;
+        }
+
+        // Extract optional hotkey-overlay-title="..."
+        let title = if let Some(idx) = lhs.find("hotkey-overlay-title=\"") {
+            let rest = &lhs[idx + "hotkey-overlay-title=\"".len()..];
+            rest.split('"')
+                .next()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(String::from)
+        } else {
+            None
+        };
+
+        let raw_action = action_inner.trim().trim_end_matches(';').trim().to_string();
+        if raw_action.is_empty() {
+            continue;
+        }
+
+        let action = if let Some(rest) = raw_action.strip_prefix("spawn-sh ") {
+            let parts = unquote_kdl_args(rest);
+            parts
+                .first()
+                .map(|cmd| BindAction::Spawn(vec!["sh".into(), "-c".into(), cmd.clone()]))
+        } else if let Some(rest) = raw_action.strip_prefix("spawn ") {
+            let parts = unquote_kdl_args(rest);
+            if parts.is_empty() {
+                None
+            } else {
+                Some(BindAction::Spawn(parts))
+            }
+        } else {
+            let parts = unquote_kdl_args(&raw_action);
+            if parts.is_empty() {
+                None
+            } else {
+                Some(BindAction::NiriAction(parts))
+            }
+        };
+
+        let keys: Vec<String> = combo.split('+').map(str::to_string).collect();
+        let display_title = title.unwrap_or_else(|| prettify_action(&raw_action));
+
+        out.push(KeybindEntry {
+            category: category.clone(),
+            combo: combo.to_string(),
+            keys,
+            title: display_title,
+            raw_action,
+            action,
+        });
+    }
+    out
+}
+
+pub fn execute_keybind(entry: &KeybindEntry) {
+    let Some(act) = &entry.action else {
+        return;
+    };
+    match act {
+        BindAction::Spawn(args) => {
+            if let Some((bin, rest)) = args.split_first() {
+                let _ = Command::new(bin).args(rest).spawn();
+            }
+        }
+        BindAction::NiriAction(args) => {
+            let mut cmd = Command::new("niri");
+            cmd.args(["msg", "action"]);
+            cmd.args(args);
+            let _ = cmd.spawn();
+        }
+    }
+}
+
+impl KeybindsStudioState {
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            query: String::new(),
+            filter: ModFilter::All,
+            source_label: "~/.config/niri/cfg/keybinds.kdl".into(),
+            open_started: None,
+            close_started: None,
+            progress: 0.0,
+        }
+    }
+
+    pub fn reload(&mut self) {
+        for p in keybinds_kdl_paths() {
+            if let Ok(raw) = std::fs::read_to_string(&p) {
+                let parsed = parse_niri_keybinds_kdl(&raw);
+                if !parsed.is_empty() {
+                    self.entries = parsed;
+                    self.source_label = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "keybinds.kdl".into());
+                    return;
+                }
+            }
+        }
+    }
+
+    pub fn start_open(&mut self) {
+        self.reload();
+        self.query.clear();
+        self.filter = ModFilter::All;
+        self.close_started = None;
+        self.open_started = Some(Instant::now());
+        self.progress = 0.0;
+    }
+
+    pub fn notify_surface_ready(&mut self, now: Instant) {
+        if self.open_started.is_some() && self.close_started.is_none() {
+            self.open_started = Some(now);
+            self.progress = 0.0;
+        }
+    }
+
+    pub fn start_close(&mut self) -> bool {
+        if self.close_started.is_some() {
+            return false;
+        }
+        self.open_started = None;
+        self.close_started = Some(Instant::now());
+        true
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.close_started.is_some()
+    }
+
+    pub fn has_active_anim(&self) -> bool {
+        self.open_started.is_some() || self.close_started.is_some()
+    }
+
+    pub fn step_anim(&mut self, now: Instant) -> bool {
+        if let Some(t0) = self.open_started {
+            let t = (now.saturating_duration_since(t0).as_secs_f32() / OPEN_SECS).clamp(0.0, 1.0);
+            self.progress = ease_out_back(t, 0.72).clamp(0.0, 1.06);
+            if t >= 1.0 {
+                self.open_started = None;
+                self.progress = 1.0;
+            }
+        } else if let Some(t0) = self.close_started {
+            let t = (now.saturating_duration_since(t0).as_secs_f32() / CLOSE_SECS).clamp(0.0, 1.0);
+            self.progress = (1.0 - ease_in_cubic(t)).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                self.close_started = None;
+                self.progress = 0.0;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn filtered_indices(&self) -> Vec<usize> {
+        let q = self.query.trim().to_ascii_lowercase();
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                self.filter.matches(&e.combo)
+                    && (q.is_empty()
+                        || e.combo.to_ascii_lowercase().contains(&q)
+                        || e.title.to_ascii_lowercase().contains(&q)
+                        || e.category.to_ascii_lowercase().contains(&q)
+                        || e.raw_action.to_ascii_lowercase().contains(&q))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub fn view<'a>(&'a self, palette: &ThemePalette) -> Element<'a, KeybindsMsg> {
+        let c = SekaiPalette::from_theme(palette);
+        let prog = self.progress.clamp(0.0, 1.06);
+        let dim_a = 0.16 * prog.clamp(0.0, 1.0);
+        let y_off = (1.0 - prog) * 38.0;
+
+        let filtered = self.filtered_indices();
+        let count_lbl = format!("{} binds", filtered.len());
+
+        let icon_btn = |cp: &'static str, msg: KeybindsMsg| {
+            container(sekai_pill_btn(
+                text(cp)
+                    .font(MS_FONT)
+                    .size(16.0)
+                    .color(c.ring_white)
+                    .into(),
+                Background::Color(c.chip_fill),
+                11.0,
+                [4, 4],
+                c,
+                msg,
+            ))
+            .width(34.0)
+        };
+
+        let header = sekai_plate(
+            row![
+                column![
+                    row![
+                        sekai_diamond(8.0, c.on_accent, Color::TRANSPARENT),
+                        text("NIRI KEYBIND CHEATSHEET")
+                            .font(BOLD_FONT)
+                            .size(10.5)
+                            .color(c.on_accent),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    sticker_text(
+                        count_lbl,
+                        22.0,
+                        180.0,
+                        32.0,
+                        c.number_fill,
+                        c.ring_white,
+                        c.line,
+                        iced::alignment::Horizontal::Left,
+                    ),
+                ]
+                .spacing(1),
+                Space::new().width(Length::Fill),
+                icon_btn("\u{e5d5}", KeybindsMsg::Refresh),
+                icon_btn("\u{e5cd}", KeybindsMsg::Close),
+            ]
+            .spacing(6)
+            .padding([8, 12])
+            .align_y(Alignment::Center)
+            .into(),
+            72.0,
+            c.accent_mint,
+            c.accent_cyan,
+            16.0,
+            c,
+        );
+
+        let search = text_input(
+            "Cari shortcut, aplikasi, atau aksi Niri (misal: screenshot, lock, workspace)...",
+            &self.query,
+        )
+        .id(KEYBINDS_SEARCH_ID)
+        .on_input(KeybindsMsg::QueryChanged)
+        .padding([7, 12])
+        .size(12.0)
+        .style(move |_, _| text_input::Style {
+            background: Background::Color(c.surface_tile),
+            border: Border {
+                color: c.accent_mint,
+                width: 1.4,
+                radius: 11.0.into(),
+            },
+            icon: c.accent_mint,
+            placeholder: c.ink_sub,
+            value: c.ink,
+            selection: Color {
+                a: 0.35,
+                ..c.accent_cyan
+            },
+        });
+
+        let mut filters = row![].spacing(6).align_y(Alignment::Center);
+        for f in ModFilter::ALL {
+            let act = self.filter == f;
+            filters = filters.push(
+                button(
+                    text(f.label())
+                        .font(BOLD_FONT)
+                        .size(10.0)
+                        .color(if act { c.on_accent } else { c.ink }),
+                )
+                .padding([5, 10])
+                .on_press(KeybindsMsg::SetFilter(f))
+                .style(move |_, st| {
+                    let hov = matches!(st, button::Status::Hovered);
+                    button::Style {
+                        background: Some(Background::Color(if act {
+                            c.accent_mint
+                        } else if hov {
+                            mix_col(c.surface_tile, c.accent_cyan, 0.24)
+                        } else {
+                            c.surface_tile
+                        })),
+                        border: Border {
+                            color: if act { c.line } else { c.surface_divider },
+                            width: if act { 1.4 } else { 1.0 },
+                            radius: 9.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                }),
+            );
+        }
+
+        // Group filtered items preserving file category order, rendered in crisp 2-column grid per category
+        let mut board = column![].spacing(10).width(Length::Fill);
+        if filtered.is_empty() {
+            board = board.push(
+                container(
+                    text("Tidak ada keybind yang cocok dengan pencarian.")
+                        .font(MED_FONT)
+                        .size(12.5)
+                        .color(c.ink_sub),
+                )
+                .width(Length::Fill)
+                .height(220.0)
+                .center_x(Length::Fill)
+                .center_y(220.0),
+            );
+        } else {
+            let mut cat_order: Vec<&str> = Vec::new();
+            for &idx in &filtered {
+                let cat = self.entries[idx].category.as_str();
+                if !cat_order.contains(&cat) {
+                    cat_order.push(cat);
+                }
+            }
+
+            for cat in cat_order {
+                let cat_indices: Vec<usize> = filtered
+                    .iter()
+                    .copied()
+                    .filter(|&i| self.entries[i].category == cat)
+                    .collect();
+
+                board = board.push(
+                    row![
+                        sekai_diamond(6.5, c.accent_mint, Color::TRANSPARENT),
+                        text(cat.to_ascii_uppercase())
+                            .font(BOLD_FONT)
+                            .size(10.0)
+                            .color(if palette.is_dark { c.accent_mint } else { c.line }),
+                        text(format!("({})", cat_indices.len()))
+                            .font(MED_FONT)
+                            .size(9.5)
+                            .color(c.ink_sub),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                );
+
+                for pair in cat_indices.chunks(2) {
+                    let mut r = row![].spacing(8).width(Length::Fill);
+                    for &idx in pair {
+                        let e = &self.entries[idx];
+                        let mut caps = row![].spacing(3).align_y(Alignment::Center);
+                        for (ki, k) in e.keys.iter().enumerate() {
+                            if ki > 0 {
+                                caps = caps.push(
+                                    text("+").font(BOLD_FONT).size(9.0).color(c.ink_sub),
+                                );
+                            }
+                            let is_mod = matches!(
+                                k.as_str(),
+                                "Mod" | "Ctrl" | "Alt" | "Shift" | "Super"
+                            );
+                            caps = caps.push(
+                                container(
+                                    text(k.as_str())
+                                        .font(BOLD_FONT)
+                                        .size(9.2)
+                                        .color(if is_mod { c.on_accent } else { c.ink }),
+                                )
+                                .padding([2, 6])
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(if is_mod {
+                                        c.accent_mint
+                                    } else {
+                                        c.surface_tile
+                                    })),
+                                    border: Border {
+                                        color: if is_mod { c.line } else { c.surface_divider },
+                                        width: 1.1,
+                                        radius: 6.0.into(),
+                                    },
+                                    ..Default::default()
+                                }),
+                            );
+                        }
+
+                        let short_title: String = e.title.chars().take(34).collect();
+                        let short_act: String = e.raw_action.chars().take(40).collect();
+
+                        let item_btn = button(
+                            row![
+                                column![
+                                    caps,
+                                    text(short_title)
+                                        .font(BOLD_FONT)
+                                        .size(11.0)
+                                        .color(c.ink),
+                                    text(short_act)
+                                        .font(MED_FONT)
+                                        .size(9.2)
+                                        .color(c.ink_sub),
+                                ]
+                                .spacing(3)
+                                .width(Length::Fill),
+                                container(
+                                    text("\u{e037}")
+                                        .font(MS_FONT)
+                                        .size(16.0)
+                                        .color(c.accent_mint),
+                                )
+                                .padding([0, 2]),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding([8, 10])
+                        .on_press(KeybindsMsg::RunBind(idx))
+                        .style(move |_, st| {
+                            let hov = matches!(st, button::Status::Hovered);
+                            button::Style {
+                                background: Some(Background::Color(if hov {
+                                    mix_col(c.surface_hover, c.accent_cyan, 0.20)
+                                } else {
+                                    c.surface_hover
+                                })),
+                                border: Border {
+                                    color: if hov {
+                                        c.accent_mint
+                                    } else {
+                                        Color {
+                                            a: 0.35,
+                                            ..c.surface_divider
+                                        }
+                                    },
+                                    width: 1.1,
+                                    radius: 11.0.into(),
+                                },
+                                ..Default::default()
+                            }
+                        });
+                        r = r.push(item_btn);
+                    }
+                    if pair.len() == 1 {
+                        r = r.push(Space::new().width(Length::Fill));
+                    }
+                    board = board.push(r);
+                }
+            }
+        }
+
+        let scroll = scrollable(board)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::hidden(),
+            ))
+            .height(412.0)
+            .width(Length::Fill);
+
+        let footer = row![
+            sekai_diamond(6.0, c.accent_cyan, Color::TRANSPARENT),
+            text(format!(
+                "Sumber live: {} · Klik kartu untuk langsung jalankan · Esc: Tutup",
+                self.source_label
+            ))
+            .font(MED_FONT)
+            .size(10.0)
+            .color(c.ink_sub),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let card = sekai_card(
+            column![header, search, filters, scroll, footer]
+                .spacing(9)
+                .into(),
+            CARD_W,
+            14,
+            c,
+        );
+
+        let dismiss_bg = mouse_area(
+            container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| {
+                container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, dim_a))),
+                    ..Default::default()
+                }
+            }),
+        )
+        .on_press(KeybindsMsg::Close)
+        .on_right_press(KeybindsMsg::Close);
+
+        let fg = float(
+            container(mouse_area(card).on_press(KeybindsMsg::Noop))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .padding(Padding::from(16)),
+        )
+        .translate(move |_, _| Vector::new(0.0, y_off));
+
+        stack![dismiss_bg, fg]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_niri_kdl_sections_titles_and_actions() {
+        let sample = r#"
+binds {
+    // ─── Aplikasi Utama ───
+    Mod+Return hotkey-overlay-title="Terminal (Alacritty)" { spawn "alacritty"; }
+    // ─── Wibu-Shell ───
+    Mod+Space hotkey-overlay-title="Wibu App Launcher" { spawn "wibu-ctl" "ui" "launcher"; }
+    Mod+Q { close-window; }
+    XF86AudioRaiseVolume allow-when-locked=true { spawn "wibu-ctl" "osd" "volume-up"; }
+}
+"#;
+        let parsed = parse_niri_keybinds_kdl(sample);
+        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed[0].category, "Aplikasi Utama");
+        assert_eq!(parsed[0].title, "Terminal (Alacritty)");
+        assert_eq!(parsed[0].keys, vec!["Mod", "Return"]);
+        assert_eq!(
+            parsed[1].action,
+            Some(BindAction::Spawn(vec![
+                "wibu-ctl".into(),
+                "ui".into(),
+                "launcher".into()
+            ]))
+        );
+        assert_eq!(parsed[2].title, "Close window");
+        assert_eq!(
+            parsed[2].action,
+            Some(BindAction::NiriAction(vec!["close-window".into()]))
+        );
+        assert!(ModFilter::Media.matches(&parsed[3].combo));
+        assert!(ModFilter::Mod.matches(&parsed[0].combo));
+    }
+}

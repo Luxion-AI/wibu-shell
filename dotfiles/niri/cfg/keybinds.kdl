@@ -4,7 +4,9 @@ binds {
     // https://github.com/YaLTeR/niri/wiki/Configuration:-Key-Bindings
 
     // ─── Bantuan / Daftar Shortcut ───
-    Mod+Slash                           hotkey-overlay-title="Tampilkan Daftar Keybind Niri" { show-hotkey-overlay; }
+    Mod+Slash                           hotkey-overlay-title="Wibu Keybind Cheatsheet" { spawn "wibu-ctl" "ui" "keybinds"; }
+    Mod+Shift+Slash                     hotkey-overlay-title="Daftar Keybind Niri Bawaan" { show-hotkey-overlay; }
+    Mod+Period                          hotkey-overlay-title="Wibu Emoji & Kaomoji Picker" { spawn "wibu-ctl" "ui" "emoji"; }
 
     // ─── Aplikasi Utama ───
     Mod+Return                          hotkey-overlay-title="Terminal (Alacritty)" { spawn "alacritty"; }
@@ -29,6 +31,7 @@ binds {
     Mod+Shift+L                         hotkey-overlay-title="Wibu Lock Screen" { spawn "wibu-ctl" "lock"; }
     Mod+P                               hotkey-overlay-title="Wibu Region Screenshot" { spawn "wibu-ctl" "screenshot"; }
     Mod+Shift+T                         hotkey-overlay-title="Wibu Screenshot OCR (Copy Text)" { spawn "wibu-ctl" "screenshot" "--ocr"; }
+    Mod+Shift+Q                         hotkey-overlay-title="Wibu Screenshot QR Scanner (Lokal)" { spawn "wibu-ctl" "screenshot" "--qr"; }
     Mod+Alt+P                           hotkey-overlay-title="Wibu Color Picker" { spawn "wibu-ctl" "pick-color"; }
     Mod+Alt+R                           hotkey-overlay-title="Wibu Screen Recorder" { spawn "wibu-ctl" "record"; }
 
