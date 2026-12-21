@@ -38,6 +38,7 @@ binds {
     Alt+Tab                             hotkey-overlay-title="Wibu Window Switcher" { spawn "wibu-ctl" "ui" "switcher"; }
     Alt+Shift+Tab                       hotkey-overlay-title="Wibu Window Switcher (Prev)" { spawn "wibu-ctl" "ui" "switcher" "prev"; }
     Mod+Shift+Escape                    hotkey-overlay-title="Wibu System Monitor & Task Manager" { spawn "wibu-ctl" "ui" "monitor"; }
+    Mod+Alt+W                           hotkey-overlay-title="Wibu Welcome Tour" { spawn "wibu-ctl" "ui" "welcome"; }
 
     // ─── Media, Volume & Brightness (Native Wibu OSD) ───
     XF86AudioRaiseVolume                allow-when-locked=true { spawn "wibu-ctl" "osd" "volume-up"; }

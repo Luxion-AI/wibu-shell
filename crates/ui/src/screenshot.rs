@@ -45,17 +45,19 @@ pub enum ShotAction {
     Annotate,
     Ocr,
     Qr,
+    VisualSearch,
     Record,
     RecordAudio,
 }
 
 impl ShotAction {
-    pub const ALL: [ShotAction; 7] = [
+    pub const ALL: [ShotAction; 8] = [
         ShotAction::Copy,
         ShotAction::Save,
         ShotAction::Annotate,
         ShotAction::Ocr,
         ShotAction::Qr,
+        ShotAction::VisualSearch,
         ShotAction::Record,
         ShotAction::RecordAudio,
     ];
@@ -66,6 +68,7 @@ impl ShotAction {
             "annotate" | "swappy" => Self::Annotate,
             "ocr" | "text" => Self::Ocr,
             "qr" | "qrcode" | "barcode" => Self::Qr,
+            "lens" | "visual" | "search" | "visual-search" => Self::VisualSearch,
             "record" | "rec" => Self::Record,
             "record-audio" | "recordaudio" | "recordsound" | "audio" => Self::RecordAudio,
             _ => Self::Copy,
@@ -74,13 +77,14 @@ impl ShotAction {
 
     pub const fn icon(self) -> &'static str {
         match self {
-            Self::Copy => "\u{e14d}",        // content_copy
-            Self::Save => "\u{e161}",        // save
-            Self::Annotate => "\u{e746}",    // draw
-            Self::Ocr => "\u{e5fa}",         // document_scanner
-            Self::Qr => "\u{ef6b}",          // qr_code_scanner
-            Self::Record => "\u{e04b}",      // videocam
-            Self::RecordAudio => "\u{e029}", // mic
+            Self::Copy => "\u{e14d}",         // content_copy
+            Self::Save => "\u{e161}",         // save
+            Self::Annotate => "\u{e746}",     // draw
+            Self::Ocr => "\u{e5fa}",          // document_scanner
+            Self::Qr => "\u{ef6b}",           // qr_code_scanner
+            Self::VisualSearch => "\u{e43f}", // image_search
+            Self::Record => "\u{e04b}",       // videocam
+            Self::RecordAudio => "\u{e029}",  // mic
         }
     }
 
@@ -91,6 +95,7 @@ impl ShotAction {
             Self::Annotate => "Annotate",
             Self::Ocr => "OCR",
             Self::Qr => "QR",
+            Self::VisualSearch => "Lens",
             Self::Record => "Record",
             Self::RecordAudio => "Rec+Audio",
         }
@@ -103,6 +108,7 @@ impl ShotAction {
             Self::Annotate => "A",
             Self::Ocr => "T",
             Self::Qr => "Q",
+            Self::VisualSearch => "V",
             Self::Record => "R",
             Self::RecordAudio => "M",
         }
@@ -1402,6 +1408,22 @@ pub fn execute_shot_action(
                 height: ph,
             }
         }
+        ShotAction::VisualSearch => {
+            copy_png_to_clipboard(&png_bytes);
+            let tmp = runtime_shot_dir().join(format!("lens-{}.png", timestamp_tag()));
+            if std::fs::write(&tmp, &png_bytes).is_ok() {
+                run_visual_search(&tmp);
+                let _ = std::fs::remove_file(&tmp);
+            }
+            ShotExecResult {
+                show_preview: false,
+                saved: false,
+                preview_path: None,
+                preview_handle: None,
+                width: pw,
+                height: ph,
+            }
+        }
         ShotAction::Record | ShotAction::RecordAudio => unreachable!(),
     }
 }
@@ -1461,6 +1483,64 @@ fn spawn_swappy(file: PathBuf) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+fn run_visual_search(file: &FsPath) {
+    send_toast("Visual Search (Lens)", "Mengunggah sementara (1 jam) ke Litterbox...");
+    let file_arg = format!("fileToUpload=@{}", file.to_string_lossy());
+    let uploaded_url = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "15",
+            "-F",
+            "reqtype=fileupload",
+            "-F",
+            "time=1h",
+            "-F",
+            &file_arg,
+            "https://litterbox.catbox.moe/resources/internals/api.php",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"));
+
+    if let Some(url) = uploaded_url {
+        let lens_url = format!("https://lens.google.com/uploadbyurl?url={}", url_encode_simple(&url));
+        let _ = Command::new("xdg-open")
+            .arg(&lens_url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        send_toast("Google Lens dibuka", &format!("Link sementara 1 jam: {url}"));
+    } else {
+        let _ = Command::new("xdg-open")
+            .arg("https://lens.google.com/")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        send_toast(
+            "Upload sementara gagal",
+            "Gambar sudah di clipboard — tekan Ctrl+V di tab Google Lens",
+        );
+    }
+}
+
+fn url_encode_simple(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 fn run_ocr(file: &FsPath) {

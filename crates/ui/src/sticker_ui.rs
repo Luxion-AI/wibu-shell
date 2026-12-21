@@ -2110,12 +2110,30 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                     for (idx, line) in lyr.lines[start..end].iter().enumerate() {
                         let real_idx = start + idx;
                         let is_cur = act_idx == Some(real_idx);
-                        let line_el = container(
+                        let line_body: Element<'a, M> = if is_cur && !line.words.is_empty() {
+                            let mut wr = row![].spacing(0).align_y(Alignment::Center);
+                            let mut used = 0usize;
+                            for w in &line.words {
+                                if used >= 44 {
+                                    break;
+                                }
+                                used += w.text.chars().count();
+                                let col = if args.media_pos_ms >= w.start_ms as i64 {
+                                    c.on_accent
+                                } else {
+                                    Color { a: 0.50, ..c.on_accent }
+                                };
+                                wr = wr.push(text(w.text.as_str()).font(BOLD_FONT).size(13.0).color(col));
+                            }
+                            wr.into()
+                        } else {
                             text(line.text.as_str())
                                 .font(BOLD_FONT)
                                 .size(if is_cur { 13.0 } else { 11.2 })
-                                .color(if is_cur { c.on_accent } else { c.ink_sub }),
-                        )
+                                .color(if is_cur { c.on_accent } else { c.ink_sub })
+                                .into()
+                        };
+                        let line_el = container(line_body)
                         .width(Length::Fill)
                         .padding(if is_cur { [6, 10] } else { [2, 10] })
                         .style(move |_| container::Style {

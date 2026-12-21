@@ -71,6 +71,7 @@ pub enum SettingsMsg {
     OpenEqPad,
     OpenSysMonitor,
     OpenColorPicker,
+    OpenWelcomeTour,
     SelfUpdateWibu,
     CaptureDotfiles,
     ReloadNiri,
@@ -695,6 +696,7 @@ impl SettingsStudioState {
                 choice_btn("Wibu Pad", true, c, SettingsMsg::OpenEqPad),
                 choice_btn("Monitor", false, c, SettingsMsg::OpenSysMonitor),
                 choice_btn("Picker", false, c, SettingsMsg::OpenColorPicker),
+                choice_btn("Tour", false, c, SettingsMsg::OpenWelcomeTour),
             ]
             .spacing(5)
             .into(),

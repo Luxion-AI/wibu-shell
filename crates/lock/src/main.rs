@@ -727,14 +727,37 @@ impl LockApp {
 
             side_col = side_col.push(media_tile);
 
-            if let Some(lyric_line) = active_lock_lyric(&self.lyrics.lines, self.current_pos_ms()) {
+            if let Some(lyric_line) = active_lock_lyric_line(&self.lyrics.lines, self.current_pos_ms()) {
+                let pos = self.current_pos_ms();
+                let lyr_body: Element<'_, Message> = if !lyric_line.words.is_empty() {
+                    let mut wr = row![].spacing(0).align_y(Alignment::Center);
+                    let mut used = 0usize;
+                    for w in &lyric_line.words {
+                        if used >= 34 {
+                            break;
+                        }
+                        used += w.text.chars().count();
+                        let col = if pos >= w.end_ms as i64 {
+                            c.accent_mint
+                        } else if pos >= w.start_ms as i64 {
+                            c.yellow
+                        } else {
+                            Color { a: 0.50, ..c.ink }
+                        };
+                        wr = wr.push(text(w.text.as_str()).font(BOLD_FONT).size(11.5).color(col));
+                    }
+                    wr.into()
+                } else {
+                    text(truncate_chars(&lyric_line.text, 34))
+                        .font(BOLD_FONT)
+                        .size(11.5)
+                        .color(c.ink)
+                        .into()
+                };
                 let lyr_pill = container(
                     row![
                         text("\u{E05F}").font(MS_FONT).size(14).color(c.accent_mint),
-                        text(truncate_chars(lyric_line, 34))
-                            .font(BOLD_FONT)
-                            .size(11.5)
-                            .color(c.ink),
+                        lyr_body,
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -2230,19 +2253,23 @@ fn probe_and_verify_fprintd(user: &str) -> FprintOutcome {
     }
 }
 
-fn active_lock_lyric(lines: &[LyricLine], pos_ms: i64) -> Option<&str> {
+fn active_lock_lyric_line(lines: &[LyricLine], pos_ms: i64) -> Option<&LyricLine> {
     if lines.is_empty() {
         return None;
     }
-    let mut best: Option<&str> = None;
+    let mut best: Option<&LyricLine> = None;
     for l in lines {
         if (l.time_ms as i64) <= pos_ms {
-            best = Some(l.text.as_str());
+            best = Some(l);
         } else {
             break;
         }
     }
-    best.filter(|s| !s.trim().is_empty())
+    best.filter(|l| !l.text.trim().is_empty())
+}
+
+fn active_lock_lyric(lines: &[LyricLine], pos_ms: i64) -> Option<&str> {
+    active_lock_lyric_line(lines, pos_ms).map(|l| l.text.as_str())
 }
 
 fn current_month_calendar() -> (String, u32, usize, u32) {
@@ -2677,8 +2704,8 @@ mod tests {
         assert_eq!(LockStyle::from_str_lossy("poster"), LockStyle::Poster);
         assert_eq!(LockStyle::from_str_lossy("gacha"), LockStyle::Gacha);
         let lines = vec![
-            LyricLine { time_ms: 1000, text: "First".into() },
-            LyricLine { time_ms: 4000, text: "Second".into() },
+            LyricLine { time_ms: 1000, text: "First".into(), words: vec![] },
+            LyricLine { time_ms: 4000, text: "Second".into(), words: vec![] },
         ];
         assert_eq!(active_lock_lyric(&lines, 2500), Some("First"));
         assert_eq!(active_lock_lyric(&lines, 5000), Some("Second"));

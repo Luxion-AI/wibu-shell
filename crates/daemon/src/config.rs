@@ -129,6 +129,7 @@ pub fn parse_toml_str(raw: &str) -> ShellConfig {
                 }
             }
             "bt_connect_toast" => cfg.bt_connect_toast = parse_bool(val),
+            "welcome_seen" => cfg.welcome_seen = parse_bool(val),
             _ => {}
         }
     }
@@ -197,7 +198,8 @@ lock_style = \"{}\"\n\n\
 [alerts]\n\
 battery_low_pct = {}\n\
 thermal_warn_c = {}\n\
-bt_connect_toast = {}\n\n\
+bt_connect_toast = {}\n\
+welcome_seen = {}\n\n\
 [repo]\n\
 url = \"{}\"\n\
 local_dir = \"{}\"\n",
@@ -229,6 +231,7 @@ local_dir = \"{}\"\n",
         cfg.battery_low_pct,
         cfg.thermal_warn_c,
         cfg.bt_connect_toast,
+        cfg.welcome_seen,
         repo_url,
         repo_dir,
     )
@@ -289,6 +292,7 @@ mod tests {
             battery_low_pct: 15,
             thermal_warn_c: 88,
             bt_connect_toast: false,
+            welcome_seen: true,
         };
         let toml = render_toml(&cfg, "https://example.com/repo", "/tmp/repo");
         let parsed = parse_toml_str(&toml);

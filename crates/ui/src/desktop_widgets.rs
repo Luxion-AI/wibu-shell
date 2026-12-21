@@ -6,7 +6,7 @@
 //! In Edit Mode, promotes to `Layer::Overlay` with a 16px snap-to-grid canvas, live drag-and-drop,
 //! resize controls, 25-step Undo stack, and built-in/custom layout presets.
 
-use crate::config::local_clock_formatted;
+use crate::config::{local_calendar_info_offset, local_clock_formatted};
 use crate::desktop_info::DesktopExtras;
 use crate::lyrics_hud::active_lyric_index;
 use crate::sekai::{
@@ -35,6 +35,7 @@ pub const GRID_SNAP: f32 = 16.0;
 const MAX_UNDO: usize = 25;
 pub const TODO_INPUT_ID: &str = "wibu-desktop-todo-input";
 pub const NOTE_INPUT_ID: &str = "wibu-desktop-note-input";
+pub const EVENT_INPUT_ID: &str = "wibu-desktop-event-input";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,16 +46,22 @@ pub enum WidgetKind {
     Profile,
     Lyrics,
     Visualizer,
+    Calendar,
+    Photo,
+    Palette,
 }
 
 impl WidgetKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::Clock,
         Self::Todo,
         Self::Notes,
         Self::Profile,
         Self::Lyrics,
         Self::Visualizer,
+        Self::Calendar,
+        Self::Photo,
+        Self::Palette,
     ];
 
     pub fn label(self) -> &'static str {
@@ -65,6 +72,9 @@ impl WidgetKind {
             Self::Profile => "Profile",
             Self::Lyrics => "Lyrics",
             Self::Visualizer => "Visualizer",
+            Self::Calendar => "Calendar",
+            Self::Photo => "Photo",
+            Self::Palette => "Palette",
         }
     }
 
@@ -76,6 +86,9 @@ impl WidgetKind {
             Self::Profile => "\u{e853}",
             Self::Lyrics => "\u{e05f}",
             Self::Visualizer => "\u{e01d}",
+            Self::Calendar => "\u{e935}",
+            Self::Photo => "\u{e410}",
+            Self::Palette => "\u{e40a}",
         }
     }
 
@@ -87,6 +100,9 @@ impl WidgetKind {
             Self::Profile => (288.0, 192.0),
             Self::Lyrics => (320.0, 160.0),
             Self::Visualizer => (448.0, 144.0),
+            Self::Calendar => (288.0, 256.0),
+            Self::Photo => (256.0, 272.0),
+            Self::Palette => (288.0, 160.0),
         }
     }
 }
@@ -98,10 +114,19 @@ pub enum VizStyle {
     Bars,
     Ring,
     Scope,
+    Aurora,
+    Ribbons,
 }
 
 impl VizStyle {
-    pub const ALL: [Self; 4] = [Self::Tide, Self::Bars, Self::Ring, Self::Scope];
+    pub const ALL: [Self; 6] = [
+        Self::Tide,
+        Self::Bars,
+        Self::Ring,
+        Self::Scope,
+        Self::Aurora,
+        Self::Ribbons,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -109,6 +134,8 @@ impl VizStyle {
             Self::Bars => "Bars",
             Self::Ring => "Ring",
             Self::Scope => "Scope",
+            Self::Aurora => "Aurora",
+            Self::Ribbons => "Ribbons",
         }
     }
 
@@ -117,7 +144,9 @@ impl VizStyle {
             Self::Tide => Self::Bars,
             Self::Bars => Self::Ring,
             Self::Ring => Self::Scope,
-            Self::Scope => Self::Tide,
+            Self::Scope => Self::Aurora,
+            Self::Aurora => Self::Ribbons,
+            Self::Ribbons => Self::Tide,
         }
     }
 }
@@ -183,6 +212,13 @@ pub struct StickyNote {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DesktopEvent {
+    pub id: u64,
+    pub date: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct DesktopWidgetsData {
     pub widgets: Vec<WidgetLayout>,
@@ -190,6 +226,9 @@ pub struct DesktopWidgetsData {
     pub todos: Vec<TodoEntry>,
     pub notes: Vec<StickyNote>,
     pub active_note: usize,
+    pub events: Vec<DesktopEvent>,
+    pub photo_path: String,
+    pub photo_caption: String,
     pub custom_preset: Option<Vec<WidgetLayout>>,
     pub next_id: u64,
 }
@@ -226,8 +265,15 @@ impl Default for DesktopWidgetsData {
                 },
             ],
             active_note: 0,
+            events: vec![DesktopEvent {
+                id: 30,
+                date: "Hari ini".into(),
+                title: "Eksplorasi Wibu-Shell Beyond".into(),
+            }],
+            photo_path: String::new(),
+            photo_caption: "Wibu Scrapbook".into(),
             custom_preset: None,
-            next_id: 20,
+            next_id: 40,
         }
     }
 }
@@ -241,6 +287,9 @@ pub fn preset_layouts(preset: LayoutPreset) -> Vec<WidgetLayout> {
             WidgetLayout { kind: WidgetKind::Profile, enabled: true, x: 1520.0, y: 80.0, w: 320.0, h: 208.0 },
             WidgetLayout { kind: WidgetKind::Lyrics, enabled: true, x: 1440.0, y: 560.0, w: 400.0, h: 208.0 },
             WidgetLayout { kind: WidgetKind::Visualizer, enabled: true, x: 448.0, y: 800.0, w: 1024.0, h: 208.0 },
+            WidgetLayout { kind: WidgetKind::Calendar, enabled: false, x: 1520.0, y: 304.0, w: 320.0, h: 256.0 },
+            WidgetLayout { kind: WidgetKind::Photo, enabled: false, x: 432.0, y: 80.0, w: 272.0, h: 288.0 },
+            WidgetLayout { kind: WidgetKind::Palette, enabled: false, x: 432.0, y: 384.0, w: 304.0, h: 160.0 },
         ],
         LayoutPreset::Minimal => vec![
             WidgetLayout { kind: WidgetKind::Clock, enabled: true, x: 80.0, y: 80.0, w: 320.0, h: 176.0 },
@@ -249,6 +298,9 @@ pub fn preset_layouts(preset: LayoutPreset) -> Vec<WidgetLayout> {
             WidgetLayout { kind: WidgetKind::Profile, enabled: true, x: 1520.0, y: 80.0, w: 320.0, h: 208.0 },
             WidgetLayout { kind: WidgetKind::Lyrics, enabled: false, x: 1440.0, y: 560.0, w: 400.0, h: 208.0 },
             WidgetLayout { kind: WidgetKind::Visualizer, enabled: true, x: 464.0, y: 832.0, w: 992.0, h: 176.0 },
+            WidgetLayout { kind: WidgetKind::Calendar, enabled: false, x: 1520.0, y: 304.0, w: 320.0, h: 256.0 },
+            WidgetLayout { kind: WidgetKind::Photo, enabled: false, x: 432.0, y: 80.0, w: 272.0, h: 288.0 },
+            WidgetLayout { kind: WidgetKind::Palette, enabled: false, x: 432.0, y: 384.0, w: 304.0, h: 160.0 },
         ],
         LayoutPreset::Audiophile => vec![
             WidgetLayout { kind: WidgetKind::Clock, enabled: true, x: 80.0, y: 80.0, w: 320.0, h: 176.0 },
@@ -257,6 +309,9 @@ pub fn preset_layouts(preset: LayoutPreset) -> Vec<WidgetLayout> {
             WidgetLayout { kind: WidgetKind::Profile, enabled: true, x: 80.0, y: 272.0, w: 320.0, h: 208.0 },
             WidgetLayout { kind: WidgetKind::Lyrics, enabled: true, x: 1424.0, y: 80.0, w: 416.0, h: 224.0 },
             WidgetLayout { kind: WidgetKind::Visualizer, enabled: true, x: 384.0, y: 768.0, w: 1152.0, h: 240.0 },
+            WidgetLayout { kind: WidgetKind::Calendar, enabled: false, x: 1520.0, y: 320.0, w: 320.0, h: 256.0 },
+            WidgetLayout { kind: WidgetKind::Photo, enabled: false, x: 432.0, y: 80.0, w: 272.0, h: 288.0 },
+            WidgetLayout { kind: WidgetKind::Palette, enabled: true, x: 1520.0, y: 320.0, w: 320.0, h: 160.0 },
         ],
     }
 }
@@ -288,6 +343,12 @@ pub enum DesktopMsg {
     // Lyrics quick interactions
     LyricsTogglePlay,
     LyricsNudge(i32),
+    // Calendar events, Polaroid photo & Palette swatch interactions
+    EventDraftChanged(String),
+    EventAdd,
+    EventDelete(u64),
+    CyclePhoto,
+    CopySwatch(String),
 }
 
 #[derive(Debug, Clone)]
@@ -304,6 +365,8 @@ pub struct DesktopWidgetsState {
     pub edit_mode: bool,
     pub selected: Option<WidgetKind>,
     pub todo_draft: String,
+    pub event_draft: String,
+    pub photo_handle: Option<(String, image::Handle)>,
     pub status_hint: Option<String>,
     pub phase: f32,
     undo_stack: Vec<Vec<WidgetLayout>>,
@@ -405,15 +468,42 @@ impl DesktopWidgetsState {
             })
             .unwrap_or_default();
 
-        Self {
+        let mut st = Self {
             data,
             edit_mode: false,
             selected: None,
             todo_draft: String::new(),
+            event_draft: String::new(),
+            photo_handle: None,
             status_hint: None,
             phase: 0.0,
             undo_stack: Vec::new(),
             dragging: None,
+        };
+        st.ensure_photo_handle();
+        st
+    }
+
+    fn ensure_photo_handle(&mut self) {
+        if self.data.photo_path.is_empty()
+            && let Some(first) = scan_local_photos().into_iter().next()
+        {
+            self.data.photo_path = first;
+        }
+        let target = self.data.photo_path.clone();
+        if target.is_empty() {
+            self.photo_handle = None;
+            return;
+        }
+        if self
+            .photo_handle
+            .as_ref()
+            .is_some_and(|(p, _)| p == &target)
+        {
+            return;
+        }
+        if std::path::Path::new(&target).is_file() {
+            self.photo_handle = Some((target.clone(), image::Handle::from_path(target)));
         }
     }
 
@@ -664,6 +754,66 @@ impl DesktopWidgetsState {
                 }
                 false
             }
+            DesktopMsg::EventDraftChanged(s) => {
+                self.event_draft = s;
+                false
+            }
+            DesktopMsg::EventAdd => {
+                let trimmed = self.event_draft.trim().to_string();
+                if !trimmed.is_empty() {
+                    let cal = local_calendar_info_offset(0);
+                    let id = self.data.next_id;
+                    self.data.next_id += 1;
+                    self.data.events.insert(
+                        0,
+                        DesktopEvent {
+                            id,
+                            date: format!("{} {}", cal.today_num, &cal.month_name[..3.min(cal.month_name.len())]),
+                            title: trimmed,
+                        },
+                    );
+                    self.data.events.truncate(10);
+                    self.event_draft.clear();
+                    self.save();
+                    return true;
+                }
+                false
+            }
+            DesktopMsg::EventDelete(id) => {
+                let before = self.data.events.len();
+                self.data.events.retain(|e| e.id != id);
+                if self.data.events.len() != before {
+                    self.save();
+                    return true;
+                }
+                false
+            }
+            DesktopMsg::CyclePhoto => {
+                let photos = scan_local_photos();
+                if !photos.is_empty() {
+                    let cur_idx = photos
+                        .iter()
+                        .position(|p| p == &self.data.photo_path)
+                        .unwrap_or(0);
+                    let next = &photos[(cur_idx + 1) % photos.len()];
+                    self.data.photo_path = next.clone();
+                    if let Some(stem) = std::path::Path::new(next)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                    {
+                        self.data.photo_caption = stem.replace(['_', '-'], " ");
+                    }
+                    self.ensure_photo_handle();
+                    self.save();
+                    return true;
+                }
+                false
+            }
+            DesktopMsg::CopySwatch(hex) => {
+                crate::clipboard_studio::copy_text_to_clipboard(&hex);
+                self.status_hint = Some(format!("Warna {hex} disalin ke clipboard"));
+                false
+            }
             DesktopMsg::ToggleAutoSuspend
             | DesktopMsg::LyricsTogglePlay
             | DesktopMsg::LyricsNudge(_) => false,
@@ -751,6 +901,9 @@ impl DesktopWidgetsState {
                 WidgetKind::Visualizer => {
                     self.view_visualizer(c, extras, spectrum_bars, spectrum_peaks)
                 }
+                WidgetKind::Calendar => self.view_calendar(c),
+                WidgetKind::Photo => self.view_photo(c),
+                WidgetKind::Palette => self.view_palette(c, palette),
             };
 
             let wrapped = if self.edit_mode {
@@ -1639,14 +1792,32 @@ impl DesktopWidgetsState {
                 .and_then(|i| lyrics.lines.get(i + 1))
                 .map(|l| truncate_s(&l.text, 44))
                 .unwrap_or_default();
+            let act_line_el: Element<'a, DesktopMsg> = match cur.and_then(|i| lyrics.lines.get(i)) {
+                Some(line) if !line.words.is_empty() => {
+                    let mut wr = row![].spacing(0).align_y(Alignment::Center);
+                    let mut used = 0usize;
+                    for w in &line.words {
+                        if used >= 38 {
+                            break;
+                        }
+                        used += w.text.chars().count();
+                        let col = if media_pos_ms >= w.start_ms as i64 {
+                            c.on_accent
+                        } else {
+                            Color { a: 0.48, ..c.on_accent }
+                        };
+                        wr = wr.push(text(w.text.as_str()).font(BOLD_FONT).size(13.5).color(col));
+                    }
+                    wr.into()
+                }
+                _ => text(act_l).font(BOLD_FONT).size(13.5).color(c.on_accent).into(),
+            };
             column![
                 text(prev_l)
                     .font(MED_FONT)
                     .size(10.5)
                     .color(Color { a: 0.62, ..c.ink_sub }),
-                container(
-                    text(act_l).font(BOLD_FONT).size(13.5).color(c.on_accent),
-                )
+                container(act_line_el)
                 .width(Length::Fill)
                 .padding([5, 9])
                 .style(move |_| container::Style {
@@ -1710,7 +1881,271 @@ impl DesktopWidgetsState {
     }
 
     // -----------------------------------------------------------------------
-    // 6. Desktop PipeWire 2048-pt FFT Audio Visualizer (Tide / Bars / Ring / Scope)
+    // 7. Calendar + Local Events Widget
+    // -----------------------------------------------------------------------
+    fn view_calendar<'a>(&'a self, c: SekaiPalette) -> Element<'a, DesktopMsg> {
+        let cal = local_calendar_info_offset(0);
+        let hdr = row![
+            sekai_diamond(7.0, c.accent_mint, Color::TRANSPARENT),
+            text(format!("{} {}", cal.month_name, cal.year))
+                .font(BOLD_FONT)
+                .size(12.0)
+                .color(c.ink),
+            Space::new().width(Length::Fill),
+            text(format!("W{}", cal.week_num))
+                .font(BOLD_FONT)
+                .size(9.5)
+                .color(c.accent_cyan),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let mut days_hdr = row![].spacing(2).width(Length::Fill);
+        for d in ["M", "T", "W", "T", "F", "S", "S"] {
+            days_hdr = days_hdr.push(
+                container(text(d).font(BOLD_FONT).size(8.8).color(c.ink_sub))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
+            );
+        }
+
+        let mut grid = column![days_hdr].spacing(2).width(Length::Fill);
+        let lead = cal.first_weekday_mon0 as usize;
+        let total = cal.days_in_month as usize;
+        let mut cell_idx = 0usize;
+        for _week in 0..6 {
+            if cell_idx >= lead + total {
+                break;
+            }
+            let mut wr = row![].spacing(2).width(Length::Fill);
+            for _col in 0..7 {
+                let day_num = if cell_idx >= lead && cell_idx < lead + total {
+                    Some((cell_idx - lead + 1) as u32)
+                } else {
+                    None
+                };
+                cell_idx += 1;
+                let is_today = day_num == Some(cal.today_num);
+                let cell_el: Element<'a, DesktopMsg> = match day_num {
+                    Some(d) => container(
+                        text(format!("{d}"))
+                            .font(if is_today { BOLD_FONT } else { MED_FONT })
+                            .size(9.5)
+                            .color(if is_today { c.on_accent } else { c.ink }),
+                    )
+                    .width(Length::Fill)
+                    .padding([2, 0])
+                    .center_x(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: if is_today {
+                            Some(Background::Color(c.accent_mint))
+                        } else {
+                            None
+                        },
+                        border: Border {
+                            radius: 5.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .into(),
+                    None => Space::new().width(Length::Fill).into(),
+                };
+                wr = wr.push(cell_el);
+            }
+            grid = grid.push(wr);
+        }
+
+        let mut ev_col = column![].spacing(3).width(Length::Fill);
+        for ev in self.data.events.iter().take(3) {
+            let id = ev.id;
+            ev_col = ev_col.push(
+                row![
+                    container(text(ev.date.as_str()).font(BOLD_FONT).size(8.2).color(c.on_accent))
+                        .padding([1, 5])
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c.accent_cyan)),
+                            border: Border {
+                                radius: 5.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                    text(truncate_s(&ev.title, 24))
+                        .font(MED_FONT)
+                        .size(9.8)
+                        .color(c.ink)
+                        .width(Length::Fill),
+                    button(text("\u{e5cd}").font(MS_FONT).size(11.0).color(c.ink_sub))
+                        .padding([0, 3])
+                        .on_press(DesktopMsg::EventDelete(id))
+                        .style(|_, _| button::Style::default()),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        let add_row = row![
+            text_input("Tambah agenda...", &self.event_draft)
+                .id(EVENT_INPUT_ID)
+                .on_input(DesktopMsg::EventDraftChanged)
+                .on_submit(DesktopMsg::EventAdd)
+                .size(10.0)
+                .padding([4, 7])
+                .width(Length::Fill),
+            toolbar_chip("+", true, c, DesktopMsg::EventAdd),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+
+        desktop_card(column![hdr, grid, ev_col, add_row].spacing(6).into(), c)
+    }
+
+    // -----------------------------------------------------------------------
+    // 8. Polaroid / Framed Photo Widget
+    // -----------------------------------------------------------------------
+    fn view_photo<'a>(&'a self, c: SekaiPalette) -> Element<'a, DesktopMsg> {
+        let img_box: Element<'a, DesktopMsg> = if let Some((_, h)) = &self.photo_handle {
+            container(
+                image(h.clone())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(ContentFit::Cover),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true)
+            .style(move |_| container::Style {
+                border: Border {
+                    color: c.ring_white,
+                    width: 2.0,
+                    radius: 11.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+        } else {
+            container(
+                column![
+                    text("\u{e410}").font(MS_FONT).size(28.0).color(c.accent_mint),
+                    text("Taruh foto di ~/Pictures")
+                        .font(MED_FONT)
+                        .size(10.0)
+                        .color(c.ink_sub),
+                ]
+                .spacing(4)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.surface_hover)),
+                border: Border {
+                    color: c.surface_divider,
+                    width: 1.2,
+                    radius: 11.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+        };
+
+        let cap = if self.data.photo_caption.trim().is_empty() {
+            "Polaroid Frame"
+        } else {
+            self.data.photo_caption.as_str()
+        };
+        let footer = row![
+            sekai_diamond(6.0, c.pink, Color::TRANSPARENT),
+            text(truncate_s(cap, 20))
+                .font(BOLD_FONT)
+                .size(10.5)
+                .color(c.ink)
+                .width(Length::Fill),
+            toolbar_chip("Ganti", false, c, DesktopMsg::CyclePhoto),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center);
+
+        desktop_card(column![img_box, footer].spacing(8).into(), c)
+    }
+
+    // -----------------------------------------------------------------------
+    // 9. Active Theme Palette Swatch Card Widget (1-click Copy HEX)
+    // -----------------------------------------------------------------------
+    fn view_palette<'a>(
+        &'a self,
+        c: SekaiPalette,
+        palette: &'a ThemePalette,
+    ) -> Element<'a, DesktopMsg> {
+        let swatches = [
+            ("PRI", palette.primary.as_str(), c.accent_cyan),
+            ("MNT", palette.light_accent.as_str(), c.accent_mint),
+            ("TER", palette.tertiary.as_str(), c.accent_alt),
+            ("SRF", palette.surface.as_str(), c.surface_hover),
+            ("BDR", palette.sticker_border.as_str(), c.line),
+        ];
+
+        let hdr = row![
+            sekai_diamond(7.0, c.accent_mint, Color::TRANSPARENT),
+            text(format!(
+                "PALETTE · {}",
+                palette.theme_preset.to_ascii_uppercase()
+            ))
+            .font(BOLD_FONT)
+            .size(10.5)
+            .color(c.ink),
+            Space::new().width(Length::Fill),
+            text("Klik salin HEX")
+                .font(MED_FONT)
+                .size(9.0)
+                .color(c.ink_sub),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let mut sw_row = row![].spacing(6).width(Length::Fill).height(Length::Fill);
+        for (lbl, hex, col) in swatches {
+            let hex_s = hex.to_ascii_uppercase();
+            let chip = button(
+                column![
+                    container(Space::new().width(Length::Fill).height(Length::Fill))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(col)),
+                            border: Border {
+                                color: c.ring_white,
+                                width: 1.4,
+                                radius: 9.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                    text(lbl).font(BOLD_FONT).size(8.5).color(c.ink),
+                    text(truncate_s(&hex_s, 7))
+                        .font(MED_FONT)
+                        .size(7.8)
+                        .color(c.ink_sub),
+                ]
+                .spacing(2)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(2)
+            .on_press(DesktopMsg::CopySwatch(hex_s))
+            .style(|_, _| button::Style::default());
+            sw_row = sw_row.push(chip);
+        }
+
+        desktop_card(column![hdr, sw_row].spacing(7).into(), c)
+    }
+
+    // -----------------------------------------------------------------------
+    // 6. Desktop PipeWire 2048-pt FFT Audio Visualizer (Tide/Bars/Ring/Scope/Aurora/Ribbons)
     // -----------------------------------------------------------------------
     fn view_visualizer<'a>(
         &'a self,
@@ -2251,10 +2686,122 @@ impl canvas::Program<DesktopMsg> for DesktopVizCanvas {
                         .with_width(2.4),
                 );
             }
+            VizStyle::Aurora => {
+                // Flowing translucent multi-layer silk aurora curtains across 32 FFT bars
+                let curtains = [
+                    (0.0_f32, 0.95_f32, self.c.accent_mint),
+                    (1.7_f32, 0.78_f32, self.c.accent_cyan),
+                    (3.1_f32, 0.65_f32, self.c.pink),
+                ];
+                let cols = 28usize;
+                let step_x = inner_w / (cols as f32);
+                for (shift, amp, col) in curtains {
+                    for i in 0..cols {
+                        let frac = i as f32 / (cols as f32);
+                        let src = (i * NUM_BARS) / cols;
+                        let lv = bars[src];
+                        let sway = (self.phase * 0.9 + frac * 7.5 + shift).sin() * 10.0;
+                        let x = pad_x + (i as f32) * step_x + sway * 0.4;
+                        let h_band = (lv * amp * inner_h * 0.96 + 14.0).clamp(12.0, inner_h);
+                        let y_top = (h - 14.0 - h_band).clamp(pad_y, h - 18.0);
+                        let grad = canvas::gradient::Linear::new(
+                            Point::new(x, y_top),
+                            Point::new(x, h - 12.0),
+                        )
+                        .add_stop(0.0, Color { a: 0.04, ..col })
+                        .add_stop(0.35, Color { a: 0.46, ..col })
+                        .add_stop(0.85, Color { a: 0.22, ..col })
+                        .add_stop(1.0, Color { a: 0.0, ..col });
+                        frame.fill(
+                            &Path::rounded_rectangle(
+                                Point::new(x, y_top),
+                                Size::new((step_x * 1.45).max(8.0), h - 12.0 - y_top),
+                                6.0.into(),
+                            ),
+                            grad,
+                        );
+                    }
+                }
+            }
+            VizStyle::Ribbons => {
+                // 3 intertwined harmonic glowing sine ribbons driven by bass/mid/treble energy
+                let bass: f32 = bars.iter().take(6).sum::<f32>() / 6.0;
+                let mid: f32 = bars.iter().skip(6).take(12).sum::<f32>() / 12.0;
+                let high: f32 = bars.iter().skip(18).sum::<f32>() / (NUM_BARS.saturating_sub(18).max(1) as f32);
+                let mid_y = h * 0.54;
+                let ribbons = [
+                    (bass, 2.2_f32, 0.0_f32, 3.2_f32, self.c.accent_mint),
+                    (mid, 3.6_f32, 1.4_f32, 2.6_f32, self.c.accent_cyan),
+                    (high, 5.1_f32, 2.8_f32, 2.1_f32, self.c.pink),
+                ];
+                let samples = 64usize;
+                for (energy, freq, ph, width, col) in ribbons {
+                    let path = Path::new(|b| {
+                        for i in 0..=samples {
+                            let frac = i as f32 / (samples as f32);
+                            let env = (frac * std::f32::consts::PI).sin().powf(0.8);
+                            let bin = ((frac * (NUM_BARS - 1) as f32).round() as usize).min(NUM_BARS - 1);
+                            let local = (bars[bin] * 0.55 + energy * 0.45).max(0.08);
+                            let y = mid_y
+                                + (frac * freq * TAU + self.phase * 2.1 + ph).sin()
+                                    * local
+                                    * env
+                                    * (inner_h * 0.46);
+                            let x = pad_x + frac * inner_w;
+                            if i == 0 {
+                                b.move_to(Point::new(x, y));
+                            } else {
+                                b.line_to(Point::new(x, y));
+                            }
+                        }
+                    });
+                    frame.stroke(
+                        &path,
+                        Stroke::default()
+                            .with_color(Color { a: 0.28, ..col })
+                            .with_width(width * 2.8),
+                    );
+                    frame.stroke(
+                        &path,
+                        Stroke::default().with_color(col).with_width(width),
+                    );
+                }
+            }
         }
 
         vec![frame.into_geometry()]
     }
+}
+
+fn scan_local_photos() -> Vec<String> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let mut out = Vec::new();
+    for rel in ["Pictures/Wallpapers", "Pictures"] {
+        let dir = home.join(rel);
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.is_file()
+                    && p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                        matches!(
+                            e.to_ascii_lowercase().as_str(),
+                            "png" | "jpg" | "jpeg" | "webp"
+                        )
+                    })
+                {
+                    out.push(p.to_string_lossy().to_string());
+                    if out.len() >= 24 {
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 #[cfg(test)]
@@ -2268,11 +2815,18 @@ mod tests {
             edit_mode: true,
             selected: None,
             todo_draft: String::new(),
+            event_draft: String::new(),
+            photo_handle: None,
             status_hint: None,
             phase: 0.0,
             undo_stack: Vec::new(),
             dragging: None,
         };
+        assert_eq!(WidgetKind::ALL.len(), 9);
+        assert_eq!(VizStyle::ALL.len(), 6);
+        assert_eq!(VizStyle::Scope.next(), VizStyle::Aurora);
+        assert_eq!(VizStyle::Aurora.next(), VizStyle::Ribbons);
+        assert_eq!(VizStyle::Ribbons.next(), VizStyle::Tide);
         assert_eq!(snap_grid(23.0), 16.0);
         assert_eq!(snap_grid(25.0), 32.0);
         assert!(st.is_enabled(WidgetKind::Todo));
@@ -2295,6 +2849,8 @@ mod tests {
             edit_mode: false,
             selected: None,
             todo_draft: "Test task Wave C".into(),
+            event_draft: "Rilis Wibu-Shell".into(),
+            photo_handle: None,
             status_hint: None,
             phase: 0.0,
             undo_stack: Vec::new(),
@@ -2308,6 +2864,13 @@ mod tests {
         assert!(st.data.todos[0].done);
         assert!(st.handle_msg(DesktopMsg::TodoDelete(new_id)));
         assert_eq!(st.data.todos.len(), orig_todos);
+
+        let orig_ev = st.data.events.len();
+        assert!(st.handle_msg(DesktopMsg::EventAdd));
+        assert_eq!(st.data.events.len(), orig_ev + 1);
+        let ev_id = st.data.events[0].id;
+        assert!(st.handle_msg(DesktopMsg::EventDelete(ev_id)));
+        assert_eq!(st.data.events.len(), orig_ev);
 
         let orig_notes = st.data.notes.len();
         assert!(st.handle_msg(DesktopMsg::NoteAdd));

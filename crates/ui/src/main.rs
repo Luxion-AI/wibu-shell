@@ -37,6 +37,7 @@ mod sys_monitor;
 mod theme;
 mod transition_fx;
 mod wallpaper_studio;
+mod welcome_tour;
 mod window_switcher;
 
 use config::{ActiveAppIcon, UiConfig, load_ui_config};

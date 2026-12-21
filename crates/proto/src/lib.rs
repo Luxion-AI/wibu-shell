@@ -500,9 +500,18 @@ pub struct PackageUpdate {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LyricWord {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LyricLine {
     pub time_ms: u64,
     pub text: String,
+    #[serde(default)]
+    pub words: Vec<LyricWord>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -585,6 +594,7 @@ pub struct ShellConfig {
     pub battery_low_pct: u8,
     pub thermal_warn_c: u8,
     pub bt_connect_toast: bool,
+    pub welcome_seen: bool,
 }
 
 impl Default for ShellConfig {
@@ -624,6 +634,7 @@ impl Default for ShellConfig {
             battery_low_pct: 20,
             thermal_warn_c: 92,
             bt_connect_toast: true,
+            welcome_seen: false,
         }
     }
 }
@@ -929,6 +940,7 @@ mod tests {
             lines: vec![LyricLine {
                 time_ms: 1200,
                 text: "Hello".into(),
+                words: vec![],
             }],
             ..Default::default()
         });

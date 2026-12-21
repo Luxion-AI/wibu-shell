@@ -54,6 +54,7 @@ use crate::wallpaper_studio::{
     CUSTOM_PALETTE_SHUFFLES, WALLHAVEN_SEARCH_ID, WallStudioMsg, WallStudioTab,
     WallpaperStudioState,
 };
+use crate::welcome_tour::{WelcomeMsg, WelcomeTourState};
 use crate::window_switcher::{SwitcherMsg, WindowSwitcherState};
 use crate::{handle_hub_key, handle_launcher_key, handle_power_key, run_desktop_cmd, run_power_action};
 use iced::futures::SinkExt;
@@ -126,6 +127,7 @@ enum DaemonMsg {
     SysMonTick,
     SysKillDone(Result<String, String>),
     OutputsLoaded(Result<Vec<NiriOutputInfo>, String>, Option<String>),
+    Welcome(WelcomeMsg),
     ShazamDone(Result<String, String>),
     Settings(SettingsMsg),
     SettingsCmdDone(String),
@@ -219,6 +221,7 @@ struct WibuUiDaemon {
     color_picker: Option<ColorPickerState>,
     switcher: WindowSwitcherState,
     sys_monitor: SysMonitorState,
+    welcome_tour: WelcomeTourState,
     window_mru: Vec<u64>,
     transition_fx: TransitionFxState,
     osd: OsdState,
@@ -248,6 +251,7 @@ struct WibuUiDaemon {
     picker_id: Option<Id>,
     switcher_id: Option<Id>,
     sysmon_id: Option<Id>,
+    welcome_id: Option<Id>,
     transition_id: Option<Id>,
     osd_id: Option<Id>,
     last_frame_step: Instant,
@@ -281,6 +285,7 @@ struct WibuUiDaemon {
     picker_vis: bool,
     switcher_vis: bool,
     sysmon_vis: bool,
+    welcome_vis: bool,
     transition_vis: bool,
     shift_held: bool,
     power_opened_at: Option<Instant>,
@@ -614,6 +619,7 @@ impl WibuUiDaemon {
                 color_picker: None,
                 switcher: WindowSwitcherState::new(),
                 sys_monitor: SysMonitorState::new(),
+                welcome_tour: WelcomeTourState::new(),
                 window_mru: Vec::new(),
                 transition_fx: TransitionFxState::new(),
                 osd,
@@ -641,6 +647,7 @@ impl WibuUiDaemon {
                 picker_id: None,
                 switcher_id: None,
                 sysmon_id: None,
+                welcome_id: None,
                 transition_id: None,
                 osd_id: None,
                 last_frame_step: Instant::now() - Duration::from_secs(1),
@@ -674,6 +681,7 @@ impl WibuUiDaemon {
                 picker_vis: false,
                 switcher_vis: false,
                 sysmon_vis: false,
+                welcome_vis: false,
                 transition_vis: false,
                 shift_held: false,
                 power_opened_at: None,
@@ -740,6 +748,7 @@ impl WibuUiDaemon {
             || (self.picker_id == Some(id) && self.picker_vis)
             || (self.switcher_id == Some(id) && self.switcher_vis)
             || (self.sysmon_id == Some(id) && self.sysmon_vis)
+            || (self.welcome_id == Some(id) && self.welcome_vis)
             || (self.transition_id == Some(id) && self.transition_vis)
             || (self.osd_id == Some(id) && self.osd_vis)
             || (self.bar_popup_id == Some(id) && self.bar_popup_anim.is_active())
@@ -768,6 +777,7 @@ impl WibuUiDaemon {
             || (self.eq_pad_vis && self.eq_pad.has_active_anim())
             || (self.switcher_vis && self.switcher.has_active_anim())
             || (self.sysmon_vis && self.sys_monitor.has_active_anim())
+            || (self.welcome_vis && self.welcome_tour.has_active_anim())
             || (self.transition_vis && self.transition_fx.is_active())
             || (self.shot_preview_vis && self.shot_preview.has_active_animation())
     }
@@ -797,6 +807,7 @@ impl WibuUiDaemon {
             || self.picker_vis
             || self.switcher_vis
             || self.sysmon_vis
+            || self.welcome_vis
             || (self.desktop_vis && self.desktop_widgets.edit_mode)
             || self.bar_popup_anim.is_active()
             || self.dock.has_popup();
@@ -1143,6 +1154,9 @@ impl WibuUiDaemon {
         }
         if keep != "monitor" && self.sysmon_vis && !self.sys_monitor.is_closing() {
             self.sys_monitor.start_close();
+        }
+        if keep != "welcome" && self.welcome_vis && !self.welcome_tour.is_closing() {
+            self.welcome_tour.start_close();
         }
         if keep != "picker" && self.picker_vis {
             let _ = self.hide_picker();
@@ -1799,6 +1813,34 @@ impl WibuUiDaemon {
     fn hide_sysmon(&mut self) -> Task<DaemonMsg> {
         self.sysmon_vis = false;
         close_overlay(&mut self.sysmon_id)
+    }
+
+    fn hide_welcome(&mut self) -> Task<DaemonMsg> {
+        self.welcome_vis = false;
+        close_overlay(&mut self.welcome_id)
+    }
+
+    fn toggle_welcome(&mut self) -> Task<DaemonMsg> {
+        if self.welcome_vis {
+            if !self.welcome_tour.is_closing() {
+                self.welcome_tour.start_close();
+            }
+            return Task::none();
+        }
+        let close_others = self.close_competing_overlays("welcome");
+        self.welcome_vis = true;
+        self.welcome_tour.start_open();
+        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+        let (id, show) = spawn_overlay(
+            SCRIM_SZ,
+            full_anchor,
+            (0, 0, 0, 0),
+            Layer::Overlay,
+            KeyboardInteractivity::Exclusive,
+            false,
+        );
+        self.welcome_id = Some(id);
+        Task::batch([close_others, show])
     }
 
     fn toggle_sysmon(&mut self) -> Task<DaemonMsg> {
@@ -2618,6 +2660,12 @@ impl WibuUiDaemon {
         {
             tasks.push(self.hide_sysmon());
         }
+        if self.welcome_vis
+            && self.welcome_tour.has_active_anim()
+            && self.welcome_tour.step_anim(now)
+        {
+            tasks.push(self.hide_welcome());
+        }
         if self.transition_vis
             && self.transition_fx.is_active()
             && self.transition_fx.step(now)
@@ -2699,6 +2747,10 @@ impl WibuUiDaemon {
                 if self.sysmon_id == Some(id) && self.sysmon_vis {
                     self.sys_monitor.notify_surface_ready(now);
                     return focus(WidgetId::new(SYSMON_SEARCH_ID));
+                }
+                if self.welcome_id == Some(id) && self.welcome_vis {
+                    self.welcome_tour.notify_surface_ready(now);
+                    return Task::none();
                 }
                 if self.bar_popup_id == Some(id) {
                     self.bar_popup_anim.reset_open_clock(now);
@@ -3092,7 +3144,13 @@ impl WibuUiDaemon {
                             t
                         }
                     }
-                    "keybinds" | "cheatsheet" => self.toggle_keybinds(),
+                    "keybinds" | "cheatsheet" => {
+                        if matches!(title.as_deref(), Some("visual" | "map" | "keyboard")) {
+                            self.keybinds_studio.view_mode =
+                                crate::keybinds_studio::KeybindsViewMode::VisualMap;
+                        }
+                        self.toggle_keybinds()
+                    }
                     "emoji" | "kaomoji" => self.toggle_emoji(),
                     "eqpad" | "eq-pad" => self.toggle_eq_pad(),
                     "picker" | "color-picker" | "colorpicker" => self.open_picker(),
@@ -3101,6 +3159,7 @@ impl WibuUiDaemon {
                         self.toggle_switcher(prev)
                     }
                     "monitor" | "sysmon" | "task-manager" | "tasks" => self.toggle_sysmon(),
+                    "welcome" | "tour" | "onboarding" => self.toggle_welcome(),
                     "transition" => self.trigger_transition(title.as_deref()),
                     "dock-files" => self.open_dock_files_popup(FilesTab::QuickFiles),
                     "dock-shelf" => self.open_dock_files_popup(FilesTab::Shelf),
@@ -3273,6 +3332,7 @@ impl WibuUiDaemon {
                             if self.picker_vis { tasks.push(self.hide_picker()); }
                             if self.switcher_vis { tasks.push(self.hide_switcher()); }
                             if self.sysmon_vis { tasks.push(self.hide_sysmon()); }
+                            if self.welcome_vis { tasks.push(self.hide_welcome()); }
                             if self.osd_vis { tasks.push(self.hide_osd()); }
                             if self.desktop_widgets.edit_mode {
                                 self.desktop_widgets.edit_mode = false;
@@ -3304,6 +3364,7 @@ impl WibuUiDaemon {
                         Some("picker" | "color-picker") if self.picker_vis => tasks.push(self.hide_picker()),
                         Some("switcher" | "alt-tab") if self.switcher_vis => tasks.push(self.hide_switcher()),
                         Some("monitor" | "sysmon") if self.sysmon_vis => tasks.push(self.hide_sysmon()),
+                        Some("welcome" | "tour") if self.welcome_vis => tasks.push(self.hide_welcome()),
                         Some("hud") if self.hud_vis => tasks.push(self.set_hud_visible(false)),
                         Some("lyrics" | "lyric") if self.lyrics_hud_vis => {
                             tasks.push(self.set_lyrics_hud_visible(false))
@@ -3384,6 +3445,9 @@ impl WibuUiDaemon {
                 }
                 if self.sysmon_vis && !self.sys_monitor.is_closing() {
                     self.sys_monitor.start_close();
+                }
+                if self.welcome_vis && !self.welcome_tour.is_closing() {
+                    self.welcome_tour.start_close();
                 }
                 tasks.push(self.sync_scrim());
                 Task::batch(tasks)
@@ -3506,6 +3570,14 @@ impl WibuUiDaemon {
                 }
                 KeybindsMsg::SetFilter(f) => {
                     self.keybinds_studio.filter = f;
+                    Task::none()
+                }
+                KeybindsMsg::SetViewMode(m) => {
+                    self.keybinds_studio.view_mode = m;
+                    Task::none()
+                }
+                KeybindsMsg::SelectVisualKey(k) => {
+                    self.keybinds_studio.selected_key = k;
                     Task::none()
                 }
                 KeybindsMsg::RunBind(idx) => {
@@ -3853,6 +3925,80 @@ impl WibuUiDaemon {
                 }
                 Task::none()
             }
+            DaemonMsg::Welcome(msg) => match msg {
+                WelcomeMsg::Noop => Task::none(),
+                WelcomeMsg::Close => {
+                    self.welcome_tour.start_close();
+                    Task::none()
+                }
+                WelcomeMsg::Finish => {
+                    self.welcome_tour.start_close();
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.welcome_seen = true;
+                    self.apply_shell_config(cfg.clone());
+                    Self::save_config_task(cfg)
+                }
+                WelcomeMsg::Next => {
+                    self.welcome_tour.next_slide();
+                    Task::none()
+                }
+                WelcomeMsg::Prev => {
+                    self.welcome_tour.prev_slide();
+                    Task::none()
+                }
+                WelcomeMsg::Goto(i) => {
+                    self.welcome_tour.slide = i.min(crate::welcome_tour::TOTAL_SLIDES - 1);
+                    Task::none()
+                }
+                WelcomeMsg::SetThemeMode(mode) => {
+                    let preset = self.shell_cfg.theme_preset.clone();
+                    let custom = self.shell_cfg.custom_palette.clone();
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.theme_mode = mode.clone();
+                    self.apply_shell_config(cfg.clone());
+                    Task::batch([
+                        Self::save_config_task(cfg),
+                        Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    match rpc(&Request::ThemeSetPreset {
+                                        preset,
+                                        mode,
+                                        custom_colors: Some(custom),
+                                    }) {
+                                        Ok(Response::ThemePalette(p)) => Some(p),
+                                        _ => None,
+                                    }
+                                })
+                                .await
+                                .ok()
+                                .flatten()
+                            },
+                            |opt| match opt {
+                                Some(p) => DaemonMsg::ThemeLoaded(p),
+                                None => DaemonMsg::Noop,
+                            },
+                        ),
+                    ])
+                }
+                WelcomeMsg::OpenWallpaperStudio => {
+                    self.welcome_tour.start_close();
+                    self.toggle_wallpapers_tab(Some(WallStudioTab::Themes))
+                }
+                WelcomeMsg::OpenEqPad => {
+                    self.welcome_tour.start_close();
+                    self.toggle_eq_pad()
+                }
+                WelcomeMsg::OpenDesktopEdit => {
+                    self.welcome_tour.start_close();
+                    self.desktop_widgets.edit_mode = true;
+                    self.sync_desktop_widgets_surface()
+                }
+                WelcomeMsg::OpenSysMonitor => {
+                    self.welcome_tour.start_close();
+                    self.toggle_sysmon()
+                }
+            },
             DaemonMsg::ShazamDone(res) => {
                 self.shazam_busy = false;
                 match res {
@@ -4374,6 +4520,10 @@ impl WibuUiDaemon {
                 SettingsMsg::OpenColorPicker => {
                     self.settings_studio.start_close();
                     self.open_picker()
+                }
+                SettingsMsg::OpenWelcomeTour => {
+                    self.settings_studio.start_close();
+                    self.toggle_welcome()
                 }
                 SettingsMsg::ToggleBarKbLayout => {
                     let mut cfg = self.shell_cfg.clone();
@@ -6007,6 +6157,27 @@ impl WibuUiDaemon {
                         }
                         return Task::none();
                     }
+                    if self.welcome_vis {
+                        match key.as_ref() {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                self.welcome_tour.start_close();
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowRight) => {
+                                self.welcome_tour.next_slide();
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
+                                self.welcome_tour.prev_slide();
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Enter) => {
+                                if self.welcome_tour.slide + 1 >= crate::welcome_tour::TOTAL_SLIDES {
+                                    return self.update(DaemonMsg::Welcome(WelcomeMsg::Finish));
+                                }
+                                self.welcome_tour.next_slide();
+                            }
+                            _ => {}
+                        }
+                        return Task::none();
+                    }
                     if self.eq_pad_vis {
                         match key.as_ref() {
                             keyboard::Key::Named(keyboard::key::Named::Escape) => {
@@ -6122,6 +6293,7 @@ impl WibuUiDaemon {
                                         "a" => Some(ShotAction::Annotate),
                                         "t" | "x" => Some(ShotAction::Ocr),
                                         "q" => Some(ShotAction::Qr),
+                                        "v" => Some(ShotAction::VisualSearch),
                                         "r" if modifiers.shift() => Some(ShotAction::RecordAudio),
                                         "r" => Some(ShotAction::Record),
                                         "m" => Some(ShotAction::RecordAudio),
@@ -7666,6 +7838,10 @@ impl WibuUiDaemon {
             self.switcher.view(&self.palette).map(DaemonMsg::Switcher)
         } else if self.sysmon_id == Some(id) && self.sysmon_vis {
             self.sys_monitor.view(&self.palette).map(DaemonMsg::SysMon)
+        } else if self.welcome_id == Some(id) && self.welcome_vis {
+            self.welcome_tour
+                .view(&self.palette)
+                .map(DaemonMsg::Welcome)
         } else if self.transition_id == Some(id) && self.transition_vis {
             self.transition_fx.view(&self.palette)
         } else if self.hud_id == Some(id) && self.hud_vis {

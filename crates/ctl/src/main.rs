@@ -383,10 +383,10 @@ fn usage() -> i32 {
            launcher list | launch <id>\n\
            notify [app] <summary> [body] | notify-list | notify-clear | dnd <on|off>\n\
            osd brightness-up | brightness-down | volume-up | volume-down | volume-mute | mic-mute\n\
-           polkit-demo | polkit-cancel | screenshot [--fullscreen|--save|--annotate|--ocr|--qr|--record]\n\
+           polkit-demo | polkit-cancel | screenshot [--fullscreen|--save|--annotate|--ocr|--qr|--lens|--record]\n\
            pick-color | record | lock | wallpaper\n\
            ui launcher | panel [quick|audio|net|power] | pocket [sub] | clipboard |\n\
-              wallpapers [wallhaven|themes] | settings | hud [on|off] | lyrics [on|off] | desktop [on|off|edit] |\n\
+              wallpapers [wallhaven|themes] | settings [display] | welcome | hud [on|off] | lyrics [on|off] | desktop [on|off|edit] |\n\
               keybinds | emoji | eqpad | switcher [prev] | monitor | picker | transition [style] |\n\
               mc | dock | dock-clipboard | dock-timer | dock-files | dock-shelf |\n\
               bar | bar-media [eq|presets|lyrics] | bar-weather | bar-calendar | bar-battery |\n\
@@ -411,6 +411,7 @@ fn run() -> Result<i32> {
         ["screenshot", "--annotate"] => return run_screenshot(Some("annotate")),
         ["screenshot", "--ocr"] => return run_screenshot(Some("ocr")),
         ["screenshot", "--qr"] => return run_screenshot(Some("qr")),
+        ["screenshot", "--lens"] => return run_screenshot(Some("lens")),
         ["screenshot", "--record"] => return run_screenshot(Some("record")),
         ["osd", kind] => return run_osd_step(kind),
         ["theme", "apply", path] => return run_theme_apply(path),
@@ -761,6 +762,14 @@ fn run() -> Result<i32> {
             },
             false,
         ),
+        ["ui", "keybinds" | "cheatsheet", mode] => (
+            Request::UiShow {
+                panel: "keybinds".into(),
+                title: Some((*mode).into()),
+                value: None,
+            },
+            false,
+        ),
         ["ui", "emoji" | "kaomoji"] => (
             Request::UiShow {
                 panel: "emoji".into(),
@@ -812,6 +821,14 @@ fn run() -> Result<i32> {
         ["ui", "picker" | "color-picker"] => (
             Request::UiShow {
                 panel: "picker".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "welcome" | "tour" | "onboarding"] => (
+            Request::UiShow {
+                panel: "welcome".into(),
                 title: None,
                 value: None,
             },

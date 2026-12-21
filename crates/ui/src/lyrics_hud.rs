@@ -36,6 +36,40 @@ fn truncate_line(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// Renders a lyric line with smooth word-by-word karaoke sweep highlighting when
+/// `line.words` is present, falling back gracefully to clean whole-line highlighting.
+pub fn karaoke_line_widget<'a, M: 'a>(
+    line: &'a LyricLine,
+    pos_ms: i64,
+    size: f32,
+    c: SekaiPalette,
+) -> Element<'a, M> {
+    if line.words.is_empty() {
+        return text(truncate_line(&line.text, 70))
+            .font(BOLD_FONT)
+            .size(size)
+            .color(c.accent_mint)
+            .into();
+    }
+    let mut r = row![].spacing(0).align_y(Alignment::Center);
+    let mut chars_used = 0usize;
+    for w in &line.words {
+        if chars_used >= 68 {
+            break;
+        }
+        chars_used += w.text.chars().count();
+        let col = if pos_ms >= w.end_ms as i64 {
+            c.accent_mint
+        } else if pos_ms >= w.start_ms as i64 {
+            c.yellow
+        } else {
+            Color { a: 0.45, ..c.ink }
+        };
+        r = r.push(text(w.text.as_str()).font(BOLD_FONT).size(size).color(col));
+    }
+    r.into()
+}
+
 /// Renders the transparent bottom-of-screen Floating Desktop Lyrics HUD.
 pub fn view_lyrics_hud<'a, M: 'a>(
     palette: &'a ThemePalette,
@@ -158,12 +192,14 @@ pub fn view_lyrics_hud<'a, M: 'a>(
                     .color(Color { a: 0.56, ..c.ink_sub }),
             );
         }
-        lines_col = lines_col.push(
-            text(active_txt)
+        lines_col = lines_col.push(match cur.and_then(|i| lyrics.lines.get(i)) {
+            Some(line) if !line.words.is_empty() => karaoke_line_widget(line, pos_ms, 19.0, c),
+            _ => text(active_txt)
                 .font(BOLD_FONT)
                 .size(19.0)
-                .color(c.accent_mint),
-        );
+                .color(c.accent_mint)
+                .into(),
+        });
         if !next_txt.is_empty() {
             lines_col = lines_col.push(
                 text(next_txt)
@@ -241,9 +277,9 @@ mod tests {
     #[test]
     fn picks_exact_active_lyric_line_for_timestamp() {
         let lines = vec![
-            LyricLine { time_ms: 1000, text: "A".into() },
-            LyricLine { time_ms: 5000, text: "B".into() },
-            LyricLine { time_ms: 9500, text: "C".into() },
+            LyricLine { time_ms: 1000, text: "A".into(), words: vec![] },
+            LyricLine { time_ms: 5000, text: "B".into(), words: vec![] },
+            LyricLine { time_ms: 9500, text: "C".into(), words: vec![] },
         ];
         assert_eq!(active_lyric_index(&lines, 500), None);
         assert_eq!(active_lyric_index(&lines, 1000), Some(0));
