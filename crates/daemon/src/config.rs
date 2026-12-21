@@ -63,6 +63,8 @@ pub fn parse_toml_str(raw: &str) -> ShellConfig {
             "updates_check_aur" => cfg.updates_check_aur = parse_bool(val),
             "clock_24h" => cfg.clock_24h = parse_bool(val),
             "clock_seconds" => cfg.clock_seconds = parse_bool(val),
+            "desktop_widgets_enabled" => cfg.desktop_widgets_enabled = parse_bool(val),
+            "desktop_auto_suspend" => cfg.desktop_auto_suspend = parse_bool(val),
             "clip_auto_paste" => cfg.clip_auto_paste = parse_bool(val),
             "auto_cinema" => cfg.auto_cinema = parse_bool(val),
             "auto_game" => cfg.auto_game = parse_bool(val),
@@ -157,6 +159,8 @@ bar_show_updates = {}\n\
 updates_check_aur = {}\n\
 clock_24h = {}\n\
 clock_seconds = {}\n\
+desktop_widgets_enabled = {}\n\
+desktop_auto_suspend = {}\n\
 renderer = \"tiny-skia\"\n\n\
 [clipboard]\n\
 clip_auto_paste = {}\n\n\
@@ -188,6 +192,8 @@ local_dir = \"{}\"\n",
         cfg.updates_check_aur,
         cfg.clock_24h,
         cfg.clock_seconds,
+        cfg.desktop_widgets_enabled,
+        cfg.desktop_auto_suspend,
         cfg.clip_auto_paste,
         cfg.auto_cinema,
         cfg.auto_game,
@@ -237,6 +243,8 @@ mod tests {
             updates_check_aur: false,
             clock_24h: false,
             clock_seconds: true,
+            desktop_widgets_enabled: false,
+            desktop_auto_suspend: false,
             clip_auto_paste: false,
             auto_cinema: false,
             auto_game: true,

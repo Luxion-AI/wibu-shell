@@ -10,6 +10,7 @@ use crate::desktop_info::{
     DesktopExtras, gather_extras, gather_extras_for_player, refresh_weather_cache,
     refresh_weather_cache_if_stale,
 };
+use crate::desktop_widgets::{DESKTOP_SZ, DesktopMsg, DesktopWidgetsState, WidgetKind};
 use crate::dock::{
     ClipEntry, DockMsg, DockPopup, DockPosition, DockState, PomoPhase, copy_cliphist_entry,
     delete_cliphist_entry, load_cliphist_sync,
@@ -99,6 +100,8 @@ enum DaemonMsg {
     WallhavenLoaded(WallhavenSearchResult),
     LyricsLoaded(LyricsSnapshot),
     LyricsTick,
+    Desktop(DesktopMsg),
+    DesktopVizTick,
     ShazamDone(Result<String, String>),
     Settings(SettingsMsg),
     SettingsCmdDone(String),
@@ -184,6 +187,7 @@ struct WibuUiDaemon {
     clip_studio: ClipboardStudioState,
     wall_studio: WallpaperStudioState,
     settings_studio: SettingsStudioState,
+    desktop_widgets: DesktopWidgetsState,
     osd: OsdState,
     // Only Top Bar & Dock stay persistent (2 surfaces idle -> 7.5x fewer Vulkan presents!).
     // All 14 on-demand overlays spawn via NewLayerShell at exact size and destroy via RemoveWindow.
@@ -204,6 +208,7 @@ struct WibuUiDaemon {
     settings_id: Option<Id>,
     hud_id: Option<Id>,
     lyrics_hud_id: Option<Id>,
+    desktop_id: Option<Id>,
     osd_id: Option<Id>,
     last_frame_step: Instant,
     launcher_dirty: bool,
@@ -228,6 +233,8 @@ struct WibuUiDaemon {
     settings_vis: bool,
     hud_vis: bool,
     lyrics_hud_vis: bool,
+    desktop_vis: bool,
+    desktop_edit_layer: bool,
     shift_held: bool,
     power_opened_at: Option<Instant>,
     osd_vis: bool,
@@ -552,6 +559,7 @@ impl WibuUiDaemon {
                 clip_studio: ClipboardStudioState::new(),
                 wall_studio: WallpaperStudioState::new(),
                 settings_studio: SettingsStudioState::new(),
+                desktop_widgets: DesktopWidgetsState::load(),
                 osd,
                 bar_id,
                 dock_id,
@@ -570,6 +578,7 @@ impl WibuUiDaemon {
                 settings_id: None,
                 hud_id: None,
                 lyrics_hud_id: None,
+                desktop_id: None,
                 osd_id: None,
                 last_frame_step: Instant::now() - Duration::from_secs(1),
                 launcher_dirty: false,
@@ -594,6 +603,8 @@ impl WibuUiDaemon {
                 settings_vis: false,
                 hud_vis: false,
                 lyrics_hud_vis: false,
+                desktop_vis: false,
+                desktop_edit_layer: false,
                 shift_held: false,
                 power_opened_at: None,
                 osd_vis: false,
@@ -652,6 +663,7 @@ impl WibuUiDaemon {
             || (self.settings_id == Some(id) && self.settings_vis)
             || (self.hud_id == Some(id) && self.hud_vis)
             || (self.lyrics_hud_id == Some(id) && self.lyrics_hud_vis)
+            || (self.desktop_id == Some(id) && self.desktop_vis)
             || (self.osd_id == Some(id) && self.osd_vis)
             || (self.bar_popup_id == Some(id) && self.bar_popup_anim.is_active())
             || (id == self.bar_id && self.bar_vis)
@@ -696,6 +708,7 @@ impl WibuUiDaemon {
             || self.clip_vis
             || self.wall_vis
             || self.settings_vis
+            || (self.desktop_vis && self.desktop_widgets.edit_mode)
             || self.bar_popup_anim.is_active()
             || self.dock.has_popup();
         if has_interactive {
@@ -734,16 +747,26 @@ impl WibuUiDaemon {
         if self.notify_vis && !self.notify.has_active_animation() && self.notify.has_pending_toasts() {
             subs.push(iced::time::every(Duration::from_millis(250)).map(|_| DaemonMsg::NotifyTick));
         }
-        // Live PipeWire FFT spectrum runs ONLY while Now Playing popup is open AND audio is playing (0% idle CPU!)
-        if self.bar_vis
+        // Live PipeWire FFT spectrum runs ONLY while Media Popup OR Desktop Visualizer is visible & playing!
+        let desktop_viz_on =
+            self.desktop_vis && self.desktop_widgets.is_enabled(WidgetKind::Visualizer);
+        if ((self.bar_vis
             && self.bar_popup_anim.is_active()
-            && self.bar_popup_anim.visible() == Some(BarPopup::Media)
+            && self.bar_popup_anim.visible() == Some(BarPopup::Media))
+            || desktop_viz_on)
             && self.extras.media_playing
         {
             subs.push(Subscription::run(live_spectrum_stream).map(DaemonMsg::SpectrumSample));
         }
 
+        if desktop_viz_on && (self.extras.media_playing || self.desktop_widgets.edit_mode) {
+            subs.push(
+                iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::DesktopVizTick),
+            );
+        }
+
         let lyrics_active = self.lyrics_hud_vis
+            || (self.desktop_vis && self.desktop_widgets.is_enabled(WidgetKind::Lyrics))
             || (self.bar_popup_anim.is_active()
                 && self.bar_popup_anim.visible() == Some(BarPopup::Media)
                 && self.media_lyrics_open);
@@ -762,7 +785,13 @@ impl WibuUiDaemon {
             );
         }
 
-        if self.hub_vis || self.bar_vis || self.dock_vis || self.hud_vis || self.lyrics_hud_vis {
+        if self.hub_vis
+            || self.bar_vis
+            || self.dock_vis
+            || self.hud_vis
+            || self.lyrics_hud_vis
+            || self.desktop_vis
+        {
             let hub_secs = if self.hud_vis {
                 2
             } else if self.hub_vis {
@@ -1457,6 +1486,84 @@ impl WibuUiDaemon {
         }
     }
 
+    fn active_workspace_has_windows(&self) -> bool {
+        let active_ws_id = self
+            .niri
+            .workspaces
+            .iter()
+            .find(|w| w.is_focused || w.is_active)
+            .map(|w| w.id);
+        match active_ws_id {
+            Some(ws_id) => self
+                .niri
+                .windows
+                .iter()
+                .any(|win| win.workspace_id == Some(ws_id)),
+            None => !self.niri.windows.is_empty(),
+        }
+    }
+
+    fn sync_desktop_widgets_surface(&mut self) -> Task<DaemonMsg> {
+        let want_edit = self.desktop_widgets.edit_mode;
+        let want_vis = want_edit
+            || (self.shell_cfg.desktop_widgets_enabled
+                && (!self.shell_cfg.desktop_auto_suspend || !self.active_workspace_has_windows()));
+
+        if !want_vis {
+            self.desktop_vis = false;
+            self.desktop_edit_layer = false;
+            return close_overlay(&mut self.desktop_id);
+        }
+
+        let target_layer = if want_edit {
+            Layer::Overlay
+        } else {
+            Layer::Bottom
+        };
+        let target_kbd = if want_edit {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::OnDemand
+        };
+
+        if !self.desktop_vis || self.desktop_id.is_none() {
+            self.desktop_vis = true;
+            self.desktop_edit_layer = want_edit;
+            let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+            let (id, spawn) = spawn_overlay(
+                DESKTOP_SZ,
+                full_anchor,
+                (0, 0, 0, 0),
+                target_layer,
+                target_kbd,
+                false,
+            );
+            self.desktop_id = Some(id);
+            let mut tasks = vec![spawn];
+            if self.desktop_widgets.is_enabled(WidgetKind::Lyrics) {
+                tasks.push(self.maybe_fetch_lyrics(false));
+            }
+            return Task::batch(tasks);
+        }
+
+        if self.desktop_edit_layer != want_edit {
+            self.desktop_edit_layer = want_edit;
+            if let Some(id) = self.desktop_id {
+                return Task::batch([
+                    Task::done(DaemonMsg::LayerChange {
+                        id,
+                        layer: target_layer,
+                    }),
+                    Task::done(DaemonMsg::KeyboardInteractivityChange {
+                        id,
+                        keyboard_interactivity: target_kbd,
+                    }),
+                ]);
+            }
+        }
+        Task::none()
+    }
+
     fn hide_settings(&mut self) -> Task<DaemonMsg> {
         self.settings_vis = false;
         close_overlay(&mut self.settings_id)
@@ -1776,6 +1883,15 @@ impl WibuUiDaemon {
                     value: None,
                 })),
                 "wallpaper" => self.toggle_wallpapers(),
+                "desktop_edit" => {
+                    self.desktop_widgets.edit_mode = true;
+                    let close_others = self.close_competing_overlays("desktop");
+                    Task::batch([close_others, self.sync_desktop_widgets_surface()])
+                }
+                "lyrics" => {
+                    let next = !self.lyrics_hud_vis;
+                    self.set_lyrics_hud_visible(next)
+                }
                 "settings" => self.toggle_settings(),
                 "game_mode" => {
                     let next = !self.modes.game_active;
@@ -2471,6 +2587,32 @@ impl WibuUiDaemon {
                         };
                         self.set_lyrics_hud_visible(target)
                     }
+                    "desktop" | "desktop-edit" => {
+                        if panel == "desktop-edit" || matches!(title.as_deref(), Some("edit")) {
+                            let next = !self.desktop_widgets.edit_mode;
+                            self.desktop_widgets.edit_mode = next;
+                            let mut tasks = Vec::new();
+                            if next {
+                                tasks.push(self.close_competing_overlays("desktop"));
+                            } else {
+                                self.desktop_widgets.save();
+                            }
+                            tasks.push(self.sync_desktop_widgets_surface());
+                            return Task::batch(tasks);
+                        }
+                        let mut cfg = self.shell_cfg.clone();
+                        let next_on = match title.as_deref() {
+                            Some("on" | "true" | "1") => true,
+                            Some("off" | "false" | "0") => false,
+                            _ => !cfg.desktop_widgets_enabled,
+                        };
+                        cfg.desktop_widgets_enabled = next_on;
+                        if !next_on {
+                            self.desktop_widgets.edit_mode = false;
+                        }
+                        self.apply_shell_config(cfg.clone());
+                        Task::batch([Self::save_config_task(cfg), self.sync_desktop_widgets_surface()])
+                    }
                     "settings" | "config" => self.toggle_settings(),
                     "hud" => {
                         let target = match title.as_deref() {
@@ -2636,6 +2778,11 @@ impl WibuUiDaemon {
                             if self.wall_vis { tasks.push(self.hide_wallpapers()); }
                             if self.settings_vis { tasks.push(self.hide_settings()); }
                             if self.osd_vis { tasks.push(self.hide_osd()); }
+                            if self.desktop_widgets.edit_mode {
+                                self.desktop_widgets.edit_mode = false;
+                                self.desktop_widgets.save();
+                                tasks.push(self.sync_desktop_widgets_surface());
+                            }
                             if self.bar_popup_anim.is_active() {
                                 tasks.push(self.handle_view_action(ViewAction::CloseBarPopup));
                             }
@@ -2658,6 +2805,11 @@ impl WibuUiDaemon {
                         Some("hud") if self.hud_vis => tasks.push(self.set_hud_visible(false)),
                         Some("lyrics" | "lyric") if self.lyrics_hud_vis => {
                             tasks.push(self.set_lyrics_hud_visible(false))
+                        }
+                        Some("desktop" | "desktop-edit") => {
+                            self.desktop_widgets.edit_mode = false;
+                            self.desktop_widgets.save();
+                            tasks.push(self.sync_desktop_widgets_surface());
                         }
                         Some("bar") if self.bar_vis => tasks.push(self.hide_bar()),
                         Some("osd") if self.osd_vis => tasks.push(self.hide_osd()),
@@ -2764,10 +2916,12 @@ impl WibuUiDaemon {
             }
             DaemonMsg::ClockTick => Task::none(),
             DaemonMsg::ConfigLoaded(cfg) => {
+                let mut tasks = Vec::new();
                 if self.apply_shell_config(cfg) {
-                    return self.reposition_dock_surface();
+                    tasks.push(self.reposition_dock_surface());
                 }
-                Task::none()
+                tasks.push(self.sync_desktop_widgets_surface());
+                Task::batch(tasks)
             }
             DaemonMsg::SmartModeLoaded(m) => {
                 let want_hud = m.hud_visible;
@@ -2787,6 +2941,38 @@ impl WibuUiDaemon {
                 Task::none()
             }
             DaemonMsg::LyricsTick => Task::none(),
+            DaemonMsg::DesktopVizTick => {
+                self.desktop_widgets.step_phase(0.016);
+                Task::none()
+            }
+            DaemonMsg::Desktop(msg) => match msg {
+                DesktopMsg::ToggleAutoSuspend => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.desktop_auto_suspend = !cfg.desktop_auto_suspend;
+                    self.apply_shell_config(cfg.clone());
+                    self.desktop_widgets.status_hint = Some(if cfg.desktop_auto_suspend {
+                        "Auto-Hide aktif: 0% CPU saat ada window terbuka".into()
+                    } else {
+                        "Always On aktif: widget selalu tampil di wallpaper".into()
+                    });
+                    Task::batch([Self::save_config_task(cfg), self.sync_desktop_widgets_surface()])
+                }
+                DesktopMsg::LyricsTogglePlay => self.handle_view_action(ViewAction::MediaToggle),
+                DesktopMsg::LyricsNudge(d) => {
+                    self.handle_view_action(ViewAction::MediaLyricsNudge(d))
+                }
+                DesktopMsg::ExitEditMode => {
+                    self.desktop_widgets.handle_msg(msg);
+                    self.sync_desktop_widgets_surface()
+                }
+                other => {
+                    self.desktop_widgets.handle_msg(other);
+                    if self.desktop_widgets.is_enabled(WidgetKind::Lyrics) {
+                        return self.maybe_fetch_lyrics(false);
+                    }
+                    Task::none()
+                }
+            },
             DaemonMsg::ShazamDone(res) => {
                 self.shazam_busy = false;
                 match res {
@@ -3365,6 +3551,36 @@ impl WibuUiDaemon {
                         "Click-Through HUD disembunyikan"
                     });
                     Self::set_smart_mode_task(None, None, Some(next))
+                }
+                SettingsMsg::ToggleDesktopWidgets => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.desktop_widgets_enabled = !cfg.desktop_widgets_enabled;
+                    if !cfg.desktop_widgets_enabled {
+                        self.desktop_widgets.edit_mode = false;
+                    }
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio.set_status(if cfg.desktop_widgets_enabled {
+                        "Desktop Scrapbook Widgets diaktifkan"
+                    } else {
+                        "Desktop Scrapbook Widgets dimatikan"
+                    });
+                    Task::batch([Self::save_config_task(cfg), self.sync_desktop_widgets_surface()])
+                }
+                SettingsMsg::ToggleDesktopAutoSuspend => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.desktop_auto_suspend = !cfg.desktop_auto_suspend;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio.set_status(if cfg.desktop_auto_suspend {
+                        "Desktop Focus Auto-Suspend ON (0% CPU saat buka app)"
+                    } else {
+                        "Desktop Widgets Always On di wallpaper"
+                    });
+                    Task::batch([Self::save_config_task(cfg), self.sync_desktop_widgets_surface()])
+                }
+                SettingsMsg::OpenDesktopEdit => {
+                    self.settings_studio.start_close();
+                    self.desktop_widgets.edit_mode = true;
+                    self.sync_desktop_widgets_surface()
                 }
                 SettingsMsg::ToggleRgbSync => {
                     let mut cfg = self.shell_cfg.clone();
@@ -4017,7 +4233,12 @@ impl WibuUiDaemon {
                 Task::none()
             }
             DaemonMsg::NiriEvent => {
-                if !self.bar_vis && !self.hub_vis && !self.dock_vis {
+                if !self.bar_vis
+                    && !self.hub_vis
+                    && !self.dock_vis
+                    && !self.shell_cfg.desktop_widgets_enabled
+                    && !self.desktop_vis
+                {
                     return Task::none();
                 }
                 Task::perform(
@@ -4057,7 +4278,9 @@ impl WibuUiDaemon {
                         self.redraw_hub();
                     }
                 }
-                self.sync_dock_input_region(false)
+                let dock_t = self.sync_dock_input_region(false);
+                let desk_t = self.sync_desktop_widgets_surface();
+                Task::batch([dock_t, desk_t])
             }
             DaemonMsg::DataLoaded(p, l, n) => {
                 self.palette = p;
@@ -4097,7 +4320,9 @@ impl WibuUiDaemon {
                 if self.osd_vis {
                     self.osd_cache.clear();
                 }
-                self.sync_dock_input_region(false)
+                let dock_t = self.sync_dock_input_region(false);
+                let desk_t = self.sync_desktop_widgets_surface();
+                Task::batch([dock_t, desk_t])
             }
             DaemonMsg::AudioLoaded(a) => {
                 self.audio = a;
@@ -4150,6 +4375,7 @@ impl WibuUiDaemon {
                 }
                 let dock_task = self.sync_dock_input_region(false);
                 let want_lyrics = self.lyrics_hud_vis
+                    || (self.desktop_vis && self.desktop_widgets.is_enabled(WidgetKind::Lyrics))
                     || (self.bar_popup_anim.is_active()
                         && self.bar_popup_anim.visible() == Some(BarPopup::Media)
                         && self.media_lyrics_open);
@@ -4552,6 +4778,23 @@ impl WibuUiDaemon {
                 if let iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) = &ev {
                     self.shift_held = m.shift();
                 }
+                if self.desktop_vis && self.desktop_widgets.edit_mode {
+                    match &ev {
+                        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position })
+                            if self.desktop_widgets.is_dragging() =>
+                        {
+                            self.desktop_widgets.on_cursor_moved(*position);
+                            return Task::none();
+                        }
+                        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                            iced::mouse::Button::Left,
+                        )) if self.desktop_widgets.is_dragging() => {
+                            self.desktop_widgets.on_pointer_released();
+                            return Task::none();
+                        }
+                        _ => {}
+                    }
+                }
                 if let iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     key,
                     modifiers,
@@ -4559,6 +4802,22 @@ impl WibuUiDaemon {
                     ..
                 }) = ev
                 {
+                    if self.desktop_vis && self.desktop_widgets.edit_mode {
+                        match key.as_ref() {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                self.desktop_widgets.handle_msg(DesktopMsg::ExitEditMode);
+                                return self.sync_desktop_widgets_surface();
+                            }
+                            keyboard::Key::Character("z") | keyboard::Key::Character("Z")
+                                if modifiers.control() =>
+                            {
+                                self.desktop_widgets.handle_msg(DesktopMsg::Undo);
+                                return Task::none();
+                            }
+                            _ => {}
+                        }
+                        return Task::none();
+                    }
                     if self.clip_vis {
                         match key.as_ref() {
                             keyboard::Key::Named(keyboard::key::Named::Escape) => {
@@ -6111,6 +6370,21 @@ impl WibuUiDaemon {
                 &self.lyrics,
                 self.current_media_pos_ms(),
             )
+        } else if self.desktop_id == Some(id) && self.desktop_vis {
+            self.desktop_widgets
+                .view(
+                    &self.palette,
+                    &self.laptop,
+                    &self.extras,
+                    &self.lyrics,
+                    self.album_art.as_ref(),
+                    self.current_media_pos_ms(),
+                    &self.spectrum.bars,
+                    &self.spectrum.peaks,
+                    self.shell_cfg.clock_24h,
+                    self.shell_cfg.desktop_auto_suspend,
+                )
+                .map(DaemonMsg::Desktop)
         } else if self.osd_id == Some(id) && self.osd_vis {
             view_osd(&self.palette, &self.osd, &self.osd_cache)
         } else if self.bar_popup_id == Some(id) && self.bar_popup_anim.is_active() {

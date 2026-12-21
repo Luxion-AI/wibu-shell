@@ -47,6 +47,9 @@ pub enum SettingsMsg {
     ManualCinemaToggle,
     ManualGameToggle,
     ManualHudToggle,
+    ToggleDesktopWidgets,
+    ToggleDesktopAutoSuspend,
+    OpenDesktopEdit,
     ToggleRgbSync,
     SetBatLowPct(u8),
     SetThermalWarnC(u8),
@@ -487,7 +490,34 @@ impl SettingsStudioState {
             c,
         );
 
-        column![status_card, auto_cin, auto_gam, hud_auto, manual_row]
+        let desktop_row = setting_row(
+            "Desktop Scrapbook Widgets",
+            "Jam keycap, To-Do, Notes, Profile, Lyrics & FFT Visualizer di wallpaper",
+            row![
+                choice_btn(
+                    if cfg.desktop_widgets_enabled { "ON" } else { "OFF" },
+                    cfg.desktop_widgets_enabled,
+                    c,
+                    SettingsMsg::ToggleDesktopWidgets,
+                ),
+                choice_btn(
+                    if cfg.desktop_auto_suspend {
+                        "Auto-Hide"
+                    } else {
+                        "Always On"
+                    },
+                    cfg.desktop_auto_suspend,
+                    c,
+                    SettingsMsg::ToggleDesktopAutoSuspend,
+                ),
+                choice_btn("Edit", true, c, SettingsMsg::OpenDesktopEdit),
+            ]
+            .spacing(5)
+            .into(),
+            c,
+        );
+
+        column![status_card, auto_cin, auto_gam, hud_auto, manual_row, desktop_row]
             .spacing(7)
             .into()
     }

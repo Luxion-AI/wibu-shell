@@ -14,6 +14,8 @@ bar_show_updates = true
 updates_check_aur = true
 clock_24h = true
 clock_seconds = false
+desktop_widgets_enabled = true
+desktop_auto_suspend = true
 renderer = "tiny-skia"
 
 [clipboard]

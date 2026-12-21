@@ -4,6 +4,7 @@ mod clipboard_studio;
 mod config;
 mod daemon_ui;
 mod desktop_info;
+mod desktop_widgets;
 mod dock;
 mod eq_widget;
 mod game_hud;
@@ -162,7 +163,7 @@ pub fn main() -> Result<(), iced_layershell::Error> {
         println!(
             "wibu-ui {} — Native Wayland UI daemon & overlay shell for Wibu-Shell\n\
              Usage: wibu-ui [serve | launcher | panel | pocket [sub] | clipboard | wallpapers [wallhaven|themes] |\n\
-                             lyrics | settings | hud | powermenu | mc | dock | bar | screenshot | osd <title> [val]]",
+                             lyrics | desktop [on|off|edit] | settings | hud | powermenu | mc | dock | bar | screenshot | osd <title> [val]]",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
@@ -187,6 +188,8 @@ pub fn main() -> Result<(), iced_layershell::Error> {
                 | "wallpaper"
                 | "lyrics"
                 | "lyric"
+                | "desktop"
+                | "desktop-edit"
                 | "settings"
                 | "config"
                 | "hud"

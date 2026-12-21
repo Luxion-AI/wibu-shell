@@ -377,7 +377,7 @@ fn usage() -> i32 {
            polkit-demo | polkit-cancel | screenshot [--fullscreen|--save|--annotate|--ocr|--record]\n\
            pick-color | record | lock | wallpaper\n\
            ui launcher | panel [quick|audio|net|power] | pocket [sub] | clipboard |\n\
-              wallpapers [wallhaven|themes] | settings | hud [on|off] | lyrics [on|off] | mc | dock | dock-clipboard | dock-timer |\n\
+              wallpapers [wallhaven|themes] | settings | hud [on|off] | lyrics [on|off] | desktop [on|off|edit] | mc | dock | dock-clipboard | dock-timer |\n\
               bar | bar-media [eq|presets|lyrics] | bar-weather | bar-calendar | bar-battery |\n\
               bar-resources | bar-notifications | bar-workspaces | bar-tray |\n\
               bar-privacy | bar-updates | powermenu |\n\
@@ -707,6 +707,30 @@ fn run() -> Result<i32> {
             Request::UiShow {
                 panel: "settings".into(),
                 title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "desktop"] => (
+            Request::UiShow {
+                panel: "desktop".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "desktop", mode] => (
+            Request::UiShow {
+                panel: "desktop".into(),
+                title: Some((*mode).into()),
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "desktop-edit"] => (
+            Request::UiShow {
+                panel: "desktop".into(),
+                title: Some("edit".into()),
                 value: None,
             },
             false,
