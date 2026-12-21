@@ -75,6 +75,8 @@ pub enum ViewAction {
     MediaPresetSearch(String),
     MediaPresetCategory(PresetCategory),
     MediaOpenEasyEffects,
+    MediaToggleAutoEq,
+    MediaBindAutoEqCurrent,
     ToggleMic,
     CyclePowerMode,
     ToggleBarPopup(BarPopup),
@@ -869,6 +871,8 @@ pub struct BarViewArgs<'a> {
     /// Normalized animation progress (`0.0..=1.0`, clamped for subtle dim backdrop).
     pub popup_progress: f32,
     pub audio: &'a AudioSnapshot,
+    pub spectrum_bars: &'a [f32; 20],
+    pub spectrum_peaks: &'a [f32; 20],
     pub caffeine_on: bool,
     pub night_light_on: bool,
     pub media_eq_open: bool,
@@ -1411,9 +1415,14 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                             .map(|freq| wibu_proto::EqBand { freq, gain: 0.0, q: 1.414 })
                             .collect()
                     };
-                    let graph = eq_graph_widget(bands, !dsp_active, c, move |idx, gain, commit| {
-                        map_msg(ViewAction::MediaSetBand(idx, gain, commit))
-                    });
+                    let graph = eq_graph_widget(
+                        bands,
+                        !dsp_active,
+                        *args.spectrum_bars,
+                        *args.spectrum_peaks,
+                        c,
+                        move |idx, gain, commit| map_msg(ViewAction::MediaSetBand(idx, gain, commit)),
+                    );
 
                     let preamp_row = container(
                         row![
@@ -1484,8 +1493,110 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                         );
                     }
 
+                    // Auto-EQ per Audio Output Device strip (Headphones/IEM, Speakers, BT TWS, USB DAC)
+                    let aeq = &args.audio.auto_eq;
+                    let dev_label = if aeq.active_device_label.is_empty() {
+                        "Output".to_string()
+                    } else {
+                        aeq.active_device_label.clone()
+                    };
+                    let bound_preset = aeq
+                        .rules
+                        .iter()
+                        .find(|r| r.match_key == aeq.active_device_key && !r.preset.trim().is_empty())
+                        .map(|r| r.preset.as_str())
+                        .unwrap_or("Belum di-bind");
+                    let aeq_on = aeq.enabled;
+                    let auto_eq_row = container(
+                        row![
+                            ms_icon_box(
+                                if aeq.active_device_key == "headphones" {
+                                    "\u{f01f}"
+                                } else if aeq.active_device_key == "bluetooth" {
+                                    "\u{e1a7}"
+                                } else {
+                                    "\u{e32d}"
+                                },
+                                16.0,
+                                if aeq_on { c.accent_mint } else { c.ink_sub },
+                                20.0,
+                                22.0,
+                            ),
+                            column![
+                                text(format!("AUTO-EQ · {dev_label}"))
+                                    .font(BOLD_FONT)
+                                    .size(9.0)
+                                    .color(c.ink_sub),
+                                text(truncate_chars(bound_preset, 22))
+                                    .font(BOLD_FONT)
+                                    .size(10.0)
+                                    .color(c.ink),
+                            ]
+                            .spacing(1)
+                            .width(Length::Fill),
+                            button(
+                                text("Bind Here")
+                                    .font(BOLD_FONT)
+                                    .size(9.5)
+                                    .color(c.ink),
+                            )
+                            .padding([4, 8])
+                            .on_press(map_msg(ViewAction::MediaBindAutoEqCurrent))
+                            .style(move |_, st| {
+                                let hov = matches!(st, button::Status::Hovered);
+                                button::Style {
+                                    background: Some(Background::Color(if hov {
+                                        mix_col(c.chip_fill, c.accent_cyan, 0.28)
+                                    } else {
+                                        c.chip_fill
+                                    })),
+                                    border: Border {
+                                        color: if hov { c.accent_mint } else { c.surface_divider },
+                                        width: 1.0,
+                                        radius: 8.0.into(),
+                                    },
+                                    ..Default::default()
+                                }
+                            }),
+                            button(
+                                text(if aeq_on { "AUTO ON" } else { "AUTO OFF" })
+                                    .font(BOLD_FONT)
+                                    .size(9.5)
+                                    .color(if aeq_on { c.on_accent } else { c.ink_sub }),
+                            )
+                            .padding([4, 8])
+                            .on_press(map_msg(ViewAction::MediaToggleAutoEq))
+                            .style(move |_, _| button::Style {
+                                background: Some(Background::Color(if aeq_on {
+                                    c.green
+                                } else {
+                                    c.chip_fill
+                                })),
+                                border: Border {
+                                    color: if aeq_on { c.ring_white } else { c.surface_divider },
+                                    width: 1.1,
+                                    radius: 8.0.into(),
+                                },
+                                ..Default::default()
+                            }),
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([5, 9])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c.surface_hover)),
+                        border: Border {
+                            color: Color { a: 0.32, ..c.surface_divider },
+                            width: 1.0,
+                            radius: 11.0.into(),
+                        },
+                        ..Default::default()
+                    });
+
                     let chain_hint = if ee.active_plugins.is_empty() {
-                        "Drag/scroll band · Right-click reset".to_string()
+                        "Drag/scroll band · Right-click reset · Live FFT".to_string()
                     } else {
                         let chain = ee
                             .active_plugins
@@ -1499,7 +1610,7 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                         .size(9.5)
                         .color(c.ink_sub);
 
-                    column![graph, preamp_row, curve_row, footer]
+                    column![graph, preamp_row, curve_row, auto_eq_row, footer]
                         .spacing(7)
                         .into()
                 } else {

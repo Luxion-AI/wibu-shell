@@ -1,4 +1,8 @@
 use crate::anim::{PopupAnim, ScrimAnim, ease_in_cubic, ease_out_back};
+use crate::clipboard_studio::{
+    CLIP_SEARCH_ID, ClipFilter, ClipStudioMsg, ClipboardStudioState, copy_text_to_clipboard,
+    spawn_delayed_auto_paste,
+};
 use crate::config::{
     ActiveAppIcon, UiConfig, load_app_icon_handle, load_ui_config, match_app_icon_path,
 };
@@ -16,6 +20,7 @@ use crate::ipc::{fetch_all_sync, fetch_apps_sync, rpc};
 use crate::launcher::{LauncherFilter, LauncherState};
 use crate::mc_tablet::{MC_LAYER_SZ, McMsg, McOutcome, McTabletState};
 use crate::notify::{NOTIFY_SZ, NotifyMsg, NotifyUiState};
+use crate::omni::{OmniAction, fetch_translation_sync, parse_translate_query};
 use crate::phone_renderer::PhoneUiEvent;
 use crate::phone_screen::PhoneHit;
 use crate::polkit::{POLKIT_SZ, PolkitMsg, PolkitUiState};
@@ -26,11 +31,13 @@ use crate::screenshot::{
     ShotMsg, ShotPreviewState, capture_focused_monitor, execute_shot_action,
     reuse_preview_annotate, reuse_preview_copy, reuse_preview_save,
 };
+use crate::spectrum::{NUM_BARS, SpectrumState, live_spectrum_stream};
 use crate::sticker_ui::{BarPopup, BarViewArgs, OsdState, ViewAction, view_bar, view_osd};
 use crate::{handle_hub_key, handle_launcher_key, handle_power_key, run_desktop_cmd, run_power_action};
 use iced::futures::SinkExt;
 use iced::keyboard;
-use iced::widget::{Space, canvas, container, mouse_area, stack};
+use iced::widget::operation::focus;
+use iced::widget::{Id as WidgetId, Space, canvas, container, mouse_area, stack};
 use iced::window::Id;
 use iced::{Alignment, Background, Color, Element, Length, Padding, Subscription, Task};
 use iced_layershell::actions::ActionCallback;
@@ -46,8 +53,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use wibu_proto::{
-    AppEntry, AudioSnapshot, LaptopStatus, NiriSnapshot, NotificationSnapshot, PolkitPromptInfo,
-    Request, Response, SystemControlSnapshot, ThemePalette, ui_socket_path,
+    AppEntry, AudioSnapshot, ClipboardSnapshot, LaptopStatus, NiriSnapshot, NotificationSnapshot,
+    PolkitPromptInfo, Request, Response, SystemControlSnapshot, ThemePalette, ui_socket_path,
 };
 
 const LAUNCHER_SZ: (u32, u32) = (740, 840);
@@ -75,9 +82,14 @@ enum DaemonMsg {
     DockTick,
     DockClockTick(u64),
     ClipLoaded(Result<Vec<ClipEntry>, ()>),
+    ClipStudio(ClipStudioMsg),
+    ClipStudioTick,
+    ClipSnapshotLoaded(ClipboardSnapshot),
+    TranslateLoaded(String, Option<String>),
     NotifyTick,
     PolkitTick,
     EqTick,
+    SpectrumSample([f32; NUM_BARS]),
     MetricsTick,
     RefreshHub,
     RefreshSysCtl,
@@ -132,6 +144,7 @@ struct WibuUiDaemon {
     polkit: PolkitUiState,
     shot: ScreenshotState,
     shot_preview: ShotPreviewState,
+    clip_studio: ClipboardStudioState,
     osd: OsdState,
     // Persistent pre-warmed layer surface IDs (allocated once at boot -> zero swapchain stall!)
     launcher_id: Id,
@@ -143,6 +156,7 @@ struct WibuUiDaemon {
     polkit_id: Id,
     shot_id: Id,
     shot_preview_id: Id,
+    clip_id: Id,
     osd_id: Id,
     bar_id: Id,
     ready: HashSet<Id>,
@@ -158,6 +172,8 @@ struct WibuUiDaemon {
     polkit_vis: bool,
     shot_vis: bool,
     shot_preview_vis: bool,
+    clip_vis: bool,
+    shift_held: bool,
     power_opened_at: Option<Instant>,
     osd_vis: bool,
     bar_vis: bool,
@@ -168,6 +184,7 @@ struct WibuUiDaemon {
     media_preset_query: String,
     media_preset_cat: PresetCategory,
     eq_last_push: Instant,
+    spectrum: SpectrumState,
     hub_last_hover_fx: Option<f32>,
     weather_tab: u8,
     weather_hourly: bool,
@@ -316,6 +333,7 @@ impl WibuUiDaemon {
         let polkit_id = Id::unique();
         let shot_id = Id::unique();
         let shot_preview_id = Id::unique();
+        let clip_id = Id::unique();
         let osd_id = Id::unique();
         let bar_id = Id::unique();
 
@@ -381,6 +399,15 @@ impl WibuUiDaemon {
                 -1,
                 false,
             ),
+            mk_spawn(
+                clip_id,
+                (1, 1),
+                full_anchor,
+                (0, 0, 0, 0),
+                Layer::Background,
+                -1,
+                false,
+            ),
             mk_spawn(osd_id, (1, 1), Anchor::Top, (0, 0, 0, 0), Layer::Background, -1, true),
             mk_spawn(
                 bar_id,
@@ -422,6 +449,7 @@ impl WibuUiDaemon {
                 polkit,
                 shot,
                 shot_preview,
+                clip_studio: ClipboardStudioState::new(),
                 osd,
                 launcher_id,
                 hub_id,
@@ -432,6 +460,7 @@ impl WibuUiDaemon {
                 polkit_id,
                 shot_id,
                 shot_preview_id,
+                clip_id,
                 osd_id,
                 bar_id,
                 ready: HashSet::new(),
@@ -447,6 +476,8 @@ impl WibuUiDaemon {
                 polkit_vis: false,
                 shot_vis: false,
                 shot_preview_vis: false,
+                clip_vis: false,
+                shift_held: false,
                 power_opened_at: None,
                 osd_vis: false,
                 bar_vis: auto_bar,
@@ -457,6 +488,7 @@ impl WibuUiDaemon {
                 media_preset_query: String::new(),
                 media_preset_cat: PresetCategory::All,
                 eq_last_push: Instant::now(),
+                spectrum: SpectrumState::default(),
                 hub_last_hover_fx: None,
                 weather_tab: 0,
                 weather_hourly: false,
@@ -494,6 +526,7 @@ impl WibuUiDaemon {
             || (id == self.polkit_id && self.polkit_vis)
             || (id == self.shot_id && self.shot_vis)
             || (id == self.shot_preview_id && self.shot_preview_vis)
+            || (id == self.clip_id && self.clip_vis)
             || (id == self.osd_id && self.osd_vis)
             || (id == self.bar_id && self.bar_vis)
     }
@@ -506,7 +539,7 @@ impl WibuUiDaemon {
             iced::time::every(Duration::from_secs(900)).map(|_| DaemonMsg::RefreshWeather),
         ];
 
-        if self.ready.len() < 11 {
+        if self.ready.len() < 12 {
             subs.push(iced::window::open_events().map(DaemonMsg::WindowOpened));
         }
 
@@ -516,6 +549,7 @@ impl WibuUiDaemon {
             || self.mc_vis
             || self.polkit_vis
             || self.shot_vis
+            || self.clip_vis
             || self.bar_popup_anim.is_active()
             || self.dock.has_popup();
         if has_interactive {
@@ -583,6 +617,18 @@ impl WibuUiDaemon {
         }
         if self.polkit_vis && self.polkit.has_active_animation() {
             subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::PolkitTick));
+        }
+        // Live PipeWire FFT spectrum runs ONLY while Now Playing popup is open AND audio is playing (0% idle CPU!)
+        if self.bar_vis
+            && self.bar_popup_anim.is_active()
+            && self.bar_popup_anim.visible() == Some(BarPopup::Media)
+            && self.extras.media_playing
+        {
+            subs.push(Subscription::run(live_spectrum_stream).map(DaemonMsg::SpectrumSample));
+        }
+
+        if self.clip_vis && self.clip_studio.has_active_anim() {
+            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::ClipStudioTick));
         }
         if self.shot_preview_vis {
             if self.shot_preview.has_active_animation() {
@@ -740,6 +786,9 @@ impl WibuUiDaemon {
         }
         if keep != "dock_popup" && self.dock.popup_anim.is_open_or_opening() {
             self.dock.close_popup_smooth();
+        }
+        if keep != "clipboard" && self.clip_vis && !self.clip_studio.is_closing() {
+            self.clip_studio.start_close();
         }
         self.sync_scrim()
     }
@@ -958,6 +1007,59 @@ impl WibuUiDaemon {
         ])
     }
 
+    fn hide_clipboard(&mut self) -> Task<DaemonMsg> {
+        self.clip_vis = false;
+        self.clip_studio.free_thumbs();
+        Task::batch([
+            Task::done(DaemonMsg::SizeChange {
+                id: self.clip_id,
+                size: (1, 1),
+            }),
+            park_surface(self.clip_id, -1, Some((0, 0, 0, 0)), true),
+        ])
+    }
+
+    fn fetch_clipboard_studio_task() -> Task<DaemonMsg> {
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| match rpc(&Request::ClipList) {
+                    Ok(Response::Clipboard(snap)) => snap,
+                    _ => ClipboardSnapshot::default(),
+                })
+                .await
+                .unwrap_or_default()
+            },
+            DaemonMsg::ClipSnapshotLoaded,
+        )
+    }
+
+    fn toggle_clipboard_studio(&mut self) -> Task<DaemonMsg> {
+        if self.clip_vis {
+            if !self.clip_studio.is_closing() {
+                self.clip_studio.start_close();
+            }
+            return Task::none();
+        }
+        let close_others = self.close_competing_overlays("clipboard");
+        self.clip_vis = true;
+        self.clip_studio.start_open();
+        let show = show_surface(
+            self.clip_id,
+            Layer::Overlay,
+            KeyboardInteractivity::Exclusive,
+            SCRIM_SZ,
+            -1,
+            (0, 0, 0, 0),
+            true,
+        );
+        Task::batch([
+            close_others,
+            show,
+            focus(WidgetId::new(CLIP_SEARCH_ID)),
+            Self::fetch_clipboard_studio_task(),
+        ])
+    }
+
     fn hide_shot_preview(&mut self) -> Task<DaemonMsg> {
         self.shot_preview_vis = false;
         self.shot_preview.hide_instant();
@@ -1105,6 +1207,136 @@ impl WibuUiDaemon {
         )
     }
 
+    fn execute_omni_action(&mut self, act: OmniAction) -> Task<DaemonMsg> {
+        self.launcher.start_close_animation();
+        self.launcher_cache.clear();
+        let scrim = self.sync_scrim();
+        let extra = match act {
+            OmniAction::CopyAndPaste(txt) => Task::perform(
+                async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        copy_text_to_clipboard(&txt);
+                        spawn_delayed_auto_paste();
+                    })
+                    .await;
+                },
+                |()| DaemonMsg::Noop,
+            ),
+            OmniAction::CopyOnly(txt) => Task::perform(
+                async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        copy_text_to_clipboard(&txt);
+                    })
+                    .await;
+                },
+                |()| DaemonMsg::Noop,
+            ),
+            OmniAction::CopyClipId(id) => Task::perform(
+                async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = rpc(&Request::ClipCopy { id });
+                        spawn_delayed_auto_paste();
+                    })
+                    .await;
+                },
+                |()| DaemonMsg::Noop,
+            ),
+            OmniAction::FocusWindow(id) => self.handle_view_action(ViewAction::FocusWindow(id)),
+            OmniAction::OpenUrl(url) => {
+                let _ = Command::new("xdg-open").arg(url).spawn();
+                Task::none()
+            }
+            OmniAction::QuickCmd(cmd) => match cmd {
+                "clipboard" => self.toggle_clipboard_studio(),
+                "hub" => self.handle_view_action(ViewAction::OpenHub),
+                "power" => self.handle_view_action(ViewAction::OpenPowerMenu),
+                "mc" => self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                    panel: "mc".into(),
+                    title: None,
+                    value: None,
+                })),
+                "caffeine" => {
+                    let next = !self.extras.caffeine_on;
+                    Self::sysctl_rpc_task(Request::CaffeineSet { enabled: next })
+                }
+                "night_light" => {
+                    let next = !self.extras.night_light_on;
+                    Self::sysctl_rpc_task(Request::NightLightSet {
+                        enabled: next,
+                        temp_k: 4200,
+                    })
+                }
+                "reload_niri" => {
+                    let _ = Command::new("niri")
+                        .args(["msg", "action", "load-config-file"])
+                        .spawn();
+                    Self::send_toast_bg("Niri".into(), "Konfigurasi Niri dimuat ulang.".into());
+                    Task::none()
+                }
+                "restart_audio" => {
+                    let _ = Command::new("systemctl")
+                        .args(["--user", "restart", "pipewire", "wireplumber"])
+                        .spawn();
+                    Self::send_toast_bg(
+                        "Audio Stack".into(),
+                        "PipeWire & WirePlumber di-restart.".into(),
+                    );
+                    Task::none()
+                }
+                "clear_clipboard" => Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| match rpc(&Request::ClipClearUnpinned) {
+                            Ok(Response::Clipboard(s)) => s,
+                            _ => ClipboardSnapshot::default(),
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::ClipSnapshotLoaded,
+                ),
+                other => {
+                    run_desktop_cmd(other);
+                    Task::none()
+                }
+            },
+        };
+        Task::batch([scrim, extra])
+    }
+
+    fn maybe_trigger_translate(&mut self) -> Task<DaemonMsg> {
+        let q_trim = self.launcher.query.trim().to_string();
+        if let Some((lang, body)) = parse_translate_query(&q_trim) {
+            if body.chars().count() < 2 {
+                self.launcher.tr_loading = false;
+                return Task::none();
+            }
+            if self
+                .launcher
+                .tr_cache
+                .as_ref()
+                .map(|(cq, _)| cq == &q_trim)
+                .unwrap_or(false)
+            {
+                return Task::none();
+            }
+            self.launcher.tr_loading = true;
+            self.launcher.redraw_screen(&self.palette);
+            let q_key = q_trim.clone();
+            return Task::perform(
+                async move {
+                    let res = tokio::task::spawn_blocking(move || fetch_translation_sync(lang, &body))
+                        .await
+                        .ok()
+                        .flatten();
+                    (q_key, res)
+                },
+                |(q, res)| DaemonMsg::TranslateLoaded(q, res),
+            );
+        }
+        self.launcher.tr_loading = false;
+        Task::none()
+    }
+
     fn update(&mut self, message: DaemonMsg) -> Task<DaemonMsg> {
         match message {
             DaemonMsg::Noop => Task::none(),
@@ -1163,6 +1395,10 @@ impl WibuUiDaemon {
                         }
                         let close_others = self.close_competing_overlays("launcher");
                         self.launcher_vis = true;
+                        self.launcher.niri = self.niri.clone();
+                        self.launcher.clips = self.clip_studio.snapshot.items.clone();
+                        self.launcher.tr_cache = None;
+                        self.launcher.tr_loading = false;
                         let ready = self.ready.contains(&self.launcher_id);
                         self.launcher.start_open_animation(&self.palette, ready);
                         self.launcher_cache.clear();
@@ -1181,7 +1417,15 @@ impl WibuUiDaemon {
                         });
                         let refresh_apps =
                             Task::perform(async { fetch_apps_sync() }, DaemonMsg::AppsRefreshed);
-                        Task::batch([close_others, scrim, show, refresh_data, refresh_apps])
+                        let refresh_clips = Self::fetch_clipboard_studio_task();
+                        Task::batch([
+                            close_others,
+                            scrim,
+                            show,
+                            refresh_data,
+                            refresh_apps,
+                            refresh_clips,
+                        ])
                     }
                     "control" | "hub" | "phone" => {
                         if let Some(sub) = title.as_deref() {
@@ -1389,12 +1633,9 @@ impl WibuUiDaemon {
                         });
                         Task::batch([show, refresh])
                     }
-                    "dock-clipboard" | "dock-timer" => {
-                        let target = if panel == "dock-clipboard" {
-                            DockPopup::Clipboard
-                        } else {
-                            DockPopup::Timer
-                        };
+                    "clipboard" | "dock-clipboard" => self.toggle_clipboard_studio(),
+                    "dock-timer" => {
+                        let target = DockPopup::Timer;
                         let mut tasks = vec![self.close_competing_overlays("dock_popup")];
                         if !self.dock_vis {
                             self.dock_vis = true;
@@ -1413,9 +1654,6 @@ impl WibuUiDaemon {
                         } else {
                             self.dock.set_popup(target);
                             tasks.push(self.sync_dock_popup_surface());
-                        }
-                        if self.dock.active_popup() == DockPopup::Clipboard {
-                            tasks.push(Self::fetch_cliphist_task());
                         }
                         Task::batch(tasks)
                     }
@@ -1537,6 +1775,7 @@ impl WibuUiDaemon {
                             if self.polkit_vis { tasks.push(self.hide_polkit()); }
                             if self.shot_vis { tasks.push(self.hide_shot()); }
                             if self.shot_preview_vis { tasks.push(self.hide_shot_preview()); }
+                            if self.clip_vis { tasks.push(self.hide_clipboard()); }
                             if self.osd_vis { tasks.push(self.hide_osd()); }
                             if self.bar_popup_anim.is_active() {
                                 tasks.push(self.handle_view_action(ViewAction::CloseBarPopup));
@@ -1551,6 +1790,7 @@ impl WibuUiDaemon {
                         Some("polkit") if self.polkit_vis => tasks.push(self.hide_polkit()),
                         Some("screenshot" | "snip" | "region") if self.shot_vis => tasks.push(self.hide_shot()),
                         Some("screenshot-preview") if self.shot_preview_vis => tasks.push(self.hide_shot_preview()),
+                        Some("clipboard" | "dock-clipboard") if self.clip_vis => tasks.push(self.hide_clipboard()),
                         Some("bar") if self.bar_vis => tasks.push(self.hide_bar()),
                         Some("osd") if self.osd_vis => tasks.push(self.hide_osd()),
                         _ => {}
@@ -1740,6 +1980,197 @@ impl WibuUiDaemon {
                 }
                 Task::none()
             }
+            DaemonMsg::ClipSnapshotLoaded(snap) => {
+                self.launcher.clips = snap.items.clone();
+                self.clip_studio.set_snapshot(snap);
+                if self.launcher_vis && self.launcher.omni_mode() {
+                    self.launcher.redraw_screen(&self.palette);
+                }
+                Task::none()
+            }
+            DaemonMsg::TranslateLoaded(q, res) => {
+                if self.launcher.query.trim() == q {
+                    self.launcher.tr_loading = false;
+                    if let Some(translated) = res {
+                        self.launcher.tr_cache = Some((q, translated));
+                    }
+                    if self.launcher_vis {
+                        self.launcher.redraw_screen(&self.palette);
+                    }
+                }
+                Task::none()
+            }
+            DaemonMsg::ClipStudioTick => {
+                if self.clip_vis && self.clip_studio.step_anim(Instant::now()) {
+                    return self.hide_clipboard();
+                }
+                Task::none()
+            }
+            DaemonMsg::ClipStudio(msg) => match msg {
+                ClipStudioMsg::Noop => Task::none(),
+                ClipStudioMsg::Close => {
+                    self.clip_studio.start_close();
+                    Task::none()
+                }
+                ClipStudioMsg::Refresh => Self::fetch_clipboard_studio_task(),
+                ClipStudioMsg::QueryChanged(q) => {
+                    self.clip_studio.query = q;
+                    self.clip_studio.selected_idx = 0;
+                    self.clip_studio.clamp_selection();
+                    Task::none()
+                }
+                ClipStudioMsg::ClearQuery => {
+                    self.clip_studio.query.clear();
+                    self.clip_studio.selected_idx = 0;
+                    focus(WidgetId::new(CLIP_SEARCH_ID))
+                }
+                ClipStudioMsg::SetFilter(f) => {
+                    self.clip_studio.filter = f;
+                    self.clip_studio.selected_idx = 0;
+                    self.clip_studio.clamp_selection();
+                    Task::none()
+                }
+                ClipStudioMsg::ToggleAutoPaste => {
+                    self.clip_studio.auto_paste = !self.clip_studio.auto_paste;
+                    self.clip_studio.set_hint(if self.clip_studio.auto_paste {
+                        "Auto-Paste AKTIF — klik item langsung paste (Ctrl+V)"
+                    } else {
+                        "Copy Only — klik item hanya menyalin ke clipboard"
+                    });
+                    Task::none()
+                }
+                ClipStudioMsg::ClearUnpinnedClick => {
+                    let armed = self
+                        .clip_studio
+                        .confirm_clear_at
+                        .map(|t| t.elapsed() < Duration::from_secs(4))
+                        .unwrap_or(false);
+                    if armed {
+                        self.clip_studio.confirm_clear_at = None;
+                        self.clip_studio
+                            .set_hint("Riwayat non-pin dibersihkan (Pinned aman!)");
+                        Task::perform(
+                            async {
+                                tokio::task::spawn_blocking(|| {
+                                    match rpc(&Request::ClipClearUnpinned) {
+                                        Ok(Response::Clipboard(s)) => s,
+                                        _ => ClipboardSnapshot::default(),
+                                    }
+                                })
+                                .await
+                                .unwrap_or_default()
+                            },
+                            DaemonMsg::ClipSnapshotLoaded,
+                        )
+                    } else {
+                        self.clip_studio.confirm_clear_at = Some(Instant::now());
+                        self.clip_studio
+                            .set_hint("Klik WIPE? sekali lagi untuk hapus riwayat non-pin");
+                        Task::none()
+                    }
+                }
+                ClipStudioMsg::SelectIndex(idx) => {
+                    self.clip_studio.selected_idx = idx;
+                    Task::none()
+                }
+                ClipStudioMsg::ActivateItem {
+                    id,
+                    force_copy_only,
+                } => {
+                    let do_paste = self.clip_studio.auto_paste && !force_copy_only && !self.shift_held;
+                    self.clip_studio.start_close();
+                    Task::perform(
+                        async move {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _ = rpc(&Request::ClipCopy { id });
+                                if do_paste {
+                                    spawn_delayed_auto_paste();
+                                }
+                            })
+                            .await;
+                        },
+                        |()| DaemonMsg::Noop,
+                    )
+                }
+                ClipStudioMsg::PinToggle(id) => Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || match rpc(&Request::ClipPinToggle { id }) {
+                            Ok(Response::Clipboard(s)) => s,
+                            _ => ClipboardSnapshot::default(),
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::ClipSnapshotLoaded,
+                ),
+                ClipStudioMsg::DeleteItem(id) => Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || match rpc(&Request::ClipDelete { id }) {
+                            Ok(Response::Clipboard(s)) => s,
+                            _ => ClipboardSnapshot::default(),
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::ClipSnapshotLoaded,
+                ),
+                ClipStudioMsg::SnippetPaste(snip) => {
+                    let do_paste = self.clip_studio.auto_paste && !self.shift_held;
+                    self.clip_studio.start_close();
+                    Task::perform(
+                        async move {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                copy_text_to_clipboard(&snip);
+                                if do_paste {
+                                    spawn_delayed_auto_paste();
+                                }
+                            })
+                            .await;
+                        },
+                        |()| DaemonMsg::Noop,
+                    )
+                }
+                ClipStudioMsg::ScratchAction(act) => {
+                    let is_edit = act.is_edit();
+                    self.clip_studio.scratch_content.perform(act);
+                    if is_edit {
+                        self.clip_studio.scratch_dirty = true;
+                        let body = self.clip_studio.scratch_content.text();
+                        return Task::perform(
+                            async move {
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    let _ = rpc(&Request::ScratchpadSave { text: body });
+                                })
+                                .await;
+                            },
+                            |()| DaemonMsg::Noop,
+                        );
+                    }
+                    Task::none()
+                }
+                ClipStudioMsg::ScratchCopyAll => {
+                    let body = self.clip_studio.scratch_content.text();
+                    if !body.trim().is_empty() {
+                        copy_text_to_clipboard(&body);
+                        self.clip_studio.set_hint("Seluruh catatan Scratchpad disalin!");
+                    }
+                    Task::none()
+                }
+                ClipStudioMsg::ScratchClear => {
+                    self.clip_studio.scratch_content = iced::widget::text_editor::Content::new();
+                    self.clip_studio.scratch_dirty = false;
+                    self.clip_studio.set_hint("Scratchpad dibersihkan");
+                    Task::perform(
+                        async {
+                            let _ = tokio::task::spawn_blocking(|| {
+                                let _ = rpc(&Request::ScratchpadSave { text: String::new() });
+                            })
+                            .await;
+                        },
+                        |()| DaemonMsg::Noop,
+                    )
+                }
+            },
             DaemonMsg::Dock(msg) => {
                 match msg {
                     DockMsg::Noop => {}
@@ -1778,17 +2209,7 @@ impl WibuUiDaemon {
                         }));
                     }
                     DockMsg::ToolClipboard => {
-                        let close_others = self.close_competing_overlays("dock_popup");
-                        let was_active = self.dock.has_popup();
-                        self.dock.set_popup(DockPopup::Clipboard);
-                        let mut tasks = vec![close_others];
-                        if !was_active && self.dock.has_popup() {
-                            tasks.push(self.sync_dock_popup_surface());
-                        }
-                        if self.dock.active_popup() == DockPopup::Clipboard {
-                            tasks.push(Self::fetch_cliphist_task());
-                        }
-                        return Task::batch(tasks);
+                        return self.toggle_clipboard_studio();
                     }
                     DockMsg::ToolTimer => {
                         let close_others = self.close_competing_overlays("dock_popup");
@@ -2065,6 +2486,10 @@ impl WibuUiDaemon {
                 self.dock.eq_phase = self.eq_phase;
                 Task::none()
             }
+            DaemonMsg::SpectrumSample(bars) => {
+                self.spectrum.apply_sample(bars);
+                Task::none()
+            }
             DaemonMsg::MetricsTick => {
                 if self.launcher_vis {
                     self.launcher.tick_metrics(&self.palette);
@@ -2148,8 +2573,12 @@ impl WibuUiDaemon {
             }
             DaemonMsg::NiriLoaded(n) => {
                 self.niri = n;
+                self.launcher.niri = self.niri.clone();
                 self.refresh_active_icon();
                 self.dock.rebuild_items(&self.launcher.apps, &self.niri);
+                if self.launcher_vis {
+                    self.launcher.redraw_screen(&self.palette);
+                }
                 if self.hub_vis {
                     self.redraw_hub();
                 }
@@ -2159,6 +2588,7 @@ impl WibuUiDaemon {
                 self.palette = p;
                 self.laptop = l;
                 self.niri = n;
+                self.launcher.niri = self.niri.clone();
                 self.refresh_active_icon();
                 self.dock.rebuild_items(&self.launcher.apps, &self.niri);
                 if self.launcher_vis {
@@ -2259,11 +2689,19 @@ impl WibuUiDaemon {
                             self.launcher.key_nav = false;
                             self.launcher.redraw_screen(&self.palette);
                         }
-                        PhoneHit::CalcCard(res) => {
-                            let _ = Command::new("wl-copy").arg(&res).spawn();
-                            self.launcher.start_close_animation();
-                            self.launcher_cache.clear();
-                            return self.sync_scrim();
+                        PhoneHit::OmniBanner => {
+                            if let Some(act) = self.launcher.omni_banner().and_then(|b| b.action) {
+                                return self.execute_omni_action(act);
+                            }
+                            if parse_translate_query(&self.launcher.query).is_some() {
+                                return self.maybe_trigger_translate();
+                            }
+                        }
+                        PhoneHit::OmniRow(idx) => {
+                            self.launcher.selected_idx = idx;
+                            if let Some(act) = self.launcher.selected_omni_action() {
+                                return self.execute_omni_action(act);
+                            }
                         }
                         PhoneHit::AppTile(idx) => {
                             self.launcher.selected_idx = idx;
@@ -2548,6 +2986,9 @@ impl WibuUiDaemon {
                 Task::none()
             }
             DaemonMsg::IcedEvent(ev) => {
+                if let iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) = &ev {
+                    self.shift_held = m.shift();
+                }
                 if let iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     key,
                     modifiers,
@@ -2555,6 +2996,38 @@ impl WibuUiDaemon {
                     ..
                 }) = ev
                 {
+                    if self.clip_vis {
+                        match key.as_ref() {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                self.clip_studio.start_close();
+                                return Task::none();
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowDown)
+                                if self.clip_studio.filter != ClipFilter::Notes =>
+                            {
+                                self.clip_studio.move_selection(1);
+                                return Task::none();
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowUp)
+                                if self.clip_studio.filter != ClipFilter::Notes =>
+                            {
+                                self.clip_studio.move_selection(-1);
+                                return Task::none();
+                            }
+                            keyboard::Key::Character("p") | keyboard::Key::Character("P")
+                                if modifiers.control()
+                                    && self.clip_studio.filter != ClipFilter::Notes =>
+                            {
+                                if let Some(id) = self.clip_studio.selected_item_id() {
+                                    return self.update(DaemonMsg::ClipStudio(
+                                        ClipStudioMsg::PinToggle(id),
+                                    ));
+                                }
+                            }
+                            _ => {}
+                        }
+                        return Task::none();
+                    }
                     if self.shot_vis {
                         match key.as_ref() {
                             keyboard::Key::Named(keyboard::key::Named::Escape) => {
@@ -2641,11 +3114,36 @@ impl WibuUiDaemon {
                         return Task::none();
                     }
                     if self.launcher_vis {
-                        let launch_id = if matches!(key.as_ref(), keyboard::Key::Named(keyboard::key::Named::Enter)) {
+                        let is_enter = matches!(
+                            key.as_ref(),
+                            keyboard::Key::Named(keyboard::key::Named::Enter)
+                        );
+                        if is_enter {
+                            if parse_translate_query(&self.launcher.query).is_some()
+                                && self
+                                    .launcher
+                                    .tr_cache
+                                    .as_ref()
+                                    .map(|(cq, _)| cq != self.launcher.query.trim())
+                                    .unwrap_or(true)
+                            {
+                                return self.maybe_trigger_translate();
+                            }
+                            if let Some(act) = self.launcher.selected_omni_action() {
+                                return self.execute_omni_action(act);
+                            }
+                        }
+                        let launch_id = if is_enter {
                             self.launcher.selected_entry().map(|e| e.id.clone())
                         } else {
                             None
                         };
+                        let banner_act = if is_enter && launch_id.is_none() {
+                            self.launcher.omni_banner().and_then(|b| b.action)
+                        } else {
+                            None
+                        };
+                        let prev_q = self.launcher.query.clone();
                         if let Some(true) = handle_launcher_key(
                             &mut self.launcher,
                             &self.palette,
@@ -2654,6 +3152,9 @@ impl WibuUiDaemon {
                             text.as_deref(),
                             false,
                         ) {
+                            if let Some(act) = banner_act {
+                                return self.execute_omni_action(act);
+                            }
                             self.launcher.start_close_animation();
                             self.launcher_cache.clear();
                             let scrim = self.sync_scrim();
@@ -2661,6 +3162,12 @@ impl WibuUiDaemon {
                                 return Task::batch([scrim, Self::launch_app_async(id)]);
                             }
                             return scrim;
+                        }
+                        if self.launcher.query != prev_q
+                            && parse_translate_query(&self.launcher.query).is_some()
+                        {
+                            // Keep translation snappy only on explicit Enter or >=4 chars? Trigger on Enter so we never spam API on every keystroke!
+                            self.launcher.tr_loading = false;
                         }
                         return Task::none();
                     }
@@ -3420,6 +3927,40 @@ impl WibuUiDaemon {
             ViewAction::MediaOpenEasyEffects => {
                 let _ = Command::new("easyeffects").spawn();
                 self.bar_popup_anim.close(Instant::now());
+                self.spectrum.clear();
+                Task::none()
+            }
+            ViewAction::MediaToggleAutoEq => {
+                let next_enabled = !self.audio.auto_eq.enabled;
+                self.audio.auto_eq.enabled = next_enabled;
+                let rules = self.audio.auto_eq.rules.clone();
+                Self::audio_rpc_task(Request::AudioSetAutoEq {
+                    enabled: next_enabled,
+                    rules,
+                })
+            }
+            ViewAction::MediaBindAutoEqCurrent => {
+                let active_key = self.audio.auto_eq.active_device_key.clone();
+                let active_label = self.audio.auto_eq.active_device_label.clone();
+                let cur_preset = self.audio.easyeffects.active_preset.clone();
+                if !active_key.is_empty() && !cur_preset.trim().is_empty() {
+                    let mut rules = self.audio.auto_eq.rules.clone();
+                    if let Some(slot) = rules.iter_mut().find(|r| r.match_key == active_key) {
+                        slot.preset = cur_preset.clone();
+                    } else {
+                        rules.push(wibu_proto::AutoEqRule {
+                            match_key: active_key,
+                            label: active_label,
+                            preset: cur_preset.clone(),
+                        });
+                    }
+                    self.audio.auto_eq.enabled = true;
+                    self.audio.auto_eq.rules = rules.clone();
+                    return Self::audio_rpc_task(Request::AudioSetAutoEq {
+                        enabled: true,
+                        rules,
+                    });
+                }
                 Task::none()
             }
             ViewAction::ToggleMic => {
@@ -3736,6 +4277,10 @@ impl WibuUiDaemon {
             self.shot_preview
                 .view(&self.palette)
                 .map(DaemonMsg::ShotPreview)
+        } else if id == self.clip_id && self.clip_vis {
+            self.clip_studio
+                .view(&self.palette)
+                .map(DaemonMsg::ClipStudio)
         } else if id == self.osd_id && self.osd_vis {
             view_osd(&self.palette, &self.osd, &self.osd_cache)
         } else if id == self.bar_id && self.bar_vis {
@@ -3758,6 +4303,8 @@ impl WibuUiDaemon {
                     popup_y: pop_y,
                     popup_progress: pop_prog,
                     audio: &self.audio,
+                    spectrum_bars: &self.spectrum.bars,
+                    spectrum_peaks: &self.spectrum.peaks,
                     caffeine_on: self.extras.caffeine_on,
                     night_light_on: self.extras.night_light_on,
                     media_eq_open: self.media_eq_open,

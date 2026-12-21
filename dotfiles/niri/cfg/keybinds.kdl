@@ -21,6 +21,7 @@ binds {
     Mod+Alt+B                           hotkey-overlay-title="Wibu Top Bar" { spawn "wibu-ctl" "ui" "bar"; }
     Mod+Alt+D                           hotkey-overlay-title="Wibu Dock" { spawn "wibu-ctl" "ui" "dock"; }
     Mod+Alt+Space                       hotkey-overlay-title="Wibu App Launcher" { spawn "wibu-ctl" "ui" "launcher"; }
+    Mod+V                               hotkey-overlay-title="Wibu Clipboard Studio" { spawn "wibu-ctl" "ui" "clipboard"; }
     Mod+Shift+W                         hotkey-overlay-title="Wibu Wallpaper Selector" { spawn "wibu-ctl" "wallpaper"; }
     Mod+Shift+L                         hotkey-overlay-title="Wibu Lock Screen" { spawn "wibu-ctl" "lock"; }
     Mod+P                               hotkey-overlay-title="Wibu Region Screenshot" { spawn "wibu-ctl" "screenshot"; }
@@ -78,7 +79,7 @@ binds {
     Mod+Shift+Ctrl+Up                   { move-column-to-monitor-up; }
     Mod+Shift+Ctrl+Down                 { move-column-to-monitor-down; }
 
-    Mod+V                               { switch-focus-between-floating-and-tiling; }
+    Mod+Shift+V                         { switch-focus-between-floating-and-tiling; }
     Mod+BracketLeft                     { consume-or-expel-window-left; }
     Mod+BracketRight                    { consume-or-expel-window-right; }
     Mod+Comma                           { consume-window-into-column; }

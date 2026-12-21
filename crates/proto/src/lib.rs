@@ -22,6 +22,7 @@ pub enum Request {
     NiriSnapshot,
     NiriFocusWorkspace { id: u64 },
     NiriFocusWindow { id: u64 },
+    NiriCloseWindow { id: u64 },
     LaptopStatus,
     LaptopSetMode { mode: String },
     LaptopSetFan { fan_mode: String },
@@ -43,6 +44,16 @@ pub enum Request {
     AudioSetSourceVolume { percent: u8 },
     AudioSetStreamVolume { id: u32, percent: u8 },
     AudioToggleStreamMute { id: u32 },
+    AudioSetAutoEq {
+        enabled: bool,
+        rules: Vec<AutoEqRule>,
+    },
+    ClipList,
+    ClipPinToggle { id: String },
+    ClipCopy { id: String },
+    ClipDelete { id: String },
+    ClipClearUnpinned,
+    ScratchpadSave { text: String },
     SysControlStatus,
     WifiSetEnabled { enabled: bool },
     WifiScan,
@@ -93,6 +104,7 @@ pub enum Response {
     SysControlStatus(SystemControlSnapshot),
     ThemePalette(ThemePalette),
     LauncherApps { apps: Vec<AppEntry> },
+    Clipboard(ClipboardSnapshot),
     Notifications(NotificationSnapshot),
     PolkitStatus { prompt: Option<PolkitPromptInfo> },
     Ok { message: String },
@@ -141,6 +153,38 @@ pub struct AudioStream {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AutoEqRule {
+    pub match_key: String,
+    pub label: String,
+    pub preset: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AutoEqConfig {
+    pub enabled: bool,
+    pub active_device_key: String,
+    pub active_device_label: String,
+    pub rules: Vec<AutoEqRule>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ClipboardItem {
+    pub id: String,
+    pub preview: String,
+    pub is_image: bool,
+    pub pinned: bool,
+    pub kind: String,
+    pub thumb_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ClipboardSnapshot {
+    pub items: Vec<ClipboardItem>,
+    pub watcher_active: bool,
+    pub scratchpad: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AudioSnapshot {
     pub easyeffects: EasyEffectsState,
     pub sinks: Vec<AudioDevice>,
@@ -150,6 +194,8 @@ pub struct AudioSnapshot {
     pub sink_muted: bool,
     pub source_vol_pct: u8,
     pub source_muted: bool,
+    #[serde(default)]
+    pub auto_eq: AutoEqConfig,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

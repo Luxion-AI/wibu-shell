@@ -298,6 +298,8 @@ pub fn interactive_seek_slider<'a, M: Clone + 'a>(
 struct EqGraphProgram<'a, M> {
     bands: Vec<EqBand>,
     bypassed: bool,
+    spectrum: [f32; 20],
+    spectrum_peaks: [f32; 20],
     c: SekaiPalette,
     on_band: Box<dyn Fn(usize, f32, bool) -> M + 'a>,
 }
@@ -497,6 +499,47 @@ impl<'a, M: Clone> canvas::Program<M> for EqGraphProgram<'a, M> {
         let active_accent = if self.bypassed { c.lavender } else { c.accent_mint };
         let cut_accent = if self.bypassed { c.lavender } else { c.pink };
 
+        // 2b. Live PipeWire 20-Band FFT Audio Spectrum behind the EQ curve!
+        let n_spec = self.spectrum.len();
+        let slot_w = plot.width / (n_spec as f32);
+        let bar_w = (slot_w - 3.2).max(2.5);
+        for i in 0..n_spec {
+            let level = self.spectrum[i].clamp(0.0, 1.0);
+            let peak = self.spectrum_peaks[i].clamp(0.0, 1.0);
+            let bx = plot.x + (i as f32) * slot_w + (slot_w - bar_w) * 0.5;
+            let t = (i as f32) / ((n_spec - 1).max(1) as f32);
+            let spec_col = mix_col(active_accent, c.accent_cyan, t);
+            if level > 0.015 {
+                let bh = (level * plot.height * 0.92).max(2.0);
+                let by = plot.y + plot.height - bh;
+                frame.fill(
+                    &Path::rounded_rectangle(
+                        Point::new(bx, by),
+                        Size::new(bar_w, bh),
+                        2.2.into(),
+                    ),
+                    Color {
+                        a: if self.bypassed { 0.11 } else { 0.28 },
+                        ..spec_col
+                    },
+                );
+            }
+            if peak > 0.04 {
+                let py = plot.y + plot.height - (peak * plot.height * 0.92).max(2.0) - 2.5;
+                frame.fill(
+                    &Path::rounded_rectangle(
+                        Point::new(bx, py.max(plot.y)),
+                        Size::new(bar_w, 2.2),
+                        1.1.into(),
+                    ),
+                    Color {
+                        a: if self.bypassed { 0.24 } else { 0.72 },
+                        ..c.ring_white
+                    },
+                );
+            }
+        }
+
         // 3. Collect node coordinates + vertical frequency rails & glow bars
         let mut pts = Vec::with_capacity(count);
         for i in 0..count {
@@ -687,12 +730,16 @@ impl<'a, M: Clone> canvas::Program<M> for EqGraphProgram<'a, M> {
 pub fn eq_graph_widget<'a, M: Clone + 'a>(
     bands: Vec<EqBand>,
     bypassed: bool,
+    spectrum: [f32; 20],
+    spectrum_peaks: [f32; 20],
     c: SekaiPalette,
     on_band: impl Fn(usize, f32, bool) -> M + 'a,
 ) -> Element<'a, M> {
     Canvas::new(EqGraphProgram {
         bands,
         bypassed,
+        spectrum,
+        spectrum_peaks,
         c,
         on_band: Box::new(on_band),
     })

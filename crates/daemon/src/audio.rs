@@ -5,7 +5,9 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
-use wibu_proto::{AudioDevice, AudioSnapshot, AudioStream, EasyEffectsState, EqBand};
+use wibu_proto::{
+    AudioDevice, AudioSnapshot, AudioStream, AutoEqConfig, AutoEqRule, EasyEffectsState, EqBand,
+};
 
 pub const LIVE_EQ_PRESET: &str = "Wibu Live EQ";
 pub const DEFAULT_FREQS: [f32; 10] = [
@@ -498,6 +500,11 @@ pub fn gather_audio_snapshot(store: &mut AudioStore) -> AudioSnapshot {
         }
     }
 
+    let active_dev = detect_active_output_device(&sinks);
+    let mut auto_eq = load_auto_eq_config();
+    auto_eq.active_device_key = active_dev.0;
+    auto_eq.active_device_label = active_dev.1;
+
     AudioSnapshot {
         easyeffects: EasyEffectsState {
             running,
@@ -520,6 +527,7 @@ pub fn gather_audio_snapshot(store: &mut AudioStore) -> AudioSnapshot {
         sink_muted,
         source_vol_pct,
         source_muted,
+        auto_eq,
     }
 }
 
@@ -651,9 +659,261 @@ pub fn toggle_stream_mute(store: &mut AudioStore, id: u32) -> Result<AudioSnapsh
     Ok(gather_audio_snapshot(store))
 }
 
+// ---------------------------------------------------------------------------
+// Event-driven Auto-EQ per Audio Output Device (`pactl subscribe`)
+// ---------------------------------------------------------------------------
+
+fn auto_eq_config_path() -> PathBuf {
+    let cfg = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".config"));
+    cfg.join("wibu-shell/auto-eq.json")
+}
+
+fn default_auto_eq_rules() -> Vec<AutoEqRule> {
+    vec![
+        AutoEqRule {
+            match_key: "headphones".into(),
+            label: "Headphones / IEM".into(),
+            preset: String::new(),
+        },
+        AutoEqRule {
+            match_key: "speaker".into(),
+            label: "Laptop Speakers".into(),
+            preset: String::new(),
+        },
+        AutoEqRule {
+            match_key: "bluetooth".into(),
+            label: "Bluetooth TWS".into(),
+            preset: String::new(),
+        },
+        AutoEqRule {
+            match_key: "usb".into(),
+            label: "USB DAC / Audio".into(),
+            preset: String::new(),
+        },
+    ]
+}
+
+pub fn load_auto_eq_config() -> AutoEqConfig {
+    if let Ok(raw) = std::fs::read_to_string(auto_eq_config_path())
+        && let Ok(mut cfg) = serde_json::from_str::<AutoEqConfig>(&raw)
+    {
+        if cfg.rules.is_empty() {
+            cfg.rules = default_auto_eq_rules();
+        }
+        return cfg;
+    }
+    AutoEqConfig {
+        enabled: false,
+        active_device_key: String::new(),
+        active_device_label: String::new(),
+        rules: default_auto_eq_rules(),
+    }
+}
+
+pub fn save_auto_eq_config(enabled: bool, rules: Vec<AutoEqRule>) -> Result<AutoEqConfig> {
+    let path = auto_eq_config_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let final_rules = if rules.is_empty() {
+        default_auto_eq_rules()
+    } else {
+        rules
+    };
+    let cfg = AutoEqConfig {
+        enabled,
+        active_device_key: String::new(),
+        active_device_label: String::new(),
+        rules: final_rules,
+    };
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&cfg)?)?;
+    std::fs::rename(tmp, path)?;
+    Ok(cfg)
+}
+
+pub fn classify_output_device(name: &str, desc: &str, port: &str) -> (String, String) {
+    let n = name.to_ascii_lowercase();
+    let d = desc.to_ascii_lowercase();
+    let p = port.to_ascii_lowercase();
+    if n.contains("bluez") || d.contains("bluetooth") {
+        return ("bluetooth".into(), "Bluetooth TWS".into());
+    }
+    if n.contains("usb") || d.contains("usb") || d.contains("dac") {
+        return ("usb".into(), "USB DAC / Audio".into());
+    }
+    if p.contains("headphone") || p.contains("headset") || d.contains("headphone") {
+        return ("headphones".into(), "Headphones / IEM".into());
+    }
+    if p.contains("hdmi") || n.contains("hdmi") {
+        return ("hdmi".into(), "HDMI Audio".into());
+    }
+    ("speaker".into(), "Laptop Speakers".into())
+}
+
+pub fn detect_active_output_device(sinks: &[AudioDevice]) -> (String, String) {
+    let chosen = sinks
+        .iter()
+        .find(|s| s.is_default && !s.name.contains("easyeffects"))
+        .or_else(|| sinks.iter().find(|s| !s.name.contains("easyeffects")));
+    if let Some(s) = chosen {
+        classify_output_device(&s.name, &s.description, &s.port_label)
+    } else {
+        ("speaker".into(), "Laptop Speakers".into())
+    }
+}
+
+pub fn set_auto_eq(
+    store: &mut AudioStore,
+    enabled: bool,
+    rules: Vec<AutoEqRule>,
+) -> Result<AudioSnapshot> {
+    save_auto_eq_config(enabled, rules)?;
+    let snap = gather_audio_snapshot(store);
+    if enabled
+        && let Some(rule) = snap
+            .auto_eq
+            .rules
+            .iter()
+            .find(|r| r.match_key == snap.auto_eq.active_device_key && !r.preset.trim().is_empty())
+    {
+        let _ = load_preset(store, &rule.preset);
+        return Ok(gather_audio_snapshot(store));
+    }
+    Ok(snap)
+}
+
+/// Pure event-driven PipeWire output watcher (`pactl subscribe`) that switches EasyEffects presets
+/// automatically when headphones/IEM, speakers, USB DAC, or Bluetooth TWS become active (0% idle CPU).
+pub async fn run_auto_eq_watcher(
+    store: std::sync::Arc<std::sync::Mutex<AudioStore>>,
+    notifs: std::sync::Arc<tokio::sync::RwLock<crate::notifications::NotifyStore>>,
+) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::process::Command as TokioCommand;
+    use tokio::time::{Duration, sleep};
+
+    let mut last_key = String::new();
+    loop {
+        let Ok(mut child) = TokioCommand::new("pactl")
+            .arg("subscribe")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            sleep(Duration::from_secs(10)).await;
+            continue;
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill().await;
+            sleep(Duration::from_secs(5)).await;
+            continue;
+        };
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if !line.contains("on sink") && !line.contains("on card") && !line.contains("on server")
+            {
+                continue;
+            }
+            sleep(Duration::from_millis(320)).await;
+            let st = store.clone();
+            let maybe_applied = tokio::task::spawn_blocking(move || {
+                let mut g = st.lock().ok()?;
+                let snap = gather_audio_snapshot(&mut g);
+                let key = snap.auto_eq.active_device_key.clone();
+                let label = snap.auto_eq.active_device_label.clone();
+                if !snap.auto_eq.enabled {
+                    return Some((key, label, None));
+                }
+                let preset = snap
+                    .auto_eq
+                    .rules
+                    .iter()
+                    .find(|r| r.match_key == key && !r.preset.trim().is_empty())
+                    .map(|r| r.preset.clone());
+                Some((key, label, preset))
+            })
+            .await
+            .ok()
+            .flatten();
+
+            if let Some((key, label, preset)) = maybe_applied
+                && !key.is_empty()
+                && key != last_key
+            {
+                last_key = key;
+                if let Some(preset_name) = preset {
+                    let st2 = store.clone();
+                    let p_clone = preset_name.clone();
+                    let ok = tokio::task::spawn_blocking(move || {
+                        let mut g = st2.lock().ok()?;
+                        load_preset(&mut g, &p_clone).ok()
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some();
+                    if ok {
+                        let show = {
+                            let mut n = notifs.write().await;
+                            let _ = n.push(
+                                0,
+                                "Wibu Auto-EQ".into(),
+                                String::new(),
+                                format!("Output: {label}"),
+                                format!("Preset EasyEffects: {preset_name}"),
+                                0,
+                                3600,
+                            );
+                            !n.dnd
+                        };
+                        if show {
+                            tokio::spawn(crate::notifications::trigger_ui_notify());
+                        }
+                    }
+                }
+            }
+        }
+        let _ = child.wait().await;
+        sleep(Duration::from_secs(3)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classifies_audio_output_devices_for_auto_eq() {
+        assert_eq!(
+            classify_output_device(
+                "alsa_output.pci-0000_00_1f.3.analog-stereo",
+                "Built-in Audio",
+                "analog-output-headphones"
+            )
+            .0,
+            "headphones"
+        );
+        assert_eq!(
+            classify_output_device(
+                "alsa_output.pci-0000_00_1f.3.analog-stereo",
+                "Built-in Audio",
+                "analog-output-speaker"
+            )
+            .0,
+            "speaker"
+        );
+        assert_eq!(
+            classify_output_device("bluez_output.AA_BB_CC.1", "Moondrop Robin", "headset").0,
+            "bluetooth"
+        );
+        assert_eq!(
+            classify_output_device("alsa_output.usb-FiiO_KA11-00.analog-stereo", "FiiO KA11", "").0,
+            "usb"
+        );
+    }
 
     #[test]
     fn parses_easyeffectsrc_and_equalizerrc() {

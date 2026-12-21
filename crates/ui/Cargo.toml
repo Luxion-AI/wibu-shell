@@ -17,7 +17,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tokio = { version = "1.45", features = ["rt-multi-thread", "net", "io-util", "sync", "time"] }
+tokio = { version = "1.45", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "process"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

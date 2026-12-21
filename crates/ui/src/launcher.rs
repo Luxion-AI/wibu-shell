@@ -1,14 +1,16 @@
-use crate::calc::evaluate_calc;
 use crate::config::{local_hm_and_date, read_proc_net_totals};
+use crate::omni::{
+    OmniAction, OmniBanner, OmniItem, build_omni_banner, build_omni_items, is_omni_list_mode,
+};
 use crate::phone_math::{DEFAULT_PITCH, DEFAULT_YAW, PhonePose};
 use crate::phone_renderer::{PhoneChassisCanvas, PhoneScreenShader, PhoneUiEvent};
-use crate::phone_screen::{PhoneHit, PhoneScreenRenderer};
+use crate::phone_screen::{OMNI_ROW_H, PhoneHit, PhoneScreenRenderer};
 use iced::widget::canvas::{self, Canvas};
 use iced::widget::{Shader, stack};
 use iced::{Element, Length};
 use std::sync::Arc;
 use std::time::Instant;
-use wibu_proto::{AppEntry, AppKind, ThemePalette};
+use wibu_proto::{AppEntry, AppKind, ClipboardItem, NiriSnapshot, ThemePalette};
 
 pub const GRID_COLS: usize = 4;
 
@@ -46,6 +48,10 @@ pub struct AnimTickResult {
 
 pub struct LauncherState {
     pub apps: Vec<AppEntry>,
+    pub niri: NiriSnapshot,
+    pub clips: Vec<ClipboardItem>,
+    pub tr_cache: Option<(String, String)>,
+    pub tr_loading: bool,
     pub query: String,
     pub filter: LauncherFilter,
     pub selected_idx: usize,
@@ -88,6 +94,10 @@ impl LauncherState {
         let now = Instant::now();
         let mut st = Self {
             apps,
+            niri: NiriSnapshot::default(),
+            clips: Vec::new(),
+            tr_cache: None,
+            tr_loading: false,
             query: String::new(),
             filter: LauncherFilter::All,
             selected_idx: 0,
@@ -293,7 +303,53 @@ impl LauncherState {
         filter_entries(&self.apps, &self.query, self.filter)
     }
 
+    pub fn omni_mode(&self) -> bool {
+        is_omni_list_mode(&self.query)
+    }
+
+    pub fn tr_pair(&self) -> Option<(&str, &str)> {
+        self.tr_cache
+            .as_ref()
+            .map(|(q, t)| (q.as_str(), t.as_str()))
+    }
+
+    pub fn omni_banner(&self) -> Option<OmniBanner> {
+        build_omni_banner(&self.query, &self.niri, self.tr_pair(), self.tr_loading)
+    }
+
+    pub fn omni_items(&self) -> Vec<OmniItem> {
+        if self.omni_mode() {
+            build_omni_items(&self.query, &self.niri, &self.clips, self.tr_pair())
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn selected_omni_action(&self) -> Option<OmniAction> {
+        if self.omni_mode() {
+            let items = self.omni_items();
+            return items
+                .get(self.selected_idx)
+                .map(|it| it.action.clone())
+                .or_else(|| self.omni_banner().and_then(|b| b.action));
+        }
+        None
+    }
+
     pub fn clamp_selection(&mut self) {
+        let has_banner = self.omni_banner().is_some();
+        if self.omni_mode() {
+            let len = self.omni_items().len();
+            if len == 0 {
+                self.selected_idx = 0;
+            } else if self.selected_idx >= len {
+                self.selected_idx = len - 1;
+            }
+            let max_s = PhoneScreenRenderer::max_scroll_omni(len, has_banner);
+            self.target_scroll_y = self.target_scroll_y.clamp(0.0, max_s);
+            self.scroll_y = self.scroll_y.clamp(0.0, max_s);
+            return;
+        }
         let items = self.filtered();
         let len = items.len();
         if len == 0 {
@@ -301,17 +357,28 @@ impl LauncherState {
         } else if self.selected_idx >= len {
             self.selected_idx = len - 1;
         }
-        let has_calc = evaluate_calc(&self.query).is_some();
-        let max_s = PhoneScreenRenderer::max_scroll(len, has_calc);
+        let max_s = PhoneScreenRenderer::max_scroll(len, has_banner);
         self.target_scroll_y = self.target_scroll_y.clamp(0.0, max_s);
         self.scroll_y = self.scroll_y.clamp(0.0, max_s);
     }
 
     pub fn ensure_visible(&mut self) {
-        let has_calc = evaluate_calc(&self.query).is_some();
-        let grid_top = PhoneScreenRenderer::grid_top(has_calc);
-        let cell_h = 152.0_f32;
+        let has_banner = self.omni_banner().is_some();
+        let grid_top = PhoneScreenRenderer::grid_top(has_banner);
         let vp_h = 1178.0 - grid_top;
+        if self.omni_mode() {
+            let row_top = (self.selected_idx as f32) * OMNI_ROW_H;
+            let row_bot = row_top + OMNI_ROW_H;
+            if row_top < self.target_scroll_y {
+                self.target_scroll_y = row_top;
+            } else if row_bot > self.target_scroll_y + vp_h {
+                self.target_scroll_y = row_bot - vp_h;
+            }
+            let max_s = PhoneScreenRenderer::max_scroll_omni(self.omni_items().len(), has_banner);
+            self.target_scroll_y = self.target_scroll_y.clamp(0.0, max_s);
+            return;
+        }
+        let cell_h = 152.0_f32;
         let row = (self.selected_idx / GRID_COLS) as f32;
         let row_top = row * cell_h;
         let row_bot = row_top + cell_h;
@@ -321,11 +388,25 @@ impl LauncherState {
             self.target_scroll_y = row_bot - vp_h;
         }
         let len = self.filtered().len();
-        let max_s = PhoneScreenRenderer::max_scroll(len, has_calc);
+        let max_s = PhoneScreenRenderer::max_scroll(len, has_banner);
         self.target_scroll_y = self.target_scroll_y.clamp(0.0, max_s);
     }
 
     pub fn move_selection(&mut self, dx: isize, dy: isize, palette: &ThemePalette) {
+        if self.omni_mode() {
+            let len = self.omni_items().len();
+            if len == 0 {
+                self.selected_idx = 0;
+                return;
+            }
+            self.key_nav = true;
+            let step = if dy != 0 { dy } else { dx };
+            let next = (self.selected_idx as isize + step).clamp(0, len as isize - 1) as usize;
+            self.selected_idx = next;
+            self.ensure_visible();
+            self.redraw_screen(palette);
+            return;
+        }
         let len = self.filtered().len();
         if len == 0 {
             self.selected_idx = 0;
@@ -345,26 +426,44 @@ impl LauncherState {
     }
 
     pub fn selected_entry(&self) -> Option<&AppEntry> {
+        if self.omni_mode() {
+            return None;
+        }
         let items = self.filtered();
         items.get(self.selected_idx).copied()
     }
 
     pub fn hit_test_face(&self, fx: f32, fy: f32) -> PhoneHit {
         let items = self.filtered();
-        PhoneScreenRenderer::hit_test(&items, &self.query, self.scroll_y, fx, fy)
+        let omni_mode = self.omni_mode();
+        let omni_count = if omni_mode { self.omni_items().len() } else { 0 };
+        let has_banner = self.omni_banner().is_some();
+        PhoneScreenRenderer::hit_test(
+            &items,
+            omni_mode,
+            omni_count,
+            has_banner,
+            &self.query,
+            self.scroll_y,
+            fx,
+            fy,
+        )
     }
 
     pub fn handle_scroll(&mut self, dy: f32) {
-        let len = self.filtered().len();
-        let has_calc = evaluate_calc(&self.query).is_some();
-        let max_s = PhoneScreenRenderer::max_scroll(len, has_calc);
+        let has_banner = self.omni_banner().is_some();
+        let max_s = if self.omni_mode() {
+            PhoneScreenRenderer::max_scroll_omni(self.omni_items().len(), has_banner)
+        } else {
+            PhoneScreenRenderer::max_scroll(self.filtered().len(), has_banner)
+        };
         self.target_scroll_y = (self.target_scroll_y + dy).clamp(0.0, max_s);
     }
 
     pub fn handle_hover(&mut self, face: Option<(f32, f32)>, palette: &ThemePalette) {
         let next_hover = match face {
             Some((fx, fy)) => match self.hit_test_face(fx, fy) {
-                PhoneHit::AppTile(idx) => Some(idx),
+                PhoneHit::AppTile(idx) | PhoneHit::OmniRow(idx) => Some(idx),
                 _ => None,
             },
             None => None,
@@ -378,8 +477,14 @@ impl LauncherState {
     pub fn redraw_screen(&mut self, palette: &ThemePalette) {
         let (hm, date) = local_hm_and_date();
         let items = filter_entries(&self.apps, &self.query, self.filter);
+        let omni_mode = self.omni_mode();
+        let omni_banner = self.omni_banner();
+        let omni_items = self.omni_items();
         let bytes = self.renderer.render(crate::phone_screen::ScreenRenderArgs {
             apps: &items,
+            omni_mode,
+            omni_banner: omni_banner.as_ref(),
+            omni_items: &omni_items,
             query: &self.query,
             filter: self.filter,
             selected_idx: self.selected_idx,

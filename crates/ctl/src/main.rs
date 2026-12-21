@@ -516,6 +516,16 @@ fn run() -> Result<i32> {
             },
             false,
         ),
+        ["clip", "list"] => (Request::ClipList, false),
+        ["clip", "clear"] => (Request::ClipClearUnpinned, false),
+        ["ui", "clipboard"] => (
+            Request::UiShow {
+                panel: "clipboard".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
         ["ui", "launcher"] => (
             Request::UiShow { panel: "launcher".into(), title: None, value: None },
             false,

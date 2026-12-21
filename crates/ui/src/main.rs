@@ -1,5 +1,6 @@
 mod anim;
 mod calc;
+mod clipboard_studio;
 mod config;
 mod daemon_ui;
 mod desktop_info;
@@ -10,6 +11,7 @@ mod ipc;
 mod launcher;
 mod mc_tablet;
 mod notify;
+mod omni;
 mod phone_math;
 mod phone_renderer;
 mod phone_screen;
@@ -18,6 +20,7 @@ mod power_screen;
 mod ptero;
 mod screenshot;
 mod sekai;
+mod spectrum;
 mod sticker_ui;
 mod theme;
 
@@ -628,9 +631,18 @@ impl WibuApp {
                             self.launcher.key_nav = false;
                             self.launcher.redraw_screen(&self.palette);
                         }
-                        PhoneHit::CalcCard(res) => {
-                            let _ = Command::new("wl-copy").arg(&res).spawn();
-                            self.launcher.start_close_animation();
+                        PhoneHit::OmniBanner => {
+                            if let Some(act) = self.launcher.omni_banner().and_then(|b| b.action) {
+                                execute_omni_standalone(&act);
+                                self.launcher.start_close_animation();
+                            }
+                        }
+                        PhoneHit::OmniRow(idx) => {
+                            self.launcher.selected_idx = idx;
+                            if let Some(act) = self.launcher.selected_omni_action() {
+                                execute_omni_standalone(&act);
+                                self.launcher.start_close_animation();
+                            }
                         }
                         PhoneHit::AppTile(idx) => {
                             self.launcher.selected_idx = idx;
@@ -985,7 +997,9 @@ impl WibuApp {
                 | ViewAction::MediaApplyCurve(_)
                 | ViewAction::MediaPresetSearch(_)
                 | ViewAction::MediaPresetCategory(_)
-                | ViewAction::MediaOpenEasyEffects => Task::none(),
+                | ViewAction::MediaOpenEasyEffects
+                | ViewAction::MediaToggleAutoEq
+                | ViewAction::MediaBindAutoEqCurrent => Task::none(),
                 ViewAction::Close => {
                     if matches!(self.mode, UiMode::PowerMenu) {
                         self.power.start_close_animation();
@@ -1127,6 +1141,8 @@ impl WibuApp {
                     popup_y: 0.0,
                     popup_progress: if self.bar_popup != BarPopup::None { 1.0 } else { 0.0 },
                     audio: &self.audio,
+                    spectrum_bars: &[0.0; 20],
+                    spectrum_peaks: &[0.0; 20],
                     caffeine_on: self.extras.caffeine_on,
                     night_light_on: self.extras.night_light_on,
                     media_eq_open: false,
@@ -1322,14 +1338,22 @@ pub(crate) fn handle_launcher_key(
             None
         }
         keyboard::Key::Named(keyboard::key::Named::Enter) => {
+            if let Some(act) = launcher.selected_omni_action() {
+                if sync_launch {
+                    execute_omni_standalone(&act);
+                }
+                return Some(true);
+            }
             if let Some(id) = launcher.selected_entry().map(|e| e.id.clone()) {
                 if sync_launch {
                     let _ = rpc(&Request::LauncherLaunch { id });
                 }
                 return Some(true);
             }
-            if let Some(res) = calc::evaluate_calc(&launcher.query) {
-                let _ = Command::new("wl-copy").arg(&res).spawn();
+            if let Some(act) = launcher.omni_banner().and_then(|b| b.action) {
+                if sync_launch {
+                    execute_omni_standalone(&act);
+                }
                 return Some(true);
             }
             None
@@ -1439,6 +1463,29 @@ fn mc_ws_standalone() -> impl iced::futures::Stream<Item = Message> {
             }
         },
     )
+}
+
+pub(crate) fn execute_omni_standalone(act: &omni::OmniAction) {
+    match act {
+        omni::OmniAction::CopyAndPaste(txt) => {
+            clipboard_studio::copy_text_to_clipboard(txt);
+            clipboard_studio::spawn_delayed_auto_paste();
+        }
+        omni::OmniAction::CopyOnly(txt) => {
+            clipboard_studio::copy_text_to_clipboard(txt);
+        }
+        omni::OmniAction::CopyClipId(id) => {
+            let _ = rpc(&Request::ClipCopy { id: id.clone() });
+            clipboard_studio::spawn_delayed_auto_paste();
+        }
+        omni::OmniAction::FocusWindow(id) => {
+            let _ = rpc(&Request::NiriFocusWindow { id: *id });
+        }
+        omni::OmniAction::OpenUrl(url) => {
+            let _ = Command::new("xdg-open").arg(url).spawn();
+        }
+        omni::OmniAction::QuickCmd(cmd) => run_desktop_cmd(cmd),
+    }
 }
 
 pub(crate) fn run_desktop_cmd(cmd: &str) {

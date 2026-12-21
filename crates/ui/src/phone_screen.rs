@@ -1,5 +1,5 @@
-use crate::calc::evaluate_calc;
 use crate::launcher::LauncherFilter;
+use crate::omni::{OmniBanner, OmniItem};
 use crate::theme::hex_rgb;
 use cosmic_text::{Align, Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap};
 use image::imageops::FilterType;
@@ -20,6 +20,7 @@ const GRID_W: f32 = 586.0;
 const COLS: usize = 4;
 const CELL_W: f32 = GRID_W / (COLS as f32);
 const CELL_H: f32 = 152.0;
+pub const OMNI_ROW_H: f32 = 82.0;
 const ICON_SIZE: u32 = 72;
 const VIEWPORT_BOTTOM: f32 = 1178.0;
 
@@ -30,12 +31,16 @@ pub enum PhoneHit {
     FilterWeb,
     FilterNiri,
     ClearSearch,
-    CalcCard(String),
+    OmniBanner,
+    OmniRow(usize),
     AppTile(usize),
 }
 
 pub struct ScreenRenderArgs<'a> {
     pub apps: &'a [&'a AppEntry],
+    pub omni_mode: bool,
+    pub omni_banner: Option<&'a OmniBanner>,
+    pub omni_items: &'a [OmniItem],
     pub query: &'a str,
     pub filter: LauncherFilter,
     pub selected_idx: usize,
@@ -100,19 +105,29 @@ impl PhoneScreenRenderer {
         }
     }
 
-    pub fn grid_top(has_calc: bool) -> f32 {
-        if has_calc { 276.0 } else { 210.0 }
+    pub fn grid_top(has_banner: bool) -> f32 {
+        if has_banner { 276.0 } else { 210.0 }
     }
 
-    pub fn max_scroll(app_count: usize, has_calc: bool) -> f32 {
+    pub fn max_scroll(app_count: usize, has_banner: bool) -> f32 {
         let rows = app_count.div_ceil(COLS);
         let content_h = (rows as f32) * CELL_H;
-        let viewport_h = VIEWPORT_BOTTOM - Self::grid_top(has_calc);
+        let viewport_h = VIEWPORT_BOTTOM - Self::grid_top(has_banner);
         (content_h - viewport_h).max(0.0)
     }
 
+    pub fn max_scroll_omni(omni_count: usize, has_banner: bool) -> f32 {
+        let content_h = (omni_count as f32) * OMNI_ROW_H;
+        let viewport_h = VIEWPORT_BOTTOM - Self::grid_top(has_banner);
+        (content_h - viewport_h).max(0.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn hit_test(
         apps: &[&AppEntry],
+        omni_mode: bool,
+        omni_count: usize,
+        has_banner: bool,
         query: &str,
         scroll_y: f32,
         fx: f32,
@@ -134,25 +149,28 @@ impl PhoneScreenRenderer {
             return PhoneHit::SearchBox;
         }
 
-        let calc = evaluate_calc(query);
-        if let Some(res) = &calc
-            && (34.0..=620.0).contains(&fx)
-            && (204.0..=262.0).contains(&fy)
-        {
-            return PhoneHit::CalcCard(res.clone());
+        if has_banner && (34.0..=620.0).contains(&fx) && (204.0..=262.0).contains(&fy) {
+            return PhoneHit::OmniBanner;
         }
 
-        let top = Self::grid_top(calc.is_some());
+        let top = Self::grid_top(has_banner);
         if (GRID_X..=GRID_X + GRID_W).contains(&fx) && (top..=VIEWPORT_BOTTOM).contains(&fy) {
-            let local_x = fx - GRID_X;
             let local_y = (fy - top) + scroll_y;
             if local_y >= 0.0 {
-                let col = (local_x / CELL_W) as usize;
-                let row = (local_y / CELL_H) as usize;
-                if col < COLS {
-                    let idx = row * COLS + col;
-                    if idx < apps.len() {
-                        return PhoneHit::AppTile(idx);
+                if omni_mode {
+                    let row = (local_y / OMNI_ROW_H) as usize;
+                    if row < omni_count {
+                        return PhoneHit::OmniRow(row);
+                    }
+                } else {
+                    let local_x = fx - GRID_X;
+                    let col = (local_x / CELL_W) as usize;
+                    let row = (local_y / CELL_H) as usize;
+                    if col < COLS {
+                        let idx = row * COLS + col;
+                        if idx < apps.len() {
+                            return PhoneHit::AppTile(idx);
+                        }
                     }
                 }
             }
@@ -163,6 +181,9 @@ impl PhoneScreenRenderer {
     pub fn render(&mut self, args: ScreenRenderArgs<'_>) -> Vec<u8> {
         let ScreenRenderArgs {
             apps,
+            omni_mode,
+            omni_banner,
+            omni_items,
             query,
             filter,
             selected_idx,
@@ -259,7 +280,7 @@ impl PhoneScreenRenderer {
             let placeholder = match filter {
                 LauncherFilter::Web => "Web apps",
                 LauncherFilter::Panel => "Niri panels",
-                _ => "Search apps",
+                _ => "Apps, >cmd, w:, c:, tr:, :",
             };
             self.draw_text(
                 &mut pixmap,
@@ -335,33 +356,57 @@ impl PhoneScreenRenderer {
             );
         }
 
-        // Inline Calculator quick-result card
-        let calc_res = evaluate_calc(query);
-        if let Some(res) = &calc_res {
+        // Inline Omni-Search answer / jump-to-window banner card (Calc, Unit, Hex, Translate, Window)
+        if let Some(banner) = omni_banner {
             fill_rounded_rect(&mut pixmap, 38.0, 208.0, 586.0, 58.0, 22.0, shadow_col);
             fill_rounded_rect(&mut pixmap, 34.0, 204.0, 586.0, 58.0, 22.0, mint_col);
             stroke_rounded_rect(&mut pixmap, 34.0, 204.0, 586.0, 58.0, 22.0, 3.0, border_col);
+
+            // Badge chip inside banner
+            fill_rounded_rect(&mut pixmap, 46.0, 217.0, 82.0, 32.0, 12.0, border_col);
             self.draw_text(
                 &mut pixmap,
-                &format!("= {res}"),
-                54.0,
-                218.0,
-                430.0,
+                &compact_label(&banner.badge, 9),
+                46.0,
+                223.0,
+                82.0,
+                22.0,
+                13.5,
+                18.0,
+                true,
+                Align::Center,
+                TextColor::rgba(255, 255, 255, 255),
+            );
+
+            let mut text_x = 138.0;
+            if let Some((r, g, b)) = banner.swatch {
+                let sw = Color::from_rgba8(r, g, b, 255);
+                fill_rounded_rect(&mut pixmap, text_x, 217.0, 32.0, 32.0, 10.0, sw);
+                stroke_rounded_rect(&mut pixmap, text_x, 217.0, 32.0, 32.0, 10.0, 2.5, border_col);
+                text_x += 42.0;
+            }
+            let text_w = (512.0 - text_x).max(120.0);
+            self.draw_text(
+                &mut pixmap,
+                &compact_label(&banner.text, 34),
+                text_x,
+                219.0,
+                text_w,
                 30.0,
-                23.0,
-                28.0,
+                20.0,
+                26.0,
                 true,
                 Align::Left,
                 ink_tc,
             );
             self.draw_text(
                 &mut pixmap,
-                "Copy",
-                520.0,
-                220.0,
-                80.0,
+                &banner.action_hint,
+                516.0,
+                221.0,
+                88.0,
                 26.0,
-                16.0,
+                15.0,
                 22.0,
                 true,
                 Align::Right,
@@ -369,8 +414,8 @@ impl PhoneScreenRenderer {
             );
         }
 
-        // Borderless 4-column grid clipped to viewport
-        let grid_top = Self::grid_top(calc_res.is_some());
+        // Clipped viewport below search/banner
+        let grid_top = Self::grid_top(omni_banner.is_some());
         let mut clip_mask = Mask::new(SCREEN_W, SCREEN_H).expect("clip mask");
         let y0 = (grid_top.floor() as usize).min(SCREEN_H as usize);
         let y1 = (VIEWPORT_BOTTOM.ceil() as usize).min(SCREEN_H as usize);
@@ -378,6 +423,182 @@ impl PhoneScreenRenderer {
             let start = y0 * (SCREEN_W as usize);
             let end = y1 * (SCREEN_W as usize);
             clip_mask.data_mut()[start..end].fill(255);
+        }
+
+        // Prefix Omni-Search List Mode (`>`, `w:`, `c:`, `:`, `yt:`, `g:`, `aw:`, `gh:`, `tr:`)
+        if omni_mode {
+            if omni_items.is_empty() {
+                self.draw_text(
+                    &mut pixmap,
+                    "Tidak ada hasil Omni-Search",
+                    60.0,
+                    grid_top + 100.0,
+                    534.0,
+                    36.0,
+                    21.0,
+                    28.0,
+                    true,
+                    Align::Center,
+                    ink_tc,
+                );
+                self.draw_text(
+                    &mut pixmap,
+                    "Prefix: >cmd  w:win  c:clip  :kao  tr:teks  yt:/g:/aw:",
+                    46.0,
+                    grid_top + 144.0,
+                    562.0,
+                    30.0,
+                    15.5,
+                    22.0,
+                    false,
+                    Align::Center,
+                    muted_tc,
+                );
+                return pixmap.take();
+            }
+
+            let start_row = (scroll_y / OMNI_ROW_H).floor().max(0.0) as usize;
+            let visible_rows = ((VIEWPORT_BOTTOM - grid_top) / OMNI_ROW_H).ceil() as usize + 2;
+            let end_idx = (start_row + visible_rows).min(omni_items.len());
+
+            for (idx, item) in omni_items.iter().enumerate().take(end_idx).skip(start_row) {
+                let ry = grid_top + (idx as f32) * OMNI_ROW_H - scroll_y;
+                let lit = hover_idx == Some(idx) || idx == selected_idx;
+                let card_fill = if lit { mint_col } else { Color::WHITE };
+                fill_rounded_rect_masked(
+                    &mut pixmap,
+                    GRID_X + 4.0,
+                    ry + 6.0,
+                    GRID_W - 4.0,
+                    OMNI_ROW_H - 12.0,
+                    20.0,
+                    shadow_col,
+                    &clip_mask,
+                );
+                fill_rounded_rect_masked(
+                    &mut pixmap,
+                    GRID_X,
+                    ry + 2.0,
+                    GRID_W - 4.0,
+                    OMNI_ROW_H - 12.0,
+                    20.0,
+                    card_fill,
+                    &clip_mask,
+                );
+                stroke_rounded_rect_masked(
+                    &mut pixmap,
+                    GRID_X,
+                    ry + 2.0,
+                    GRID_W - 4.0,
+                    OMNI_ROW_H - 12.0,
+                    20.0,
+                    if lit { 3.2 } else { 2.0 },
+                    border_col,
+                    &clip_mask,
+                );
+
+                // Badge pill
+                let badge_bg = if lit { border_col } else { surf_var_col };
+                let badge_fg = if lit {
+                    TextColor::rgba(255, 255, 255, 255)
+                } else {
+                    ink_tc
+                };
+                fill_rounded_rect_masked(
+                    &mut pixmap,
+                    GRID_X + 14.0,
+                    ry + 18.0,
+                    72.0,
+                    36.0,
+                    12.0,
+                    badge_bg,
+                    &clip_mask,
+                );
+                self.draw_text_masked(
+                    &mut pixmap,
+                    &compact_label(&item.badge, 7),
+                    GRID_X + 14.0,
+                    ry + 26.0,
+                    72.0,
+                    22.0,
+                    14.0,
+                    18.0,
+                    true,
+                    Align::Center,
+                    badge_fg,
+                    Some(&clip_mask),
+                );
+
+                let mut tx = GRID_X + 98.0;
+                if let Some((r, g, b)) = item.swatch {
+                    let sw = Color::from_rgba8(r, g, b, 255);
+                    fill_rounded_rect_masked(
+                        &mut pixmap,
+                        tx,
+                        ry + 20.0,
+                        32.0,
+                        32.0,
+                        10.0,
+                        sw,
+                        &clip_mask,
+                    );
+                    stroke_rounded_rect_masked(
+                        &mut pixmap,
+                        tx,
+                        ry + 20.0,
+                        32.0,
+                        32.0,
+                        10.0,
+                        2.0,
+                        border_col,
+                        &clip_mask,
+                    );
+                    tx += 42.0;
+                }
+                let tw = (GRID_X + GRID_W - 18.0 - tx).max(160.0);
+                self.draw_text_masked(
+                    &mut pixmap,
+                    &compact_label(&item.title, 44),
+                    tx,
+                    ry + 13.0,
+                    tw,
+                    26.0,
+                    18.5,
+                    22.0,
+                    true,
+                    Align::Left,
+                    ink_tc,
+                    Some(&clip_mask),
+                );
+                self.draw_text_masked(
+                    &mut pixmap,
+                    &compact_label(&item.subtitle, 54),
+                    tx,
+                    ry + 41.0,
+                    tw,
+                    22.0,
+                    14.0,
+                    18.0,
+                    false,
+                    Align::Left,
+                    muted_tc,
+                    Some(&clip_mask),
+                );
+            }
+
+            let max_scroll = Self::max_scroll_omni(omni_items.len(), omni_banner.is_some());
+            if max_scroll > 1.0 {
+                let vp_h = VIEWPORT_BOTTOM - grid_top;
+                let total_h = vp_h + max_scroll;
+                let thumb_h = (vp_h * (vp_h / total_h)).clamp(36.0, vp_h * 0.7);
+                let frac = (scroll_y / max_scroll).clamp(0.0, 1.0);
+                let thumb_y = grid_top + frac * (vp_h - thumb_h);
+                let track_col = color_from_hex(&palette.sticker_border, (0, 80, 79), 50);
+                let thumb_col = color_from_hex(&palette.sticker_border, (0, 80, 79), 160);
+                fill_rounded_rect(&mut pixmap, 632.0, grid_top, 5.0, vp_h, 2.5, track_col);
+                fill_rounded_rect(&mut pixmap, 632.0, thumb_y, 5.0, thumb_h, 2.5, thumb_col);
+            }
+            return pixmap.take();
         }
 
         if apps.is_empty() {
@@ -506,7 +727,7 @@ impl PhoneScreenRenderer {
         }
 
         // Scrollbar when scrollable
-        let max_scroll = Self::max_scroll(apps.len(), calc_res.is_some());
+        let max_scroll = Self::max_scroll(apps.len(), omni_banner.is_some());
         if max_scroll > 1.0 {
             let vp_h = VIEWPORT_BOTTOM - grid_top;
             let total_h = vp_h + max_scroll;

@@ -1,5 +1,6 @@
 mod apps;
 mod audio;
+mod clipboard;
 mod hardware;
 mod net;
 mod niri;
@@ -51,6 +52,11 @@ async fn main() -> Result<()> {
     tokio::spawn(niri::run_event_loop(ctx.niri.clone()));
     tokio::spawn(notifications::run_dbus_service(ctx.notifs.clone()));
     tokio::spawn(polkit::run_polkit_agent(ctx.polkit.clone()));
+    tokio::spawn(clipboard::run_watcher_supervisor());
+    tokio::spawn(audio::run_auto_eq_watcher(
+        ctx.audio.clone(),
+        ctx.notifs.clone(),
+    ));
 
     loop {
         let (stream, _) = listener.accept().await?;
@@ -107,6 +113,12 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::NiriFocusWindow { id } => {
             match niri::send_action(json!({ "FocusWindow": { "id": id } })).await {
                 Ok(()) => Response::Ok { message: "focused window".into() },
+                Err(message) => Response::Error { message },
+            }
+        }
+        Request::NiriCloseWindow { id } => {
+            match niri::send_action(json!({ "CloseWindow": { "id": id } })).await {
+                Ok(()) => Response::Ok { message: "closed window".into() },
                 Err(message) => Response::Error { message },
             }
         }
@@ -257,6 +269,58 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
             .await
             {
                 Ok(Ok(snap)) => Response::AudioStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::AudioSetAutoEq { enabled, rules } => {
+            let store = ctx.audio.clone();
+            match tokio::task::spawn_blocking(move || {
+                let mut g = store.lock().expect("audio mutex");
+                audio::set_auto_eq(&mut g, enabled, rules)
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::AudioStatus(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::ClipList => match tokio::task::spawn_blocking(clipboard::gather_clipboard_snapshot).await {
+            Ok(snap) => Response::Clipboard(snap),
+            Err(e) => Response::Error { message: e.to_string() },
+        },
+        Request::ClipPinToggle { id } => {
+            match tokio::task::spawn_blocking(move || clipboard::toggle_pin(&id)).await {
+                Ok(Ok(snap)) => Response::Clipboard(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::ClipCopy { id } => {
+            match tokio::task::spawn_blocking(move || clipboard::copy_item(&id)).await {
+                Ok(Ok(message)) => Response::Ok { message },
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::ClipDelete { id } => {
+            match tokio::task::spawn_blocking(move || clipboard::delete_item(&id)).await {
+                Ok(Ok(snap)) => Response::Clipboard(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::ClipClearUnpinned => {
+            match tokio::task::spawn_blocking(clipboard::clear_unpinned).await {
+                Ok(Ok(snap)) => Response::Clipboard(snap),
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::ScratchpadSave { text } => {
+            match tokio::task::spawn_blocking(move || clipboard::save_scratchpad(&text)).await {
+                Ok(Ok(())) => Response::Ok { message: "saved scratchpad".into() },
                 Ok(Err(e)) => Response::Error { message: e.to_string() },
                 Err(e) => Response::Error { message: e.to_string() },
             }
