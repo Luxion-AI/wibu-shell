@@ -412,7 +412,14 @@ impl LockApp {
                 self.fprint_hint = hint;
                 Task::none()
             }
-            Message::FprintMatched => Task::done(Message::UnLock),
+            Message::FprintMatched => {
+                if self.checking {
+                    Task::none()
+                } else {
+                    self.checking = true;
+                    Task::done(Message::UnLock)
+                }
+            }
             Message::Submit => {
                 if self.checking {
                     return Task::none();
@@ -2511,11 +2518,11 @@ fn now_clock_strings() -> ClockStrings {
 
 fn hex_color(hex: &str) -> Color {
     let s = hex.trim_start_matches('#');
-    if s.len() >= 6
+    if let (Some(rs), Some(gs), Some(bs)) = (s.get(0..2), s.get(2..4), s.get(4..6))
         && let (Ok(r), Ok(g), Ok(b)) = (
-            u8::from_str_radix(&s[0..2], 16),
-            u8::from_str_radix(&s[2..4], 16),
-            u8::from_str_radix(&s[4..6], 16),
+            u8::from_str_radix(rs, 16),
+            u8::from_str_radix(gs, 16),
+            u8::from_str_radix(bs, 16),
         )
     {
         return Color::from_rgb8(r, g, b);

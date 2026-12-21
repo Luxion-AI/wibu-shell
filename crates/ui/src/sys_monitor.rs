@@ -98,10 +98,13 @@ impl SysMonitorState {
         } else {
             0.0
         };
-        let gpu_pct = snap.gpu_util_pct.map(f32::from).unwrap_or(0.0);
         push_ring(&mut self.cpu_hist, snap.cpu_pct.clamp(0.0, 100.0));
         push_ring(&mut self.ram_hist, ram_pct);
-        push_ring(&mut self.gpu_hist, gpu_pct);
+        // When the GPU reports no utilization, carry the last known sample
+        // forward instead of pushing a fake 0.0 spike.
+        if let Some(pct) = snap.gpu_util_pct.map(f32::from) {
+            push_ring(&mut self.gpu_hist, pct.clamp(0.0, 100.0));
+        }
         self.snapshot = snap;
     }
 
@@ -117,9 +120,8 @@ impl SysMonitorState {
     }
 
     pub fn notify_surface_ready(&mut self, now: Instant) {
-        if self.open_started.is_some() && self.close_started.is_none() {
+        if self.progress == 0.0 && self.open_started.is_some() && self.close_started.is_none() {
             self.open_started = Some(now);
-            self.progress = 0.0;
         }
     }
 
@@ -442,9 +444,14 @@ impl SysMonitorState {
         let procs = self.filtered_processes();
         let mut proc_col = column![].spacing(4).width(Length::Fill);
         if procs.is_empty() {
+            let empty_msg = if self.query.trim().is_empty() {
+                "Memuat daftar proses aktif…"
+            } else {
+                "Tidak ada proses yang cocok."
+            };
             proc_col = proc_col.push(
                 container(
-                    text("Memuat daftar proses aktif...")
+                    text(empty_msg)
                         .font(MED_FONT)
                         .size(11.0)
                         .color(c.ink_sub),
@@ -511,7 +518,7 @@ impl SysMonitorState {
                         text(if is_armed { "Yakin?" } else { "Kill" })
                             .font(BOLD_FONT)
                             .size(9.2)
-                            .color(if is_armed { Color::WHITE } else { c.coral }),
+                            .color(if is_armed { c.ring_white } else { c.coral }),
                     )
                     .padding([3, 7])
                     .on_press(if is_armed {
@@ -525,7 +532,7 @@ impl SysMonitorState {
                             background: Some(Background::Color(if is_armed {
                                 c.coral
                             } else if hov {
-                                Color::from_rgba(0.95, 0.35, 0.48, 0.25)
+                                mix_col(c.surface_tile, c.coral, 0.25)
                             } else {
                                 c.surface_tile
                             })),

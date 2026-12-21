@@ -15,6 +15,7 @@ mod sysmon;
 mod theming;
 mod tray;
 mod updates;
+mod util;
 mod wallhaven;
 
 use anyhow::Result;

@@ -312,6 +312,8 @@ struct WibuUiDaemon {
     active_icon: ActiveAppIcon,
     album_art_key: Option<String>,
     album_art: Option<iced::widget::image::Handle>,
+    album_accent: Option<crate::album_accent::AlbumAccent>,
+    audio_env: f32,
     osd_seq: u64,
     eq_phase: f32,
     launcher_cache: canvas::Cache,
@@ -708,6 +710,8 @@ impl WibuUiDaemon {
                 active_icon: ActiveAppIcon::None,
                 album_art_key: None,
                 album_art: None,
+                album_accent: None,
+                audio_env: 0.0,
                 osd_seq: 0,
                 eq_phase: 0.0,
                 launcher_cache: canvas::Cache::default(),
@@ -924,12 +928,24 @@ impl WibuUiDaemon {
             );
         }
         if self.bar_vis {
-            subs.push(iced::time::every(Duration::from_secs(4)).map(|_| DaemonMsg::RefreshWaveA));
+            let wave_popup_open = self.bar_popup_anim.is_active()
+                && matches!(
+                    self.bar_popup_anim.visible(),
+                    Some(BarPopup::Tray | BarPopup::Privacy | BarPopup::Updates)
+                );
+            let wave_secs = if wave_popup_open { 4 } else { 10 };
+            subs.push(
+                iced::time::every(Duration::from_secs(wave_secs))
+                    .map(|_| DaemonMsg::RefreshWaveA),
+            );
         }
         if self.hub_vis && self.hub.tab == HubTab::Net && self.sysctl.bt_scanning {
             subs.push(iced::time::every(Duration::from_millis(1600)).map(|_| DaemonMsg::RefreshSysCtl));
         }
-        if (self.bar_vis || (self.dock_vis && !self.dock.hidden)) && self.extras.media_playing {
+        let bar_eq_needed =
+            self.bar_vis && !self.modes.game_active && !self.modes.cinema_active;
+        let dock_eq_needed = self.dock_vis && !self.dock.hidden;
+        if (bar_eq_needed || dock_eq_needed) && self.extras.media_playing {
             subs.push(iced::time::every(Duration::from_millis(200)).map(|_| DaemonMsg::EqTick));
         }
 
@@ -974,6 +990,13 @@ impl WibuUiDaemon {
     }
 
     fn sync_tray_icon_cache(&mut self) {
+        let active_paths: std::collections::HashSet<&str> = self
+            .tray
+            .items
+            .iter()
+            .filter_map(|it| it.icon_path.as_deref())
+            .collect();
+        self.tray_icons.retain(|k, _| active_paths.contains(k.as_str()));
         for it in &self.tray.items {
             if let Some(path) = &it.icon_path
                 && !self.tray_icons.contains_key(path)
@@ -2253,6 +2276,9 @@ impl WibuUiDaemon {
             .map(|p| load_app_icon_handle(&p))
             .unwrap_or(ActiveAppIcon::None);
         if !matches!(icon, ActiveAppIcon::None) {
+            if self.active_icon_cache.len() >= 64 {
+                self.active_icon_cache.clear();
+            }
             self.active_icon_cache.insert(app_id, icon.clone());
         }
         self.active_icon = icon;
@@ -5384,6 +5410,17 @@ impl WibuUiDaemon {
                 Task::none()
             }
             DaemonMsg::SpectrumSample(bars) => {
+                // Fast-attack / slow-release audio envelope for music-reactive Media bloom.
+                let sum: f32 = bars.iter().copied().sum();
+                let level = (sum / (bars.len().max(1) as f32) * 2.2).clamp(0.0, 1.0);
+                if level > self.audio_env {
+                    self.audio_env += 0.28 * (level - self.audio_env);
+                } else {
+                    self.audio_env *= 0.90;
+                    if self.audio_env < 0.01 {
+                        self.audio_env = 0.0;
+                    }
+                }
                 self.spectrum.apply_sample(bars);
                 Task::none()
             }
@@ -5627,6 +5664,13 @@ impl WibuUiDaemon {
                             .filter(|b| b.len() > 256)
                             .map(iced::widget::image::Handle::from_bytes)
                     });
+                    self.album_accent = ex
+                        .media_art_path
+                        .as_deref()
+                        .and_then(crate::album_accent::extract_album_accent_path);
+                }
+                if !ex.media_playing {
+                    self.audio_env = 0.0;
                 }
                 self.extras = ex;
                 self.media_pos_at = Instant::now();
@@ -7884,6 +7928,8 @@ impl WibuUiDaemon {
                     notifications: &self.notify.snapshot,
                     active_icon: &self.active_icon,
                     album_art: self.album_art.as_ref(),
+                    album_accent: self.album_accent,
+                    audio_env: self.audio_env,
                     eq_phase: self.eq_phase,
                     popup_visible: pop_vis,
                     popup_highlighted: pop_hi,
@@ -7935,6 +7981,8 @@ impl WibuUiDaemon {
                     notifications: &self.notify.snapshot,
                     active_icon: &self.active_icon,
                     album_art: self.album_art.as_ref(),
+                    album_accent: self.album_accent,
+                    audio_env: self.audio_env,
                     eq_phase: self.eq_phase,
                     popup_visible: BarPopup::None,
                     popup_highlighted: pop_hi,

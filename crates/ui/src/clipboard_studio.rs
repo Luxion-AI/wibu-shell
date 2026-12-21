@@ -30,6 +30,52 @@ const OPEN_SECS: f32 = 0.28;
 const CLOSE_SECS: f32 = 0.20;
 const CARD_W: f32 = 540.0;
 
+/// Tactile bevelled keyboard keycap (hard bottom shadow, crisp hairline border).
+fn keycap<'a>(label: &'static str, c: SekaiPalette) -> Element<'a, ClipStudioMsg> {
+    container(text(label).font(BOLD_FONT).size(9.2).color(c.ink))
+        .padding([2, 6])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(mix_col(
+                c.chip_fill,
+                c.ring_white,
+                0.10,
+            ))),
+            border: Border {
+                color: c.line,
+                width: 1.3,
+                radius: 6.0.into(),
+            },
+            shadow: Shadow {
+                color: c.line_shadow,
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 0.0,
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Crisp accented pill badge for transient status feedback (Copied! / Pinned! / ...).
+fn status_pill<'a>(label: &'a str, accent: Color, c: SekaiPalette) -> Element<'a, ClipStudioMsg> {
+    container(text(label).font(BOLD_FONT).size(10.0).color(c.on_accent))
+        .padding([3, 9])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(accent)),
+            border: Border {
+                color: c.ring_white,
+                width: 1.4,
+                radius: 11.0.into(),
+            },
+            shadow: Shadow {
+                color: c.line_shadow,
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 0.0,
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
 const KAOMOJI_SNIPPETS: &[&str] = &[
     "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧",
     "¯\\_(ツ)_/¯",
@@ -484,22 +530,40 @@ impl ClipboardStudioState {
             self.view_history_list(c)
         };
 
-        // Footer hint bar
-        let hint_text = self
+        // Footer hint bar: crisp keycap legend on the left; transient status
+        // feedback pops as an accented pill badge on the right while active.
+        let active_hint = self
             .status_hint
             .as_ref()
             .filter(|(_, at)| at.elapsed() < Duration::from_secs(3))
-            .map(|(s, _)| s.as_str())
-            .unwrap_or("Enter: Paste · ↑↓: Pilih · Ctrl+P: Pin · Esc: Tutup");
+            .map(|(s, _)| s.as_str());
 
-        let footer = row![
+        let mut footer = row![
             sekai_diamond(6.0, c.accent_cyan, Color::TRANSPARENT),
-            text(hint_text).font(MED_FONT).size(10.5).color(c.ink_sub),
+            row![
+                row![keycap("Enter", c), text("Paste").font(MED_FONT).size(10.0).color(c.ink_sub),].spacing(4).align_y(Alignment::Center),
+                text("·").font(MED_FONT).size(10.0).color(c.surface_divider),
+                row![keycap("↑↓", c), text("Pilih").font(MED_FONT).size(10.0).color(c.ink_sub),].spacing(4).align_y(Alignment::Center),
+                text("·").font(MED_FONT).size(10.0).color(c.surface_divider),
+                row![keycap("Ctrl+P", c), text("Pin").font(MED_FONT).size(10.0).color(c.ink_sub),].spacing(4).align_y(Alignment::Center),
+                text("·").font(MED_FONT).size(10.0).color(c.surface_divider),
+                row![keycap("Esc", c), text("Tutup").font(MED_FONT).size(10.0).color(c.ink_sub),].spacing(4).align_y(Alignment::Center),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
             Space::new().width(Length::Fill),
-            text("Mod+V").font(BOLD_FONT).size(10.5).color(c.accent_mint),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
+
+        match active_hint {
+            Some(hint) => {
+                footer = footer.push(status_pill(hint, c.accent_mint, c));
+            }
+            None => {
+                footer = footer.push(keycap("Mod+V", c));
+            }
+        }
 
         let inner_col = column![header, search_row, filter_row, body, footer].spacing(10);
         let card = sekai_card(inner_col.into(), CARD_W, 14, c);
@@ -661,20 +725,79 @@ impl ClipboardStudioState {
                 ..Default::default()
             });
 
-            let preview_str = trim_preview(&item.preview, 72);
+            // Quiet meta chip right next to the type tag: hex value for
+            // colors, character count for text-ish clips, real size token for
+            // images (parsed from the preview only — never invented).
+            let mut meta_chips: Vec<Element<'_, ClipStudioMsg>> = Vec::new();
+            match item.kind.as_str() {
+                "color" => {
+                    let hex_lbl = parse_hex_swatch(&item.preview).map_or_else(
+                        || item.preview.trim().to_uppercase(),
+                        |sw| {
+                            format!(
+                                "#{:02X}{:02X}{:02X}",
+                                (sw.r * 255.0).round() as u8,
+                                (sw.g * 255.0).round() as u8,
+                                (sw.b * 255.0).round() as u8
+                            )
+                        },
+                    );
+                    meta_chips.push(
+                        text(hex_lbl)
+                            .font(BOLD_FONT)
+                            .size(9.0)
+                            .color(c.accent_mint)
+                            .into(),
+                    );
+                }
+                "image" => {
+                    meta_chips.push(
+                        text("PNG").font(BOLD_FONT).size(8.5).color(c.pink).into(),
+                    );
+                    if let Some(tok) = size_token(&item.preview) {
+                        meta_chips.push(
+                            text(tok)
+                                .font(MED_FONT)
+                                .size(9.0)
+                                .color(c.ink_sub)
+                                .into(),
+                        );
+                    }
+                }
+                _ => {
+                    let n = item.preview.chars().count();
+                    meta_chips.push(
+                        text(format!("{n} ch"))
+                            .font(MED_FONT)
+                            .size(9.0)
+                            .color(c.ink_sub)
+                            .into(),
+                    );
+                }
+            }
+
+            let preview_str = trim_preview(&item.preview, 46);
             let main_btn = button(
                 row![
                     leading,
-                    column![
-                        row![tag_chip].spacing(5).align_y(Alignment::Center),
-                        text(preview_str)
-                            .font(MED_FONT)
-                            .size(12.0)
-                            .color(c.ink)
-                            .line_height(1.22),
-                    ]
-                    .spacing(3)
-                    .width(Length::Fill),
+                    container(
+                        column![
+                            row![tag_chip]
+                                .spacing(5)
+                                .align_y(Alignment::Center)
+                                .extend(meta_chips),
+                            text(preview_str)
+                                .font(MED_FONT)
+                                .size(11.8)
+                                .color(c.ink)
+                                .line_height(1.2)
+                                .wrapping(text::Wrapping::None),
+                        ]
+                        .spacing(3)
+                        .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .clip(true),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
@@ -742,7 +865,25 @@ impl ClipboardStudioState {
                 ClipStudioMsg::DeleteItem(item.id.clone()),
             );
 
-            let row_w = row![main_btn, pin_btn, copy_only_btn, del_btn]
+            // Subtle mint accent rail on the selected row so keyboard
+            // navigation reads instantly.
+            let sel_bar: Element<'a, ClipStudioMsg> = if selected {
+                container(Space::new().width(3.0).height(26.0)).style(move |_| {
+                    container::Style {
+                        background: Some(Background::Color(c.accent_mint)),
+                        border: Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }
+                })
+                .into()
+            } else {
+                Space::new().width(0.0).into()
+            };
+
+            let row_w = row![sel_bar, main_btn, pin_btn, copy_only_btn, del_btn]
                 .spacing(5)
                 .align_y(Alignment::Center);
             list_col = list_col.push(
@@ -916,6 +1057,24 @@ fn mini_action_btn<'a>(
     .into()
 }
 
+/// Extracts the real size token from an image preview string
+/// (e.g. `binary data 10 KiB png 103x166` -> `10 KiB`) without inventing numbers.
+fn size_token(preview: &str) -> Option<String> {
+    let toks: Vec<&str> = preview.split_whitespace().collect();
+    for pair in toks.windows(2) {
+        let num = pair[0];
+        let unit = pair[1];
+        if num.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+            && matches!(unit, "B" | "KB" | "KiB" | "MB" | "MiB" | "GB" | "GiB")
+        {
+            return Some(format!("{num} {unit}"));
+        }
+    }
+    toks.into_iter()
+        .find(|t| t.ends_with('B') && t.chars().next().is_some_and(|ch| ch.is_ascii_digit()))
+        .map(str::to_string)
+}
+
 fn trim_preview(s: &str, max_chars: usize) -> String {
     let mut out = String::new();
     for (n, ch) in s.chars().enumerate() {
@@ -1041,6 +1200,14 @@ mod tests {
         assert!(parse_hex_swatch("#45d2c4").is_some());
         assert!(parse_hex_swatch("#0af").is_some());
         assert!(parse_hex_swatch("not-a-color").is_none());
+    }
+
+    #[test]
+    fn size_token_extracts_real_image_size() {
+        assert_eq!(size_token("binary data 10 KiB png 103x166").as_deref(), Some("10 KiB"));
+        assert_eq!(size_token("binary data 1.2 MiB png").as_deref(), Some("1.2 MiB"));
+        assert_eq!(size_token("binary data png"), None);
+        assert_eq!(size_token("hello world"), None);
     }
 
     #[test]

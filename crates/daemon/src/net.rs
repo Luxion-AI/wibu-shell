@@ -38,7 +38,7 @@ impl SysControlStore {
                 _ => self.wlsunset_child = None,
             }
         }
-        is_proc_running("wlsunset")
+        crate::util::is_proc_running("wlsunset")
     }
 
     fn is_caffeine_alive(&mut self) -> bool {
@@ -98,24 +98,6 @@ fn run_cmd_status(bin: &str, args: &[&str]) -> (bool, String) {
         }
         Err(e) => (false, e.to_string()),
     }
-}
-
-fn is_proc_running(target: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return false;
-    };
-    for ent in entries.flatten() {
-        let name = ent.file_name();
-        if !name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
-            continue;
-        }
-        if let Ok(comm) = std::fs::read_to_string(ent.path().join("comm"))
-            && comm.trim() == target
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// Parses `nmcli -t -f NAME,TYPE con show` to identify saved wireless profiles.

@@ -61,14 +61,25 @@ impl ModFilter {
 
     pub fn matches(self, combo: &str) -> bool {
         let low = combo.to_ascii_lowercase();
+        let tokens: Vec<&str> = low.split('+').map(str::trim).collect();
         match self {
             Self::All => true,
-            Self::Mod => low.contains("mod+"),
-            Self::Shift => low.contains("shift+"),
-            Self::Alt => low.contains("alt+"),
-            Self::Ctrl => low.contains("ctrl+"),
-            Self::Media => low.starts_with("xf86"),
+            Self::Mod => tokens.contains(&"mod"),
+            Self::Shift => tokens.contains(&"shift"),
+            Self::Alt => tokens.contains(&"alt"),
+            Self::Ctrl => tokens.contains(&"ctrl"),
+            Self::Media => tokens.first().is_some_and(|t| t.starts_with("xf86")),
         }
+    }
+}
+
+fn truncate_chars(s: &str, max: usize, ellipsis: &str) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push_str(ellipsis);
+        out
     }
 }
 
@@ -324,14 +335,12 @@ impl KeybindsStudioState {
         for p in keybinds_kdl_paths() {
             if let Ok(raw) = std::fs::read_to_string(&p) {
                 let parsed = parse_niri_keybinds_kdl(&raw);
-                if !parsed.is_empty() {
-                    self.entries = parsed;
-                    self.source_label = p
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "keybinds.kdl".into());
-                    return;
-                }
+                self.entries = parsed;
+                self.source_label = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "keybinds.kdl".into());
+                return;
             }
         }
     }
@@ -640,8 +649,9 @@ impl KeybindsStudioState {
                             );
                         }
 
-                        let short_title: String = e.title.chars().take(34).collect();
-                        let short_act: String = e.raw_action.chars().take(40).collect();
+                        let short_title: String =
+                            truncate_chars(&e.title, 34, "…");
+                        let short_act: String = truncate_chars(&e.raw_action, 40, "…");
 
                         let item_btn = button(
                             row![
@@ -1067,5 +1077,15 @@ binds {
         assert_eq!(normalize_key_token("Slash"), "/");
         assert_eq!(normalize_key_token("Period"), ".");
         assert_eq!(normalize_key_token("Space"), "SPACE");
+    }
+
+    #[test]
+    fn mod_filter_matches_exact_tokens() {
+        assert!(ModFilter::Ctrl.matches("Ctrl+Mod+Q"));
+        assert!(ModFilter::Mod.matches("Ctrl+Mod+Q"));
+        assert!(!ModFilter::Alt.matches("AltGr+X"));
+        assert!(ModFilter::Alt.matches("Alt+X"));
+        assert!(ModFilter::Media.matches("XF86AudioRaiseVolume"));
+        assert!(!ModFilter::Mod.matches("XF86AudioRaiseVolume"));
     }
 }

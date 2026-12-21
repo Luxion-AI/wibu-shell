@@ -1,3 +1,4 @@
+use crate::album_accent::{AlbumAccent, media_plate_colors};
 use crate::config::{ActiveAppIcon, local_calendar_info_offset, local_clock_formatted};
 use crate::desktop_info::DesktopExtras;
 use crate::eq_widget::{
@@ -5,9 +6,10 @@ use crate::eq_widget::{
 };
 use crate::lyrics_hud::active_lyric_index;
 use crate::sekai::{
-    SekaiPalette, sekai_card, sekai_chip_pill, sekai_compass, sekai_diamond, sekai_glossy_tile,
-    sekai_month_diamonds, sekai_pill_btn, sekai_plate as sekai_hero_plate, sekai_segment_switch,
-    sekai_slanted_gauge, sekai_tilted_stamp, sekai_uv_dots, sticker_text,
+    MED_FONT, SekaiPalette, WsTokenArgs, mix_col, ms_icon, sekai_card, sekai_chip_pill,
+    sekai_compass, sekai_diamond, sekai_glossy_tile, sekai_month_diamonds, sekai_pill_btn,
+    sekai_plate as sekai_hero_plate, sekai_progress_hairline, sekai_segment_switch,
+    sekai_slanted_gauge, sekai_tilted_stamp, sekai_uv_dots, sekai_ws_token, sticker_text,
 };
 use crate::theme::hex_color;
 use iced::mouse;
@@ -156,21 +158,6 @@ const BOLD_FONT: iced::Font = iced::Font {
     style: iced::font::Style::Normal,
 };
 
-fn ms_icon<'a, M: 'a>(cp: &'static str, size: f32, color: Color) -> Element<'a, M> {
-    container(
-        text(cp)
-            .font(MS_FONT)
-            .size(size)
-            .color(color)
-            .line_height(1.0)
-            .align_x(iced::alignment::Horizontal::Center)
-            .align_y(iced::alignment::Vertical::Center),
-    )
-    .center_x(Length::Shrink)
-    .center_y(Length::Fill)
-    .into()
-}
-
 fn ms_icon_box<'a, M: 'a>(cp: &'static str, size: f32, color: Color, w: f32, h: f32) -> Element<'a, M> {
     container(
         text(cp)
@@ -186,16 +173,6 @@ fn ms_icon_box<'a, M: 'a>(cp: &'static str, size: f32, color: Color, w: f32, h: 
     .center_x(w)
     .center_y(h)
     .into()
-}
-
-fn mix_col(a: Color, b: Color, t: f32) -> Color {
-    let k = t.clamp(0.0, 1.0);
-    Color::from_rgba(
-        a.r + (b.r - a.r) * k,
-        a.g + (b.g - a.g) * k,
-        a.b + (b.b - a.b) * k,
-        a.a + (b.a - a.a) * k,
-    )
 }
 
 fn v_grad(top: Color, bot: Color) -> Background {
@@ -911,6 +888,8 @@ pub struct BarViewArgs<'a> {
     pub notifications: &'a NotificationSnapshot,
     pub active_icon: &'a ActiveAppIcon,
     pub album_art: Option<&'a iced::widget::image::Handle>,
+    pub album_accent: Option<AlbumAccent>,
+    pub audio_env: f32,
     pub eq_phase: f32,
     /// Popup currently being rendered (remains set while gliding closed).
     pub popup_visible: BarPopup,
@@ -955,33 +934,33 @@ pub struct BarViewArgs<'a> {
 // + Double-Outlined Pill Buttons + Glossy Metric Tiles + Rhythm Diamonds)
 // ---------------------------------------------------------------------------
 
-fn load_tier(pct: u8) -> (&'static str, Color, Color) {
+fn load_tier(pct: u8, c: SekaiPalette) -> (&'static str, Color, Color) {
     if pct >= 90 {
-        ("MAXED", Color::from_rgb8(0xf4, 0x6c, 0x8a), Color::WHITE)
+        ("MAXED", c.coral, c.ring_white)
     } else if pct >= 75 {
-        ("HEAVY", Color::from_rgb8(0xff, 0x9e, 0xcb), Color::from_rgb8(0x04, 0x36, 0x39))
+        ("HEAVY", c.pink, c.on_accent)
     } else if pct >= 50 {
-        ("BUSY", Color::from_rgb8(0xff, 0xe0, 0x66), Color::from_rgb8(0x04, 0x36, 0x39))
+        ("BUSY", c.yellow, c.on_accent)
     } else if pct >= 20 {
-        ("STEADY", Color::from_rgb8(0x80, 0xd5, 0xd3), Color::from_rgb8(0x04, 0x36, 0x39))
+        ("STEADY", c.accent_mint, c.on_accent)
     } else {
-        ("CHILL", Color::from_rgb8(0x80, 0xd5, 0xd3), Color::from_rgb8(0x04, 0x36, 0x39))
+        ("CHILL", c.accent_cyan, c.on_accent)
     }
 }
 
-fn bat_tier(pct: u8, plugged: bool) -> (&'static str, Color) {
+fn bat_tier(pct: u8, plugged: bool, c: SekaiPalette) -> (&'static str, Color) {
     if pct >= 98 && plugged {
-        ("ALL PERFECT", Color::from_rgb8(0xff, 0xe0, 0x66))
+        ("ALL PERFECT", c.yellow)
     } else if pct >= 80 {
-        ("PERFECT", Color::from_rgb8(0x80, 0xd5, 0xd3))
+        ("PERFECT", c.accent_mint)
     } else if pct >= 60 {
-        ("GREAT", Color::from_rgb8(0xff, 0x9e, 0xcb))
+        ("GREAT", c.pink)
     } else if pct >= 40 {
-        ("GOOD", Color::from_rgb8(0xa5, 0xe6, 0xa5))
+        ("GOOD", c.green)
     } else if pct >= 20 {
-        ("BAD", Color::from_rgb8(0xb3, 0x9d, 0xdb))
+        ("BAD", c.lavender)
     } else {
-        ("MISS", Color::from_rgb8(0xe0, 0x57, 0x5b))
+        ("MISS", c.coral)
     }
 }
 
@@ -1015,17 +994,11 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                 ex.media_player.to_ascii_uppercase()
             };
 
-            // Warm peach/accent plate tint matching SekaiPop's MediaPopup (Image 0)
+            // Dynamic album-art dominant color plate (falls back to Spotify peach / theme mint-cyan, honors mono)
             let is_spotify = player_lbl.contains("SPOTIFY");
-            let (plate_top, plate_bot, hero_accent) = if is_spotify {
-                (c.peach_top, c.peach_bot, c.peach_top)
-            } else {
-                (
-                    mix_col(c.accent_mint, c.peach_top, 0.28),
-                    mix_col(c.accent_cyan, c.peach_bot, 0.25),
-                    c.accent_mint,
-                )
-            };
+            let is_mono = args.palette.theme_preset.eq_ignore_ascii_case("mono");
+            let (plate_top, plate_bot, hero_accent) =
+                media_plate_colors(args.album_accent, is_mono, is_spotify, c);
 
             // Top player source strip: clickable source badge + multi-player dots + PipeWire Hi-Fi spec badge
             let source_badge = button(
@@ -3022,8 +2995,8 @@ fn build_bar_popup<'a, M: Clone + 'a>(
         BarPopup::Resources => {
             let ex = args.extras;
             let tel = &args.laptop.telemetry;
-            let (cpu_word, cpu_col, _) = load_tier(ex.cpu_pct);
-            let (mem_word, mem_col, _) = load_tier(ex.ram_pct);
+            let (cpu_word, cpu_col, _) = load_tier(ex.cpu_pct, c);
+            let (mem_word, mem_col, _) = load_tier(ex.ram_pct, c);
 
             let cpu_plate = sekai_hero_plate(
                 column![
@@ -3199,7 +3172,7 @@ fn build_bar_popup<'a, M: Clone + 'a>(
         BarPopup::Battery => {
             let cap = args.laptop.power_supply.battery_capacity.clamp(0, 100) as u8;
             let ac = args.laptop.power_supply.ac_online;
-            let (word, tier_col) = bat_tier(cap, ac);
+            let (word, tier_col) = bat_tier(cap, ac, c);
 
             // SekaiPlate Hero Header (BatteryPopup.qml life-gauge look!)
             let beat_diamonds = row![
@@ -4568,6 +4541,8 @@ where
         notifications,
         active_icon,
         album_art,
+        album_accent,
+        audio_env,
         eq_phase,
         popup_highlighted: popup,
         popup_y,
@@ -4602,7 +4577,7 @@ where
     let dim_white = Color::from_rgba(1.0, 1.0, 1.0, 0.36);
     // 100% adaptive semantic hues derived straight from live wallpaper ThemePalette!
     let rose = hex_color(&palette.red);
-    let coral = mix_col(hex_color(&palette.red), Color::from_rgb8(0xdc, 0x3b, 0x45), 0.45);
+    let coral = SekaiPalette::from_theme(palette).coral;
     let amber = hex_color(&palette.yellow);
     let lavender = hex_color(&palette.magenta);
     let green = hex_color(&palette.green);
@@ -4803,57 +4778,89 @@ where
     );
 
     let media_active = !extras.media_title.is_empty();
+    let is_mono_bar = palette.theme_preset.eq_ignore_ascii_case("mono");
+    let c_bar = SekaiPalette::from_theme(palette);
     let media_pill = if media_active {
-        let track = truncate_chars(&extras.media_title, 22);
+        let track = truncate_chars(&extras.media_title, 18);
         let sub = if !extras.media_artist.is_empty() {
-            truncate_chars(&extras.media_artist, 22)
+            truncate_chars(&extras.media_artist, 20)
         } else if extras.media_playing {
             "Playing".into()
         } else {
             "Paused".into()
         };
+        let is_spot = extras.media_player.to_ascii_uppercase().contains("SPOTIFY");
+        let (m_top, m_bot, m_glow) =
+            media_plate_colors(*album_accent, is_mono_bar, is_spot, c_bar);
+        let m_ink = if (0.2126 * m_bot.r + 0.7152 * m_bot.g + 0.0722 * m_bot.b) > 0.42 {
+            dark
+        } else {
+            white
+        };
         let art_el: Element<'a, M> = if let Some(h) = album_art {
             container(
                 iced::widget::image((*h).clone())
-                    .width(28)
-                    .height(28)
+                    .width(26)
+                    .height(26)
                     .content_fit(ContentFit::Cover),
             )
-            .width(28)
-            .height(28)
+            .width(26)
+            .height(26)
             .clip(true)
-            .style(|_| container::Style {
+            .style(move |_| container::Style {
                 border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.55),
+                    width: 1.0,
                     radius: 6.0.into(),
-                    ..Default::default()
                 },
                 ..Default::default()
             })
             .into()
         } else {
-            ms_icon_box("\u{E6EE}", 18.0, dark, 24.0, 24.0)
+            ms_icon_box("\u{E6EE}", 18.0, m_ink, 24.0, 24.0)
         };
+        let prog = if extras.media_len_secs > 0 {
+            (extras.media_pos_secs as f32 / extras.media_len_secs as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let text_col_block = column![
+            text(track)
+                .font(BOLD_FONT)
+                .size(10.0)
+                .color(m_ink)
+                .line_height(1.0)
+                .wrapping(text::Wrapping::None),
+            text(sub)
+                .size(7.8)
+                .color(Color { a: 0.78, ..m_ink })
+                .line_height(1.0)
+                .wrapping(text::Wrapping::None),
+            sekai_progress_hairline(
+                prog,
+                *audio_env,
+                Color::from_rgba(0.0, 0.0, 0.0, 0.22),
+                mix_col(m_glow, white, 0.45),
+                2.0,
+            ),
+        ]
+        .spacing(1.5)
+        .width(136);
+        let text_col_clipped = container(text_col_block).width(136).clip(true);
         sekai_pill(
             row![
                 art_el,
                 container(rule::vertical(2))
                     .height(22)
                     .style(move |_| container::Style {
-                        background: Some(Background::Color(dark)),
+                        background: Some(Background::Color(Color { a: 0.45, ..m_ink })),
                         ..Default::default()
                     }),
-                column![
-                    text(track).font(BOLD_FONT).size(11.2).color(dark).line_height(1.0),
-                    text(sub)
-                        .size(8.6)
-                        .color(Color::from_rgba(dark.r, dark.g, dark.b, 0.80))
-                        .line_height(1.0),
-                ]
-                .spacing(1),
+                text_col_clipped,
                 Canvas::new(EqBarsCanvas {
                     playing: extras.media_playing,
                     phase: *eq_phase,
-                    color: dark,
+                    color: m_ink,
                 })
                 .width(18)
                 .height(14),
@@ -4861,19 +4868,23 @@ where
             .spacing(7)
             .align_y(Alignment::Center)
             .into(),
-            grad_ps(mint, cyan, 6, 2.2),
+            grad_ps(m_top, m_bot, 7, 2.2),
             Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Media))),
         )
     } else {
+        // Calm dark-enamel resting pill when idle (blooms alive when music plays).
         sekai_pill(
             row![
-                ms_icon("\u{E6EE}", 17.0, dark),
-                text("Nothing Playing").font(BOLD_FONT).size(11.0).color(dark),
+                ms_icon("\u{E019}", 15.5, mint),
+                text("Idle")
+                    .font(MED_FONT)
+                    .size(10.8)
+                    .color(Color::from_rgba(1.0, 1.0, 1.0, 0.72)),
             ]
-            .spacing(6)
+            .spacing(5)
             .align_y(Alignment::Center)
             .into(),
-            grad_ps(mint, cyan, 10, 2.2),
+            chip_ps(if *popup == BarPopup::Media { mix_col(dark, cyan, 0.25) } else { dark }, 10),
             Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Media))),
         )
     };
@@ -5023,27 +5034,17 @@ where
             ws.is_active
         };
         let other_display_active = any_ws_focused && ws.is_active && !ws.is_focused;
-        let occupied = niri.windows.iter().any(|w| w.workspace_id == Some(ws.id));
+        let win_count = niri
+            .windows
+            .iter()
+            .filter(|w| w.workspace_id == Some(ws.id))
+            .count();
+        let occupied = win_count > 0;
         let urgent = !active
             && niri
                 .windows
                 .iter()
                 .any(|w| w.workspace_id == Some(ws.id) && w.is_urgent);
-        let (ws_w, ws_h) = if is_capsule {
-            (if active { 42.0 } else { 26.0 }, 26.0)
-        } else if is_straight || is_transparent {
-            (if active { 34.0 } else { 28.0 }, 28.0)
-        } else {
-            let s = if active { 42.0 } else { 36.0 };
-            (s, s)
-        };
-        let ws_pad = if is_capsule || is_straight || is_transparent {
-            2.2
-        } else if active {
-            7.2
-        } else {
-            6.6
-        };
         let fill = if urgent {
             coral
         } else if active {
@@ -5055,77 +5056,84 @@ where
         } else {
             surface_var
         };
-        let ws_btn = button(
-            container(
-                text(label)
-                    .font(BOLD_FONT)
-                    .size(if is_capsule {
-                        12.0
-                    } else if active {
-                        15.0
-                    } else {
-                        13.0
-                    })
-                    .color(if urgent { white } else { dark })
-                    .line_height(1.0)
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .align_y(iced::alignment::Vertical::Center),
+        let ws_btn: Element<'a, M> = if !is_capsule && !is_straight && !is_transparent {
+            let coin_sz = if active || urgent { 42.0 } else { 36.0 };
+            button(sekai_ws_token(WsTokenArgs {
+                label,
+                active,
+                occupied,
+                urgent,
+                other_display: other_display_active,
+                window_count: win_count,
+                fill,
+                size: coin_sz,
+                c: c_bar,
+            }))
+            .padding(0)
+            .style(|_, _| button::Style::default())
+            .on_press(map_msg(ViewAction::FocusWorkspace(ws.id)))
+            .into()
+        } else {
+            let (ws_w, ws_h) = if is_capsule {
+                (if active { 42.0 } else { 26.0 }, 26.0)
+            } else {
+                (if active { 34.0 } else { 28.0 }, 28.0)
+            };
+            button(
+                container(
+                    text(label)
+                        .font(BOLD_FONT)
+                        .size(if is_capsule { 12.0 } else { 13.0 })
+                        .color(if urgent { white } else { dark })
+                        .line_height(1.0)
+                        .align_x(iced::alignment::Horizontal::Center)
+                        .align_y(iced::alignment::Vertical::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(v_grad(mix_col(fill, white, 0.32), fill)),
+                    border: Border {
+                        color: Color::from_rgba(1.0, 1.0, 1.0, if active || urgent { 0.72 } else { 0.3 }),
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    ..Default::default()
+                }),
             )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(v_grad(mix_col(fill, white, 0.32), fill)),
-                border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, if active || urgent { 0.72 } else { 0.3 }),
-                    width: 1.0,
-                    radius: 999.0.into(),
-                },
-                ..Default::default()
-            }),
-        )
-        .width(ws_w)
-        .height(ws_h)
-        .padding(ws_pad)
-        .style(move |_, status| {
-            let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(Background::Color(if hov {
-                    ring_hover
-                } else if is_capsule || is_straight || is_transparent {
-                    Color::TRANSPARENT
-                } else {
-                    white
-                })),
-                border: Border {
-                    color: if is_capsule || is_straight || is_transparent {
-                        Color::from_rgba(1.0, 1.0, 1.0, if active { 0.80 } else { 0.35 })
-                    } else {
-                        dark
-                    },
-                    width: if is_capsule || is_straight || is_transparent {
-                        1.4
-                    } else if active {
-                        3.0
-                    } else {
-                        2.6
-                    },
-                    radius: 999.0.into(),
-                },
-                shadow: Shadow {
-                    color: if pill_sh_y > 0.0 {
-                        shadow_col
+            .width(ws_w)
+            .height(ws_h)
+            .padding(2.2)
+            .style(move |_, status| {
+                let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(if hov {
+                        ring_hover
                     } else {
                         Color::TRANSPARENT
+                    })),
+                    border: Border {
+                        color: Color::from_rgba(1.0, 1.0, 1.0, if active { 0.80 } else { 0.35 }),
+                        width: 1.4,
+                        radius: 999.0.into(),
                     },
-                    offset: Vector::new(0.0, pill_sh_y),
-                    blur_radius: 0.0,
-                },
-                ..Default::default()
-            }
-        })
-        .on_press(map_msg(ViewAction::FocusWorkspace(ws.id)));
+                    shadow: Shadow {
+                        color: if pill_sh_y > 0.0 {
+                            shadow_col
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                        offset: Vector::new(0.0, pill_sh_y),
+                        blur_radius: 0.0,
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(map_msg(ViewAction::FocusWorkspace(ws.id)))
+            .into()
+        };
         let ws_wrapped = mouse_area(ws_btn)
             .on_right_press(map_msg(ViewAction::ToggleBarPopup(BarPopup::Workspaces)));
         ws_row = ws_row.push(ws_wrapped);

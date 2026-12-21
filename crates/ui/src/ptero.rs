@@ -761,7 +761,29 @@ fn ws_connect(socket_url: &str, origin: &str) -> Result<(Ws, TcpStream), String>
         Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) => (h.to_string(), p.parse::<u16>().unwrap_or(443)),
         _ => (host_port.to_string(), if tls { 443 } else { 80 }),
     };
-    let tcp = TcpStream::connect((host.as_str(), port)).map_err(|e| format!("WS connect: {e}"))?;
+    use std::net::ToSocketAddrs;
+    let addrs = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|e| format!("WS resolve: {e}"))?;
+    let mut tcp_opt = None;
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(10)) {
+            Ok(s) => {
+                tcp_opt = Some(s);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let tcp = tcp_opt.ok_or_else(|| {
+        format!(
+            "WS connect: {}",
+            last_err
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "no addresses resolved".into())
+        )
+    })?;
     tcp.set_read_timeout(Some(Duration::from_secs(20))).ok();
     tcp.set_nodelay(true).ok();
     let watch = tcp.try_clone().map_err(|e| e.to_string())?;
@@ -1050,8 +1072,8 @@ pub fn fmt_uptime(ms: u64) -> String {
 
 /// "2026-12-12T04:00:12+00:00" -> "2026-12-12 04:00:12"
 pub fn fmt_iso(ts: &str) -> String {
-    if ts.len() >= 19 {
-        ts[..19].replace('T', " ")
+    if let Some(prefix) = ts.get(..19) {
+        prefix.replace('T', " ")
     } else {
         ts.to_string()
     }

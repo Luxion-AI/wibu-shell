@@ -443,14 +443,14 @@ pub fn pick_charge_thresholds(start: i32, end: i32, s_choices: &[i32], e_choices
     let e = if e_choices.is_empty() || e_choices.contains(&end) {
         end
     } else {
-        *e_choices.iter().min_by_key(|x| (**x - end).abs()).unwrap()
+        e_choices.iter().min_by_key(|x| (**x - end).abs()).copied().unwrap_or(end)
     };
     let valid_starts: Vec<i32> = s_choices.iter().copied().filter(|&x| x < e).collect();
     let pool = if valid_starts.is_empty() { s_choices } else { &valid_starts };
     let mut s = if pool.is_empty() || pool.contains(&start) {
         start
     } else {
-        *pool.iter().min_by_key(|x| (**x - start).abs()).unwrap()
+        pool.iter().min_by_key(|x| (**x - start).abs()).copied().unwrap_or(start)
     };
     if !pool.is_empty() && s >= e {
         s = pool[0];

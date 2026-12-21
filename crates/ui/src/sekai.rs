@@ -707,6 +707,276 @@ pub fn sekai_chip_pill<'a, M: 'a>(
         .into()
 }
 
+/// Crisp bevelled tactile keyboard shortcut keycap (`Enter`, `Ctrl+P`, `Esc`, `Mod+V`):
+/// bevelled light-on-dark surface + dark outline + hard bottom shadow + subtle top inner shine.
+pub fn sekai_keycap<'a, M: 'a>(label: impl Into<String>, c: SekaiPalette) -> Element<'a, M> {
+    let surface = mix_col(c.chip_fill, c.ring_white, 0.10);
+    let inner_rim = Color {
+        a: 0.24,
+        ..c.ring_white
+    };
+    container(text(label.into()).font(BOLD_FONT).size(9.5).color(c.ink))
+        .padding([2, 6])
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style {
+            background: Some(Background::Gradient(iced::Gradient::Linear(
+                iced::gradient::Linear::new(Radians(std::f32::consts::PI))
+                    .add_stop(0.0, mix_col(surface, inner_rim, 0.25))
+                    .add_stop(0.35, surface)
+                    .add_stop(1.0, c.chip_fill),
+            ))),
+            border: Border {
+                color: c.line,
+                width: 1.4,
+                radius: 6.0.into(),
+            },
+            shadow: Shadow {
+                color: c.line_shadow,
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 0.0,
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Sleek Canvas hairline progress bar: quiet rounded track + Envelope-Bloom-boosted
+/// fill segment + crisp bright cap dot at the leading edge.
+pub fn sekai_progress_hairline<'a, M: 'a>(
+    progress: f32,
+    env: f32,
+    track_col: Color,
+    fill_col: Color,
+    height: f32,
+) -> Element<'a, M> {
+    Canvas::new(ProgressHairlineCanvas {
+        progress: progress.clamp(0.0, 1.0),
+        alpha: 0.70 + 0.30 * env.clamp(0.0, 1.0),
+        track_col,
+        fill_col,
+    })
+    .width(Length::Fill)
+    .height(height)
+    .into()
+}
+
+struct ProgressHairlineCanvas {
+    progress: f32,
+    alpha: f32,
+    track_col: Color,
+    fill_col: Color,
+}
+
+impl<M> canvas::Program<M> for ProgressHairlineCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let w = bounds.width.max(2.0);
+        let h = bounds.height.max(1.0);
+        let r = h * 0.5;
+
+        // Quiet rounded track
+        frame.fill(
+            &Path::rounded_rectangle(Point::ORIGIN, Size::new(w, h), r.into()),
+            self.track_col,
+        );
+
+        // Envelope-Bloom-boosted fill segment
+        let fw = (w * self.progress).max(h);
+        frame.fill(
+            &Path::rounded_rectangle(Point::ORIGIN, Size::new(fw, h), r.into()),
+            Color {
+                a: self.alpha,
+                ..self.fill_col
+            },
+        );
+
+        // Crisp tiny bright cap dot at the leading edge
+        if self.progress > 0.02 && self.progress < 0.99 {
+            let edge = h * 0.5 + (w - h) * self.progress;
+            let cap_r = (h * 0.34).clamp(1.6, 2.6);
+            frame.fill(&Path::circle(Point::new(edge, h * 0.5), cap_r), Color::WHITE);
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Argument bundle for [`sekai_ws_token`]: workspace coin numeral, state flags and palette.
+pub struct WsTokenArgs {
+    pub label: String,
+    pub active: bool,
+    pub occupied: bool,
+    pub urgent: bool,
+    pub other_display: bool,
+    pub window_count: usize,
+    pub fill: Color,
+    pub size: f32,
+    pub c: SekaiPalette,
+}
+
+/// Rec. 709 perceptual luminance for contrast-aware numeral tinting.
+fn color_luminance(c: Color) -> f32 {
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+/// True when white text keeps sharp contrast against `fill` (bright-fill token).
+fn bright_fill_needs_dark_numeral(c: Color) -> bool {
+    color_luminance(c) > 0.62
+}
+
+/// Crisp Canvas double-ring tactile arcade workspace coin
+/// (hard offset drop shadow -> dark sticker outline -> white middle ring ->
+/// glossy inner face + specular arc + bold numeral + occupancy pips).
+pub fn sekai_ws_token<'a, M: 'a>(args: WsTokenArgs) -> Element<'a, M> {
+    let sz = args.size;
+    Canvas::new(WsTokenCanvas(args)).width(sz).height(sz).into()
+}
+
+struct WsTokenCanvas(WsTokenArgs);
+
+impl<M> canvas::Program<M> for WsTokenCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let args = &self.0;
+        let c = args.c;
+        let size = args.size.max(24.0);
+        let cx = bounds.width * 0.5;
+        let cy = bounds.height * 0.5 - 1.0;
+        let r = size * 0.42;
+
+        // 1. Hard offset drop shadow below the coin
+        let shadow_dy = if args.active || args.urgent { 2.6 } else { 2.0 };
+        frame.fill(
+            &Path::circle(Point::new(cx, cy + shadow_dy), r),
+            c.line_shadow,
+        );
+
+        // 2. Crisp solid dark sticker circle
+        frame.fill(&Path::circle(Point::new(cx, cy), r), c.line);
+
+        // 3. Crisp white middle ring (tinted softly when active on another display)
+        let ring_r = r - 2.3;
+        let ring_w = if args.active || args.urgent {
+            2.6
+        } else if args.occupied {
+            2.1
+        } else {
+            1.6
+        };
+        let ring_col = if args.other_display && !args.active {
+            Color { a: 0.72, ..c.ring_white }
+        } else {
+            c.ring_white
+        };
+        frame.stroke(
+            &Path::circle(Point::new(cx, cy), ring_r),
+            Stroke::default().with_color(ring_col).with_width(ring_w),
+        );
+
+        // 4. Inner circular face with subtle top-to-bottom glossy tint
+        let face_r = (ring_r - ring_w * 0.5).max(2.0);
+        let face_top = mix_col(args.fill, c.ring_white, 0.30);
+        let face_grad = canvas::Gradient::Linear(
+            canvas::gradient::Linear::new(
+                Point::new(cx, cy - face_r),
+                Point::new(cx, cy + face_r),
+            )
+            .add_stop(0.0, face_top)
+            .add_stop(1.0, args.fill),
+        );
+        frame.fill(&Path::circle(Point::new(cx, cy), face_r), face_grad);
+
+        // 5. Curved specular arc along the upper third of the face (smooth polyline sweep)
+        let arc_r = face_r * 0.66;
+        let arc_cy = cy + face_r * 0.22;
+        let arc_from = std::f32::consts::PI * 1.15;
+        let arc_to = std::f32::consts::PI * 1.85;
+        let arc_path = Path::new(|b| {
+            let steps = 12;
+            for i in 0..=steps {
+                let a = arc_from + (arc_to - arc_from) * (i as f32 / steps as f32);
+                let p = Point::new(cx + arc_r * a.cos(), arc_cy + arc_r * a.sin());
+                if i == 0 {
+                    b.move_to(p);
+                } else {
+                    b.line_to(p);
+                }
+            }
+        });
+        frame.stroke(
+            &arc_path,
+            Stroke::default().with_color(Color { a: 0.35, ..c.ring_white }).with_width(1.6),
+        );
+
+        // 6. Centered bold numeral with luminance-aware contrast tint
+        let numeral_col = if args.urgent || !bright_fill_needs_dark_numeral(args.fill) {
+            c.ring_white
+        } else {
+            c.number_fill
+        };
+        frame.fill_text(canvas::Text {
+            content: args.label.clone(),
+            position: Point::new(cx, cy - (face_r * 0.06)),
+            color: numeral_col,
+            size: (size * 0.43).into(),
+            font: BOLD_FONT,
+            align_x: iced::alignment::Horizontal::Center.into(),
+            align_y: iced::alignment::Vertical::Center,
+            ..Default::default()
+        });
+
+        // 7. Mini window-occupancy pips at the bottom edge (dots) or tiny accent bar (active)
+        let pip_col = if args.urgent || !bright_fill_needs_dark_numeral(args.fill) {
+            Color { a: 0.92, ..c.ring_white }
+        } else {
+            Color { a: 0.78, ..c.number_fill }
+        };
+        if args.window_count > 0 && !args.active {
+            let n = args.window_count.min(4);
+            let pip_r = (size * 0.036).clamp(1.3, 2.0);
+            let gap = pip_r * 2.0 + 1.8;
+            let total = (n as f32 - 1.0) * gap;
+            let pip_y = cy + face_r * 0.62;
+            for i in 0..n {
+                let px = cx - total * 0.5 + i as f32 * gap;
+                frame.fill(&Path::circle(Point::new(px, pip_y), pip_r), pip_col);
+            }
+        } else if args.active && args.window_count > 1 {
+            let bar_w = (face_r * 0.78).min(size * 0.34);
+            let bar_h = 2.2;
+            frame.fill(
+                &Path::rounded_rectangle(
+                    Point::new(cx - bar_w * 0.5, cy + face_r * 0.56),
+                    Size::new(bar_w, bar_h),
+                    (bar_h * 0.5).into(),
+                ),
+                pip_col,
+            );
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
 /// Dark translucent glossy metric tile (`HUMIDITY`, `WIND · S`, `UV INDEX`) with subtle top rim shine.
 pub fn sekai_glossy_tile<'a, M: 'a>(
     content: Element<'a, M>,
@@ -1956,5 +2226,30 @@ pub mod skia {
         }
         // 3. Bold center fill
         draw_text_into(fs, sc, pm, text, x, y, w, h, size, line_h, true, align, fill);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bright_fill_needs_dark_numeral, color_luminance};
+    use iced::Color;
+
+    #[test]
+    fn luminance_scales_with_channel_intensity() {
+        assert_eq!(color_luminance(Color::BLACK), 0.0);
+        assert!(color_luminance(Color::WHITE) > color_luminance(Color::from_rgb(0.5, 0.5, 0.5)));
+        // Rec. 709 weighting: green dominates red and blue.
+        let green = color_luminance(Color::from_rgb(0.0, 1.0, 0.0));
+        let red = color_luminance(Color::from_rgb(1.0, 0.0, 0.0));
+        assert!(green > red);
+    }
+
+    #[test]
+    fn bright_fills_get_dark_numerals() {
+        // Bright pastel coin faces flip to dark numerals for sharp contrast.
+        assert!(bright_fill_needs_dark_numeral(Color::WHITE));
+        assert!(!bright_fill_needs_dark_numeral(Color::from_rgb(0.10, 0.12, 0.20)));
+        // Mid-luminance fills still get the default white ring.
+        assert!(!bright_fill_needs_dark_numeral(Color::from_rgb(0.50, 0.55, 0.60)));
     }
 }

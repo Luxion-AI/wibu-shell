@@ -82,10 +82,14 @@ impl WindowSwitcherState {
         for e in &ordered {
             let key = e.app_id.to_ascii_lowercase();
             if !key.is_empty() && !self.icons.contains_key(&key) {
-                let icon = match_app_icon_path(apps, &e.app_id)
-                    .map(|p| load_app_icon_handle(&p))
-                    .unwrap_or(ActiveAppIcon::None);
-                self.icons.insert(key, icon);
+                // Only cache resolved Png/Svg icons; never cache None so a
+                // later app-list refresh can still resolve the icon.
+                if let Some(path) = match_app_icon_path(apps, &e.app_id) {
+                    let icon = load_app_icon_handle(&path);
+                    if matches!(icon, ActiveAppIcon::Png(_) | ActiveAppIcon::Svg(_)) {
+                        self.icons.insert(key, icon);
+                    }
+                }
             }
         }
         self.entries = ordered;
@@ -109,9 +113,8 @@ impl WindowSwitcherState {
     }
 
     pub fn notify_surface_ready(&mut self, now: Instant) {
-        if self.open_started.is_some() && self.close_started.is_none() {
+        if self.progress == 0.0 && self.open_started.is_some() && self.close_started.is_none() {
             self.open_started = Some(now);
-            self.progress = 0.0;
         }
     }
 
@@ -330,7 +333,7 @@ impl WindowSwitcherState {
                 if item.is_urgent {
                     badge_row = badge_row.push(
                         container(
-                            text("!").font(BOLD_FONT).size(8.6).color(Color::WHITE),
+                            text("!").font(BOLD_FONT).size(8.6).color(c.ring_white),
                         )
                         .padding([2, 5])
                         .style(move |_| container::Style {
@@ -375,7 +378,7 @@ impl WindowSwitcherState {
                     let hov = matches!(st, button::Status::Hovered);
                     button::Style {
                         background: Some(Background::Color(if hov {
-                            Color::from_rgba(0.95, 0.35, 0.45, 0.28)
+                            mix_col(c.surface_tile, c.coral, 0.28)
                         } else {
                             Color::TRANSPARENT
                         })),

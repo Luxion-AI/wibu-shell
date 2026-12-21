@@ -374,7 +374,17 @@ impl EmojiPickerState {
                 .recents
                 .iter()
                 .map(|g| {
-                    let is_k = g.chars().count() > 2;
+                    let is_k = ENTRIES
+                        .iter()
+                        .find(|e| e.glyph == g)
+                        .map(|e| e.cat == EmojiCat::Kaomoji)
+                        // ASCII-art fallback for glyphs not in the catalog: kaomoji
+                        // are made only of ASCII letters/punctuation symbols.
+                        .unwrap_or_else(|| {
+                            g.is_ascii()
+                                && g.chars()
+                                    .any(|c| c.is_ascii_graphic() && !c.is_alphanumeric())
+                        });
                     let name = ENTRIES
                         .iter()
                         .find(|e| e.glyph == g)
@@ -709,5 +719,16 @@ mod tests {
 
         st.record_recent("🚀");
         assert_eq!(st.recents.first().map(String::as_str), Some("🚀"));
+    }
+
+    #[test]
+    fn recent_tab_classifies_kaomoji_by_catalog_category() {
+        let mut st = EmojiPickerState::new();
+        st.recents = vec!["✌️".into(), "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧".into()];
+        st.cat = EmojiCat::Recent;
+        let res = st.visible_entries();
+        assert_eq!(res.len(), 2);
+        assert!(!res[0].2, "✌️ must not be classified as kaomoji");
+        assert!(res[1].2, "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧ must be classified as kaomoji");
     }
 }

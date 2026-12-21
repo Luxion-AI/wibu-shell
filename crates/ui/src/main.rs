@@ -1,3 +1,4 @@
+mod album_accent;
 mod anim;
 mod calc;
 mod clipboard_studio;
@@ -1243,6 +1244,8 @@ impl WibuApp {
                         notifications: &self.notifications,
                         active_icon: &self.active_icon,
                         album_art: None,
+                        album_accent: None,
+                        audio_env: 0.0,
                         eq_phase: self.eq_phase,
                         popup_visible: self.bar_popup,
                         popup_highlighted: self.bar_popup,

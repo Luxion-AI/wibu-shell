@@ -50,24 +50,6 @@ fn run_cmd(bin: &str, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn is_proc_running(target: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return false;
-    };
-    for ent in entries.flatten() {
-        let name = ent.file_name();
-        if !name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
-            continue;
-        }
-        if let Ok(comm) = std::fs::read_to_string(ent.path().join("comm"))
-            && comm.trim() == target
-        {
-            return true;
-        }
-    }
-    false
-}
-
 /// Parses EasyEffects 8 `easyeffectsrc` KConfig INI for active preset, most-used presets, and active plugin chain.
 pub fn parse_easyeffectsrc(raw: &str) -> (String, Vec<String>, Vec<String>) {
     let mut section = String::new();
@@ -192,14 +174,18 @@ pub fn build_live_eq_json(base: Option<&Value>, input_gain: f32, bands: &[EqBand
     if !root.is_object() {
         root = json!({ "output": {} });
     }
-    let root_obj = root.as_object_mut().expect("root object");
+    let Some(root_obj) = root.as_object_mut() else {
+        return root;
+    };
     let out_val = root_obj
         .entry("output")
         .or_insert_with(|| Value::Object(Map::new()));
     if !out_val.is_object() {
         *out_val = Value::Object(Map::new());
     }
-    let out = out_val.as_object_mut().expect("output object");
+    let Some(out) = out_val.as_object_mut() else {
+        return root;
+    };
 
     // Remove legacy unindexed "equalizer" key if present so EasyEffects 8 uses equalizer#0 cleanly.
     out.remove("equalizer");
@@ -500,7 +486,7 @@ pub fn gather_audio_snapshot(store: &mut AudioStore) -> AudioSnapshot {
     let (rc_active, most_used, rc_plugins) = parse_easyeffectsrc(&ee_rc);
     let (rc_gain, rc_bands) = parse_equalizerrc(&eq_rc);
 
-    let running = is_proc_running("easyeffects");
+    let running = crate::util::is_proc_running("easyeffects");
     let bypassed = if running {
         run_cmd("easyeffects", &["-b", "3"])
             .map(|s| s.trim() == "1")
@@ -1272,6 +1258,12 @@ band9Gain=3
         let order = out["output"]["plugins_order"].as_array().unwrap();
         assert!(order.iter().any(|v| v == "equalizer#0"));
         assert!(order.iter().any(|v| v == "convolver#0"));
+    }
+
+    #[test]
+    fn live_eq_json_does_not_panic_on_malformed_base() {
+        let out = build_live_eq_json(Some(&json!("bad")), 0.0, &[]);
+        assert_eq!(out["output"]["equalizer#0"]["num-bands"], 1);
     }
 
     #[test]

@@ -1092,11 +1092,10 @@ impl PocketPhoneState {
                 self.island = None;
                 need_screen_redraw = true;
             }
-            if let Some(pend) = self.pending_reply.as_ref()
-                && now >= pend.deliver_at
+            if self.pending_reply.as_ref().is_some_and(|p| now >= p.deliver_at)
+                && let Some(pend) = self.pending_reply.take()
+                && let Some(th) = self.persist.chats.get_mut(pend.thread_idx)
             {
-                let pend = self.pending_reply.take().expect("pending reply");
-                if let Some(th) = self.persist.chats.get_mut(pend.thread_idx) {
                     let t_lbl = now_hm();
                     th.messages.push(ChatBubble {
                         from_me: false,
@@ -1122,7 +1121,6 @@ impl PocketPhoneState {
                     self.show_island("\u{e0b7}", sender, pend.reply_text, 0);
                     save_persist(&self.persist);
                     need_screen_redraw = true;
-                }
             }
             if let Some((idx, prog)) = self.store_installing {
                 let next_p = (prog + dt * 0.65).min(1.0);

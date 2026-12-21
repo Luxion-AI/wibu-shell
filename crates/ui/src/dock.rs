@@ -256,9 +256,20 @@ impl DockTimerState {
             if self.timer_left_ms <= dt_ms {
                 self.timer_left_ms = 0;
                 self.timer_running = false;
+                let dur_lbl = if self.timer_total_secs < 60 {
+                    format!("{} detik", self.timer_total_secs)
+                } else {
+                    let m = self.timer_total_secs / 60;
+                    let s = self.timer_total_secs % 60;
+                    if s == 0 {
+                        format!("{m} menit")
+                    } else {
+                        format!("{m} menit {s} detik")
+                    }
+                };
                 finished = Some((
                     "Timer selesai!".into(),
-                    format!("Hitung mundur {} menit telah berakhir.", self.timer_total_secs / 60),
+                    format!("Hitung mundur {dur_lbl} telah berakhir."),
                 ));
             } else {
                 self.timer_left_ms -= dt_ms;
@@ -282,10 +293,17 @@ impl DockTimerState {
                     self.pomo_phase = PomoPhase::Focus;
                 }
                 self.pomo_left_ms = self.pomo_phase.secs() * 1000;
-                finished = Some((
+                let pomo_msg = (
                     format!("Pomodoro {} selesai!", prev.label()),
                     format!("Lanjut sesi berikutnya: {}.", self.pomo_phase.label()),
-                ));
+                );
+                finished = Some(match finished {
+                    Some((prev_t, prev_b)) => (
+                        format!("{prev_t} · {}", pomo_msg.0),
+                        format!("{prev_b} {}", pomo_msg.1),
+                    ),
+                    None => pomo_msg,
+                });
             } else {
                 self.pomo_left_ms -= dt_ms;
             }
@@ -901,7 +919,7 @@ impl DockState {
         let shown_apps = self.items.len().min(SIDE_MAX_APPS);
         let step = SIDE_SLOT_H + 2.0; // 48px per tile
         let div_h = 10.0;
-        let media_h = if has_media { 88.0 } else { 0.0 };
+        let media_h = if has_media { 82.0 } else { 0.0 };
 
         let mut y = 0.0_f32;
         let mut target_y: Option<f32> = None;

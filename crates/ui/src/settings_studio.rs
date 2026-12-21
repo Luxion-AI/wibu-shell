@@ -168,9 +168,8 @@ impl SettingsStudioState {
     }
 
     pub fn notify_surface_ready(&mut self, now: Instant) {
-        if self.open_started.is_some() && self.close_started.is_none() {
+        if self.open_started.is_some() && self.close_started.is_none() && self.progress == 0.0 {
             self.open_started = Some(now);
-            self.progress = 0.0;
         }
     }
 
