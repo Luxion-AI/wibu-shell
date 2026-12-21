@@ -734,6 +734,13 @@ pub fn detect_current_wallpaper() -> String {
     {
         return p.to_string();
     }
+    let wibu_last = cache_dir().join("wibu-shell/last-wallpaper.txt");
+    if let Ok(raw) = fs::read_to_string(&wibu_last) {
+        let p = raw.trim();
+        if !p.is_empty() && Path::new(p).is_file() {
+            return p.to_string();
+        }
+    }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
@@ -743,6 +750,17 @@ pub fn detect_current_wallpaper() -> String {
     ] {
         if cand.is_file() {
             return cand.to_string_lossy().to_string();
+        }
+    }
+    let wdir = home.join("Pictures/Wallpapers");
+    if let Ok(rd) = fs::read_dir(&wdir) {
+        let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for p in paths {
+            let ps = p.to_string_lossy().to_string();
+            if p.is_file() && is_image_ext(&ps) {
+                return ps;
+            }
         }
     }
     String::new()
@@ -977,9 +995,19 @@ pub fn run_matugen_on(src: &str, scheme: &str, contrast: f32) -> Result<ThemePal
 }
 
 pub fn apply_wallpaper(path: &str, cfg: &wibu_proto::ShellConfig) -> Result<ThemePalette> {
-    let _ = std::process::Command::new("skwd-helm")
+    let skwd_ok = std::process::Command::new("skwd-helm")
         .args(["apply", path])
-        .status();
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !skwd_ok {
+        let _ = std::process::Command::new("swww")
+            .args(["img", path])
+            .status();
+        let cache = cache_dir().join("wibu-shell");
+        let _ = fs::create_dir_all(&cache);
+        let _ = fs::write(cache.join("last-wallpaper.txt"), path);
+    }
     run_matugen_on(path, &cfg.matugen_scheme, cfg.matugen_contrast)
 }
 

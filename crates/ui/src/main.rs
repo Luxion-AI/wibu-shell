@@ -153,19 +153,62 @@ pub fn main() -> Result<(), iced_layershell::Error> {
         }
     }
 
-    if std::env::args().nth(1).as_deref() == Some("serve") {
+    let arg1 = std::env::args().nth(1);
+    if arg1.as_deref() == Some("serve") {
         return daemon_ui::run_serve();
     }
-    if matches!(
-        std::env::args().nth(1).as_deref(),
-        Some("screenshot" | "snip" | "region")
-    ) {
-        let mode = std::env::args().nth(2);
-        let _ = send_ui_ipc(&Request::UiShow {
-            panel: "screenshot".into(),
-            title: mode,
+    if matches!(arg1.as_deref(), Some("-h" | "--help")) {
+        println!(
+            "wibu-ui {} — Native Wayland UI daemon & overlay shell for Wibu-Shell\n\
+             Usage: wibu-ui [serve | launcher | panel | pocket [sub] | clipboard | wallpapers |\n\
+                             settings | hud | powermenu | mc | dock | bar | screenshot | osd <title> [val]]",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
+    if matches!(arg1.as_deref(), Some("-V" | "--version")) {
+        println!("wibu-ui {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if let Some(panel) = arg1.as_deref()
+        && matches!(
+            panel,
+            "screenshot"
+                | "snip"
+                | "region"
+                | "pocket"
+                | "pocketphone"
+                | "wibuphone"
+                | "clipboard"
+                | "dock-clipboard"
+                | "dock-timer"
+                | "wallpapers"
+                | "wallpaper"
+                | "settings"
+                | "config"
+                | "hud"
+                | "bar-media"
+                | "bar-weather"
+                | "bar-calendar"
+                | "bar-battery"
+                | "bar-resources"
+                | "bar-notifications"
+                | "bar-workspaces"
+        )
+    {
+        let sub = std::env::args().nth(2);
+        let mapped = match panel {
+            "snip" | "region" => "screenshot",
+            "pocketphone" | "wibuphone" => "pocket",
+            other => other,
+        };
+        if !send_ui_ipc(&Request::UiShow {
+            panel: mapped.into(),
+            title: sub,
             value: None,
-        });
+        }) {
+            eprintln!("wibu-ui {panel} requires `wibu-ui serve` (wibu-ui.service) to be running.");
+        }
         return Ok(());
     }
     let mode = parse_args();

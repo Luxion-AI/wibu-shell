@@ -1,4 +1,4 @@
-# Wibu-Shell User Configuration
+# Wibu-Shell User Configuration (managed by Wibu Settings Studio)
 
 [ui]
 # "2.5d" (subtle ROG bezel tilt), "minimal", or "flat"
@@ -6,7 +6,27 @@ depth_effect = "2.5d"
 osd_timeout_ms = 1600
 auto_show_bar = true
 auto_show_dock = true
+clock_24h = true
+clock_seconds = false
 renderer = "tiny-skia"
+
+[clipboard]
+clip_auto_paste = true
+
+[modes]
+auto_cinema = true
+auto_game = true
+game_hud_on_game = true
+
+[theme]
+matugen_scheme = "scheme-tonal-spot"
+matugen_contrast = 0.00
+rgb_sync_wallpaper = false
+
+[alerts]
+battery_low_pct = 20
+thermal_warn_c = 90
+bt_connect_toast = true
 
 [repo]
 url = "https://github.com/Luxion-AI/wibu-shell"

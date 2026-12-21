@@ -1776,7 +1776,10 @@ fn load_palette_fallback() -> ThemePalette {
 
 fn detect_wallpaper_path() -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var("HOME").ok()?);
-    let skwd = home.join(".cache/skwd-wall-v2/last-wallpaper.json");
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".cache"));
+    let skwd = cache.join("skwd-wall-v2/last-wallpaper.json");
     if let Ok(raw) = std::fs::read_to_string(&skwd)
         && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
         && let Some(path) = v.get("path").and_then(|p| p.as_str())
@@ -1786,12 +1789,38 @@ fn detect_wallpaper_path() -> Option<PathBuf> {
             return Some(pb);
         }
     }
-    [
+    let wibu_last = cache.join("wibu-shell/last-wallpaper.txt");
+    if let Ok(raw) = std::fs::read_to_string(&wibu_last) {
+        let pb = PathBuf::from(raw.trim());
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    for cand in [
         home.join("Pictures/Wallpapers/ibuki.jpg"),
         home.join("Pictures/Wallpapers/wallpaper.jpg"),
-    ]
-    .into_iter()
-    .find(|cand| cand.is_file())
+    ] {
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    let wdir = home.join("Pictures/Wallpapers");
+    if let Ok(rd) = std::fs::read_dir(&wdir) {
+        let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for p in paths {
+            let low = p.to_string_lossy().to_ascii_lowercase();
+            if p.is_file()
+                && (low.ends_with(".jpg")
+                    || low.ends_with(".jpeg")
+                    || low.ends_with(".png")
+                    || low.ends_with(".webp"))
+            {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
 fn detect_avatar_path() -> Option<PathBuf> {

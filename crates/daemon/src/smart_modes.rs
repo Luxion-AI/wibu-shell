@@ -157,6 +157,9 @@ pub async fn apply_mode_targets(
         let exit_c = !target_cinema && m.cinema_active;
         let enter_g = target_game && !m.game_active;
         let exit_g = !target_game && m.game_active;
+        if exit_g && m.manual_hud == Some(false) {
+            m.manual_hud = None;
+        }
         let hud_chg = target_hud != m.hud_visible;
 
         m.cinema_active = target_cinema;
@@ -179,7 +182,7 @@ pub async fn apply_mode_targets(
         let prev_dnd = notifs.read().await.dnd;
         let sc = sysctl.clone();
         let prev_caff = tokio::task::spawn_blocking(move || {
-            let mut g = sc.lock().expect("sysctl");
+            let mut g = sc.lock().unwrap_or_else(|e| e.into_inner());
             let was_on = net::gather_sys_control(&mut g).caffeine_on;
             let _ = net::caffeine_set(&mut g, true);
             was_on
@@ -197,7 +200,7 @@ pub async fn apply_mode_targets(
         if let Some(prev_caff) = restore_cinema_caff {
             let sc = sysctl.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                let mut g = sc.lock().expect("sysctl");
+                let mut g = sc.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = net::caffeine_set(&mut g, prev_caff);
             })
             .await;

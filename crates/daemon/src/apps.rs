@@ -489,11 +489,16 @@ fn parse_desktop_entry(id: &str, path: &Path, icons: &mut IconResolver) -> Optio
 }
 
 fn resolve_webapp_icon(file: &str) -> Option<String> {
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".local/share"));
     let candidates = [
-        home_dir().join(".local/share/wibu-shell/icons/webapps").join(file),
+        data_home.join("wibu-shell/icons/webapps").join(file),
         PathBuf::from("/usr/share/wibu-shell/assets/icons/webapps").join(file),
         PathBuf::from("assets/icons/webapps").join(file),
-        PathBuf::from("/home/luxion/Projects/wibu-shell/assets/icons/webapps").join(file),
+        home_dir()
+            .join("Projects/wibu-shell/assets/icons/webapps")
+            .join(file),
     ];
     candidates
         .into_iter()
@@ -514,21 +519,49 @@ fn build_panel_entries(icons: &mut IconResolver) -> Vec<AppEntry> {
         PanelDef {
             id: "panel:hub",
             name: "Control Hub",
-            cmd: &["wibu-ui"],
+            cmd: &["wibu-ctl", "ui", "panel"],
             icon_names: &["preferences-system", "configure", "applications-system"],
-            keywords: "control hub performance fan keyboard bluetooth display",
+            keywords: "control hub performance fan keyboard bluetooth display wifi audio",
+        },
+        PanelDef {
+            id: "panel:pocket",
+            name: "WibuPhone OS",
+            cmd: &["wibu-ctl", "ui", "pocket"],
+            icon_names: &["phone", "smartphone", "applications-games"],
+            keywords: "wibuphone pocket phone virtual smartphone os gimmick snake gacha",
+        },
+        PanelDef {
+            id: "panel:clipboard",
+            name: "Clipboard Studio",
+            cmd: &["wibu-ctl", "ui", "clipboard"],
+            icon_names: &["edit-paste", "klipper", "accessories-clipboard"],
+            keywords: "clipboard history paste pin scratchpad notes kaomoji",
+        },
+        PanelDef {
+            id: "panel:wallpapers_studio",
+            name: "Wallpaper & Theme Studio",
+            cmd: &["wibu-ctl", "ui", "wallpapers"],
+            icon_names: &["preferences-desktop-wallpaper", "wallpaper", "image-x-generic"],
+            keywords: "wallpaper theme studio matugen color palette scheme rgb",
+        },
+        PanelDef {
+            id: "panel:settings",
+            name: "Wibu Settings",
+            cmd: &["wibu-ctl", "ui", "settings"],
+            icon_names: &["preferences-other", "preferences-system", "configure"],
+            keywords: "settings config preferences wibu-shell toml depth clock alerts",
         },
         PanelDef {
             id: "panel:power",
             name: "Power Menu",
-            cmd: &["wibu-ui", "powermenu"],
+            cmd: &["wibu-ctl", "ui", "powermenu"],
             icon_names: &["system-shutdown", "application-exit"],
             keywords: "power menu shutdown reboot sleep hibernate logout",
         },
         PanelDef {
             id: "panel:bar",
             name: "Top Bar",
-            cmd: &["wibu-ui", "bar"],
+            cmd: &["wibu-ctl", "ui", "bar"],
             icon_names: &["panel", "preferences-desktop-display", "video-display"],
             keywords: "top bar workspaces clock status",
         },

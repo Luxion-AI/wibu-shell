@@ -175,7 +175,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::AudioStatus => {
             let store = ctx.audio.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("audio mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 audio::gather_audio_snapshot(&mut g)
             })
             .await
@@ -187,7 +187,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::AudioSetEasyEffectsBypass { bypassed } => {
             let store = ctx.audio.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("audio mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 audio::set_bypass(&mut g, bypassed)
             })
             .await
@@ -200,7 +200,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::AudioLoadEasyEffectsPreset { name } => {
             let store = ctx.audio.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("audio mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 audio::load_preset(&mut g, &name)
             })
             .await
@@ -217,7 +217,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         } => {
             let store = ctx.audio.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("audio mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 audio::apply_eq(&mut g, input_gain, &bands, save_as.as_deref())
             })
             .await
@@ -230,7 +230,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::AudioSetDefaultSink { name } => {
             let store = ctx.audio.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("audio mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 audio::set_default_sink(&mut g, &name)
             })
             .await
@@ -243,7 +243,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::AudioSetDefaultSource { name } => {
             let store = ctx.audio.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("audio mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 audio::set_default_source(&mut g, &name)
             })
             .await
@@ -256,7 +256,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::AudioSetSourceVolume { percent } => {
             let store = ctx.audio.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("audio mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 audio::set_source_volume(&mut g, percent)
             })
             .await
@@ -269,7 +269,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::AudioSetStreamVolume { id, percent } => {
             let store = ctx.audio.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("audio mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 audio::set_stream_volume(&mut g, id, percent)
             })
             .await
@@ -282,7 +282,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::AudioToggleStreamMute { id } => {
             let store = ctx.audio.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("audio mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 audio::toggle_stream_mute(&mut g, id)
             })
             .await
@@ -295,7 +295,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::AudioSetAutoEq { enabled, rules } => {
             let store = ctx.audio.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("audio mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 audio::set_auto_eq(&mut g, enabled, rules)
             })
             .await
@@ -358,7 +358,13 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
                     m.manual_game = if g { Some(true) } else { None };
                 }
                 if let Some(h) = hud {
-                    m.manual_hud = Some(h);
+                    m.manual_hud = if h {
+                        Some(true)
+                    } else if m.game_active {
+                        Some(false)
+                    } else {
+                        None
+                    };
                 }
             }
             let cfg = ctx.config.read().await.clone();
@@ -458,7 +464,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::SysControlStatus => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("sysctl mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 net::gather_sys_control(&mut g)
             })
             .await
@@ -470,7 +476,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::WifiSetEnabled { enabled } => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("sysctl mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 net::wifi_set_enabled(&mut g, enabled)
             })
             .await
@@ -483,7 +489,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::WifiScan => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("sysctl mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 net::wifi_scan(&mut g)
             })
             .await
@@ -496,7 +502,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::WifiConnect { ssid, password } => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("sysctl mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 net::wifi_connect(&mut g, &ssid, password.as_deref())
             })
             .await
@@ -509,7 +515,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::WifiDisconnect => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("sysctl mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 net::wifi_disconnect(&mut g)
             })
             .await
@@ -522,7 +528,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::WifiForget { ssid } => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("sysctl mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 net::wifi_forget(&mut g, &ssid)
             })
             .await
@@ -535,7 +541,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::BtSetEnabled { enabled } => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("sysctl mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 net::bt_set_enabled(&mut g, enabled)
             })
             .await
@@ -548,7 +554,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::BtScan { enabled } => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("sysctl mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 net::bt_scan(&mut g, enabled)
             })
             .await
@@ -561,7 +567,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::BtToggleDevice { mac, connect } => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("sysctl mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 net::bt_toggle_device(&mut g, &mac, connect)
             })
             .await
@@ -574,7 +580,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::BtRemoveDevice { mac } => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("sysctl mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 net::bt_remove_device(&mut g, &mac)
             })
             .await
@@ -587,7 +593,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::NightLightSet { enabled, temp_k } => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("sysctl mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 net::night_light_set(&mut g, enabled, temp_k)
             })
             .await
@@ -600,7 +606,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::CaffeineSet { enabled } => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("sysctl mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 net::caffeine_set(&mut g, enabled)
             })
             .await
@@ -613,7 +619,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::AirplaneSet { enabled } => {
             let store = ctx.sysctl.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut g = store.lock().expect("sysctl mutex");
+                let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
                 net::airplane_set(&mut g, enabled)
             })
             .await

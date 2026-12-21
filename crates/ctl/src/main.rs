@@ -243,7 +243,9 @@ fn run_theme_apply(src: &str) -> Result<i32> {
                 "--mode",
                 "dark",
                 "--type",
-                "scheme-tonal-spot",
+                &scheme,
+                "--contrast",
+                &contrast,
                 "--source-color-index",
                 "0",
                 "--quiet",
@@ -353,15 +355,27 @@ fn usage() -> i32 {
          \n\
          Commands:\n\
            ping\n\
-           niri status | focus-ws <id> | focus-win <id>\n\
+           config get\n\
+           niri status | focus-ws <id> | focus-win <id> | close-win <id>\n\
            laptop status | set-mode <mode> | set-fan <fan> | set-kbd <b r g bl> |\n\
-                  set-fn-lock <bool> | set-charge <start> <end> | set-brightness <pct>\n\
+                  set-fn-lock <bool> | set-charge <start> <end> | set-brightness <pct> |\n\
+                  set-webcam <bool>\n\
+           audio status | bypass <bool> | preset <name>\n\
+           sys status | wifi-scan | wifi-connect <ssid> [password] | bt-scan <bool> |\n\
+               night-light <off|kelvin> | caffeine <bool>\n\
+           mode status | game <bool> | cinema <bool> | hud <bool>\n\
+           clip list | clear\n\
            theme palette | sync | apply <wallpaper-path>\n\
            launcher list | launch <id>\n\
-           notify <summary> [body] | notify-list | notify-clear | dnd <on|off>\n\
+           notify [app] <summary> [body] | notify-list | notify-clear | dnd <on|off>\n\
            osd brightness-up | brightness-down | volume-up | volume-down | volume-mute | mic-mute\n\
-           polkit-demo | screenshot [--save|--annotate|--ocr|--record] | pick-color | record | lock | wallpaper\n\
-           ui launcher | panel | phone | mc | dock | dock-clipboard | dock-timer | bar | powermenu | screenshot | osd <title> [value] | close"
+           polkit-demo | polkit-cancel | screenshot [--fullscreen|--save|--annotate|--ocr|--record]\n\
+           pick-color | record | lock | wallpaper\n\
+           ui launcher | panel [quick|audio|net|power] | pocket [sub] | clipboard |\n\
+              wallpapers | settings | hud | mc | dock | dock-clipboard | dock-timer |\n\
+              bar | bar-media [eq|presets] | bar-weather | bar-calendar | bar-battery |\n\
+              bar-resources | bar-notifications | bar-workspaces | powermenu |\n\
+              screenshot | osd <title> [value] | close [panel]"
     );
     2
 }
@@ -391,7 +405,13 @@ fn run() -> Result<i32> {
             return Ok(0);
         }
         ["wallpaper"] => {
-            let _ = Command::new("skwd-wall-v2").spawn();
+            if Command::new("skwd-wall-v2").spawn().is_err() {
+                let _ = send_request(&Request::UiShow {
+                    panel: "wallpapers".into(),
+                    title: None,
+                    value: None,
+                });
+            }
             return Ok(0);
         }
         _ => {}
@@ -399,9 +419,11 @@ fn run() -> Result<i32> {
 
     let (req, raw_laptop_json) = match slice.as_slice() {
         ["ping"] => (Request::Ping, false),
+        ["config", "get"] => (Request::ConfigGet, false),
         ["niri", "status"] => (Request::NiriSnapshot, false),
         ["niri", "focus-ws", id] => (Request::NiriFocusWorkspace { id: id.parse()? }, false),
         ["niri", "focus-win", id] => (Request::NiriFocusWindow { id: id.parse()? }, false),
+        ["niri", "close-win", id] => (Request::NiriCloseWindow { id: id.parse()? }, false),
         ["laptop", "status"] => (Request::LaptopStatus, true),
         ["laptop", "set-mode", m] => (Request::LaptopSetMode { mode: (*m).into() }, true),
         ["laptop", "set-fan", f] => (Request::LaptopSetFan { fan_mode: (*f).into() }, true),
@@ -609,6 +631,14 @@ fn run() -> Result<i32> {
             Request::UiShow { panel: "control".into(), title: None, value: None },
             false,
         ),
+        ["ui", "panel", tab] => (
+            Request::UiShow {
+                panel: "control".into(),
+                title: Some((*tab).into()),
+                value: None,
+            },
+            false,
+        ),
         ["ui", "phone"] => (
             Request::UiShow { panel: "phone".into(), title: None, value: None },
             false,
@@ -641,6 +671,14 @@ fn run() -> Result<i32> {
             Request::UiShow { panel: "bar".into(), title: None, value: None },
             false,
         ),
+        ["ui", "bar-media", sub] => (
+            Request::UiShow {
+                panel: "bar-media".into(),
+                title: Some((*sub).into()),
+                value: None,
+            },
+            false,
+        ),
         ["ui", p @ ("bar-media" | "bar-weather" | "bar-calendar" | "bar-battery" | "bar-resources" | "bar-notifications" | "bar-workspaces")] => (
             Request::UiShow { panel: (*p).into(), title: None, value: None },
             false,
@@ -666,6 +704,12 @@ fn run() -> Result<i32> {
             false,
         ),
         ["ui", "close"] => (Request::UiClose { panel: None }, false),
+        ["ui", "close", panel] => (
+            Request::UiClose {
+                panel: Some((*panel).into()),
+            },
+            false,
+        ),
         _ => return Ok(usage()),
     };
 

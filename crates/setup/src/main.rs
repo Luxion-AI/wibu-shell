@@ -166,10 +166,74 @@ fn validate_niri(cfg: &Path) -> Result<()> {
     Ok(())
 }
 
+fn font_installed(family: &str) -> Option<bool> {
+    let out = Command::new("fc-list").args([":", "family"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let needle = family.to_ascii_lowercase();
+    let list = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+    Some(list.lines().any(|l| l.contains(&needle)))
+}
+
+fn systemd_unit_state(unit: &str) -> Option<String> {
+    let out = Command::new("systemctl")
+        .args(["--user", "is-active", unit])
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() { None } else { Some(s) }
+}
+
 fn run_doctor() -> Result<()> {
-    for bin in ["niri", "wibud", "wibu-ctl", "wibu-ui", "wibu-setup", "skwd-walld", "matugen"] {
+    println!("=== Wibu-Shell Binaries ===");
+    for bin in ["wibud", "wibu-ctl", "wibu-ui", "wibu-lock", "wibu-setup"] {
         let ok = command_exists(bin);
         println!("[{}] {bin}", if ok { "OK" } else { "MISS" });
+    }
+
+    println!("\n=== Core Wayland Runtime ===");
+    for bin in ["niri", "wpctl", "grim", "slurp", "wl-copy", "wl-paste"] {
+        let ok = command_exists(bin);
+        println!("[{}] {bin}", if ok { "OK" } else { "MISS" });
+    }
+
+    println!("\n=== Optional Feature Tools ===");
+    for (bin, desc) in [
+        ("cliphist", "Clipboard Studio history"),
+        ("wtype", "Clipboard Studio auto-paste"),
+        ("matugen", "Dynamic wallpaper palette"),
+        ("skwd-walld", "Animated wallpaper daemon"),
+        ("playerctl", "MPRIS media controls"),
+        ("easyeffects", "10-band EQ & audiophile presets"),
+        ("ffmpeg", "Video wallpaper & thumbnail frames"),
+        ("wf-recorder", "Screen recorder"),
+        ("wlsunset", "Night Light color temperature"),
+        ("tesseract", "Screenshot OCR text copy"),
+        ("swappy", "Screenshot annotation editor"),
+        ("nmcli", "Control Hub Wi-Fi picker"),
+        ("bluetoothctl", "Control Hub Bluetooth picker"),
+    ] {
+        let ok = command_exists(bin);
+        println!("[{}] {bin:<13} ({desc})", if ok { "OK" } else { "OPT " });
+    }
+
+    println!("\n=== Fonts ===");
+    for font in ["Google Sans Flex", "Material Symbols Rounded"] {
+        match font_installed(font) {
+            Some(true) => println!("[OK] {font}"),
+            Some(false) => println!("[WARN] {font} (not found via fc-list)"),
+            None => println!("[INFO] {font} (fc-list unavailable)"),
+        }
+    }
+
+    println!("\n=== Services, Config & Environment ===");
+    for unit in ["wibud.service", "wibu-ui.service"] {
+        match systemd_unit_state(unit) {
+            Some(st) if st == "active" => println!("[OK] {unit} ({st})"),
+            Some(st) => println!("[WARN] {unit} ({st})"),
+            None => println!("[INFO] {unit} (systemctl --user unavailable)"),
+        }
     }
     let repo = default_repo_dir();
     println!(
@@ -183,6 +247,15 @@ fn run_doctor() -> Result<()> {
         "[{}] config={}",
         if wcfg.is_file() { "OK" } else { "MISS" },
         wcfg.display()
+    );
+    let local_bin = home_dir().join(".local/bin");
+    let in_path = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|e| e == local_bin))
+        .unwrap_or(false);
+    println!(
+        "[{}] {} in PATH",
+        if in_path { "OK" } else { "WARN" },
+        local_bin.display()
     );
     let niri_sock = std::env::var("NIRI_SOCKET").unwrap_or_else(|_| "(unset)".into());
     println!("[INFO] NIRI_SOCKET={niri_sock}");
@@ -223,7 +296,7 @@ fn run_install(dry_run: bool, drop_tcc_tray: bool) -> Result<()> {
         .args(["--user", "daemon-reload"])
         .status();
     let _ = Command::new("systemctl")
-        .args(["--user", "enable", "--now", "wibud.service"])
+        .args(["--user", "enable", "--now", "wibud.service", "wibu-ui.service"])
         .status();
 
     let wcfg = cfg.join("wibu-shell/config.toml");
@@ -368,10 +441,6 @@ fn run_update(repo_override: Option<&Path>, also_sync: bool) -> Result<()> {
     if !st.success() {
         return Err(anyhow!("install.sh failed"));
     }
-
-    let _ = Command::new("systemctl")
-        .args(["--user", "restart", "wibud.service"])
-        .status();
 
     if also_sync {
         run_sync(Some(&repo), false)?;

@@ -88,7 +88,7 @@ fn extract_repo_block(raw: &str) -> (String, String) {
     let mut url = "https://github.com/Luxion-AI/wibu-shell".to_string();
     let mut local_dir = std::env::var_os("HOME")
         .map(|h| format!("{}/Projects/wibu-shell", h.to_string_lossy()))
-        .unwrap_or_else(|| "/home/luxion/Projects/wibu-shell".into());
+        .unwrap_or_else(|| "~/Projects/wibu-shell".into());
     for line in raw.lines() {
         let s = line.trim();
         if let Some((k, v)) = s.split_once('=') {

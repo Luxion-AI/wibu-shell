@@ -1,18 +1,38 @@
 pkgname=wibu-shell
 pkgver=0.1.0
 pkgrel=1
-pkgdesc="Lightweight Rust + Iced Wayland desktop shell, dotfiles sync, & Niri daemon"
+pkgdesc="Standalone Rust + Iced Wayland desktop shell, lockscreen, dotfiles sync, & Niri daemon"
 arch=('x86_64')
 url="https://github.com/Luxion-AI/wibu-shell"
 license=('GPL-3.0-or-later')
-depends=('niri' 'dbus' 'libpipewire' 'polkit' 'wl-clipboard' 'libnotify')
+depends=(
+    'niri'
+    'dbus'
+    'pam'
+    'libpipewire'
+    'polkit'
+    'wl-clipboard'
+    'grim'
+    'slurp'
+    'libxkbcommon'
+)
 makedepends=('cargo' 'pkgconf' 'wayland')
 optdepends=(
+    'cliphist: Clipboard Studio text & image history backend'
+    'wtype: Instant Auto-Paste from Clipboard Studio'
+    'matugen: Dynamic Material You wallpaper palette generation'
+    'skwd-wall-v2: Animated Wayland wallpaper selector & daemon'
+    'easyeffects: Live 10-band EQ, Auto-EQ per device & audiophile presets'
+    'playerctl: MPRIS Now Playing controls in Top Bar, Dock & Lockscreen'
+    'ffmpeg: Video wallpaper frames & Wallpaper Studio PNG thumbnails'
+    'wf-recorder: Native region screen recording'
+    'wlsunset: Control Hub Night Light color temperature'
+    'tesseract: Screenshot OCR text extraction'
+    'swappy: Screenshot annotation editor'
+    'networkmanager: Control Hub interactive Wi-Fi scanner & picker'
+    'bluez-utils: Control Hub interactive Bluetooth scanner & picker'
     'tuxedo-control-center-bin: TUXEDO/Clevo fan, RGB & charge threshold D-Bus daemon (tccd)'
-    'power-profiles-daemon: Power profile integration'
-    'skwd-wall-v2: Animated wallpaper engine + Matugen color hook'
-    'matugen: Material You color extraction'
-    'quickshell: Optional SekaiPop QML frontend during Phase 1 hybrid mode'
+    'power-profiles-daemon: Generic power profile switching'
 )
 source=()
 
@@ -34,6 +54,7 @@ package() {
     install -Dm755 "$srcdir/target/release/wibud" "$pkgdir/usr/bin/wibud"
     install -Dm755 "$srcdir/target/release/wibu-ctl" "$pkgdir/usr/bin/wibu-ctl"
     install -Dm755 "$srcdir/target/release/wibu-ui" "$pkgdir/usr/bin/wibu-ui"
+    install -Dm755 "$srcdir/target/release/wibu-lock" "$pkgdir/usr/bin/wibu-lock"
     install -Dm755 "$srcdir/target/release/wibu-setup" "$pkgdir/usr/bin/wibu-setup"
 
     install -Dm644 packaging/systemd/wibud.service "$pkgdir/usr/lib/systemd/user/wibud.service"
