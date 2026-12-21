@@ -1161,13 +1161,23 @@ impl DesktopWidgetsState {
             .as_deref()
             .unwrap_or("Tarik bar warna di atas tiap widget untuk pindah (snap 16px) · Ctrl+Z: Undo · Esc: Simpan & Tutup");
 
-        let inner = column![
-            widgets_row,
-            actions_row,
-            text(hint).font(MED_FONT).size(9.8).color(c.ink_sub),
-        ]
-        .spacing(6)
-        .align_x(Alignment::Center);
+        let hint_pill = sekai_chip_pill(
+            row![
+                sekai_diamond(7.0, c.accent_mint, Color::TRANSPARENT),
+                text(hint).font(MED_FONT).size(9.8).color(c.ink_sub),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
+            Background::Color(c.chip_fill),
+            10.0,
+            [4, 10],
+            c,
+        );
+
+        let inner = column![widgets_row, actions_row, hint_pill]
+            .spacing(6)
+            .align_x(Alignment::Center);
 
         sekai_card(inner.into(), 1080.0, 10, c)
     }
@@ -2387,22 +2397,36 @@ impl canvas::Program<DesktopMsg> for EditGridCanvas {
         frame.fill_rectangle(
             Point::ORIGIN,
             bounds.size(),
-            Color::from_rgba(0.0, 0.0, 0.0, 0.22),
+            Color {
+                a: 0.22,
+                ..self.c.line
+            },
         );
 
         let step = GRID_SNAP * 2.0; // subtle 32px dot matrix representing 16px snap grid
-        let dot_col = Color {
-            a: 0.28,
-            ..self.c.accent_mint
-        };
+        let (dot_a, dot_b) = (
+            Color {
+                a: 0.28,
+                ..self.c.pink
+            },
+            Color {
+                a: 0.28,
+                ..self.c.accent_cyan
+            },
+        );
         let mut y = 64.0;
+        let mut row = 0i32;
         while y < bounds.height {
             let mut x = 16.0;
+            let mut col = 0i32;
             while x < bounds.width {
-                frame.fill_rectangle(Point::new(x - 1.0, y - 1.0), Size::new(2.0, 2.0), dot_col);
+                let dot = if (row + col) % 2 == 0 { dot_a } else { dot_b };
+                frame.fill_rectangle(Point::new(x - 1.0, y - 1.0), Size::new(2.0, 2.0), dot);
                 x += step;
+                col += 1;
             }
             y += step;
+            row += 1;
         }
 
         if let Some(r) = self.active_rect

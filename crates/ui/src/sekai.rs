@@ -1524,7 +1524,7 @@ pub fn sekai_month_diamonds<'a, M: 'a>(active_month_1_based: u32, c: SekaiPalett
         active_idx: active_month_1_based.saturating_sub(1).min(11) as usize,
         active_col: c.accent_alt,
         dim_col: Color {
-            a: 0.45,
+            a: 0.72,
             ..c.surface_divider
         },
         underline: c.ring_white,
@@ -1562,7 +1562,7 @@ impl<M> canvas::Program<M> for MonthDiamondsCanvas {
         for i in 0..n {
             let cx = pad_x + (i as f32) * step;
             let active = i == self.active_idx;
-            let r = if active { 6.2 } else { 3.3 };
+            let r = if active { 6.4 } else { 3.7 };
             let p = Path::new(|b| {
                 b.move_to(Point::new(cx, cy - r));
                 b.line_to(Point::new(cx + r, cy));

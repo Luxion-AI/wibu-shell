@@ -1095,10 +1095,11 @@ fn build_bar_popup<'a, M: Clone + 'a>(
             } else {
                 format!("{khz:.1}kHz")
             };
-            let fmt_str = if ee.sample_format.is_empty() {
-                "32f"
-            } else {
-                ee.sample_format.as_str()
+            let fmt_str = match ee.sample_format.as_str() {
+                "" | "32f" | "F32LE" => "32-bit",
+                "16" | "S16LE" => "16-bit",
+                "24" | "S24LE" => "24-bit",
+                other => other,
             };
             let hifi_badge = container(
                 row![
@@ -1263,14 +1264,16 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                 column![
                     row![Space::new().width(Length::Fill), status_badge],
                     Space::new().height(4),
-                    text(title)
+                    text(truncate_chars(&title, 22))
                         .font(BOLD_FONT)
-                        .size(18.5)
+                        .size(16.5)
                         .color(c.on_accent)
-                        .line_height(1.05),
+                        .line_height(1.1)
+                        .wrapping(text::Wrapping::None),
                     text(artist)
-                        .size(12.2)
-                        .color(Color { a: 0.80, ..c.on_accent }),
+                        .size(11.8)
+                        .color(Color { a: 0.88, ..c.on_accent })
+                        .wrapping(text::Wrapping::None),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
@@ -2214,16 +2217,16 @@ fn build_bar_popup<'a, M: Clone + 'a>(
             let year_pill = container(sekai_pill_btn(
                 text(format!("{}", cal.year))
                     .font(BOLD_FONT)
-                    .size(12.5)
+                    .size(11.5)
                     .color(c.ring_white)
                     .into(),
                 Background::Color(c.chip_fill),
                 12.0,
-                [4, 10],
+                [4, 6],
                 c,
                 map_msg(ViewAction::CalMonthReset),
             ))
-            .width(66);
+            .width(60);
 
             let sub_meta = if cal.is_current_month {
                 format!("{} · Week {}", cal.weekday_full, cal.week_num)
@@ -2242,9 +2245,9 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                     row![
                         sticker_text(
                             cal.month_name.clone(),
-                            26.0,
-                            154.0,
-                            38.0,
+                            24.0,
+                            132.0,
+                            36.0,
                             c.number_fill,
                             c.ring_white,
                             c.line,
@@ -2253,11 +2256,13 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                         Space::new().width(Length::Fill),
                         year_pill,
                     ]
+                    .spacing(6)
                     .align_y(Alignment::Center),
                     text(sub_meta).font(BOLD_FONT).size(12.5).color(c.on_accent),
                     text(days_left_txt)
+                        .font(MED_FONT)
                         .size(11.0)
-                        .color(Color { a: 0.78, ..c.on_accent }),
+                        .color(c.on_accent),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
@@ -2281,32 +2286,33 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                 let is_today_wd = cal.is_current_month && i as u32 == cal.today_mon0;
                 let is_weekend = i >= 5;
                 let txt_col = if is_today_wd {
-                    c.on_accent
+                    c.accent_mint
                 } else if is_weekend {
                     c.pink
                 } else {
                     c.ink
                 };
+                let wd_inner = column![
+                    text(*d).font(BOLD_FONT).size(11.5).color(txt_col),
+                    container(Space::new().width(14.0).height(2.2)).style(move |_| {
+                        container::Style {
+                            background: is_today_wd.then_some(Background::Color(c.accent_mint)),
+                            border: Border {
+                                radius: 2.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }
+                    }),
+                ]
+                .spacing(1)
+                .align_x(Alignment::Center);
                 hdr_row = hdr_row.push(
-                    container(text(*d).font(BOLD_FONT).size(11.5).color(txt_col))
+                    container(wd_inner)
                         .width(40)
                         .height(24)
                         .center_x(40)
-                        .center_y(24)
-                        .style(move |_| {
-                            if is_today_wd {
-                                container::Style {
-                                    background: Some(Background::Color(c.accent_mint)),
-                                    border: Border {
-                                        radius: 8.0.into(),
-                                        ..Default::default()
-                                    },
-                                    ..Default::default()
-                                }
-                            } else {
-                                container::Style::default()
-                            }
-                        }),
+                        .center_y(24),
                 );
             }
             let weekday_bar = container(hdr_row)
@@ -2322,15 +2328,20 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                     ..Default::default()
                 });
 
-            // 6-row Dark Calendar Grid (weekend column tint + current week row highlight + pastel today sticker!)
+            // 5/6-row Dark Calendar Grid (skip redundant all-next-month 6th row)
             let today_slot = cal.first_weekday_mon0 + cal.today_num.saturating_sub(1);
             let today_week_row = if cal.is_current_month {
                 Some(today_slot / 7)
             } else {
                 None
             };
+            let week_rows = if cal.first_weekday_mon0 + cal.days_in_month <= 35 {
+                5u32
+            } else {
+                6u32
+            };
             let mut grid = column![].spacing(4);
-            for week_idx in 0..6u32 {
+            for week_idx in 0..week_rows {
                 let is_cur_week = today_week_row == Some(week_idx);
                 let mut wk = row![].spacing(4).align_y(Alignment::Center);
                 for col_idx in 0..7u32 {

@@ -428,12 +428,12 @@ impl HubPhoneState {
                 HubHit::SetBrightness((5.0 + frac * 95.0).round() as u8)
             }
             DragTarget::Volume => {
-                let frac = ((fx - 526.0) / 262.0).clamp(0.0, 1.0);
+                let frac = ((fx - 548.0) / 240.0).clamp(0.0, 1.0);
                 HubHit::SetVolume((frac * 100.0).round() as u8)
             }
             DragTarget::MicVolume => {
                 let (x0, w) = if self.tab == HubTab::Quick {
-                    (526.0, 262.0)
+                    (548.0, 240.0)
                 } else {
                     (156.0, 246.0)
                 };
@@ -566,21 +566,21 @@ impl HubPhoneState {
             }
             // Volume slider (y: 178..250)
             if (178.0..=250.0).contains(&fy) {
-                if (442.0..=516.0).contains(&fx) {
+                if (442.0..=540.0).contains(&fx) {
                     return HubHit::ToggleMute;
                 }
-                if (518.0..=796.0).contains(&fx) {
-                    let frac = ((fx - 526.0) / 262.0).clamp(0.0, 1.0);
+                if (542.0..=796.0).contains(&fx) {
+                    let frac = ((fx - 548.0) / 240.0).clamp(0.0, 1.0);
                     return HubHit::SetVolume((frac * 100.0).round() as u8);
                 }
             }
             // Mic gain slider (y: 262..334)
             if (262.0..=334.0).contains(&fy) {
-                if (442.0..=516.0).contains(&fx) {
+                if (442.0..=540.0).contains(&fx) {
                     return HubHit::ToggleMic;
                 }
-                if (518.0..=796.0).contains(&fx) {
-                    let frac = ((fx - 526.0) / 262.0).clamp(0.0, 1.0);
+                if (542.0..=796.0).contains(&fx) {
+                    let frac = ((fx - 548.0) / 240.0).clamp(0.0, 1.0);
                     return HubHit::SetMicVolume((frac * 100.0).round() as u8);
                 }
             }
@@ -936,9 +936,9 @@ impl HubPhoneState {
 
         // Compact live telemetry bar
         let stats = format!(
-            "{hm} · CPU {}° · GPU {}° · {}%",
+            "{hm} · CPU {}% · {}° · BAT {}%",
+            data.extras.cpu_pct,
             data.laptop.telemetry.cpu_temp,
-            data.laptop.telemetry.gpu_temp,
             data.laptop.power_supply.battery_capacity
         );
         draw_sekai_card(pm, 342.0, 22.0, 286.0, 50.0, 22.0, c);
@@ -1021,7 +1021,7 @@ impl HubPhoneState {
         let wifi_on = sc.wifi_enabled || ex.wifi_on;
         let wifi_sub = if wifi_on {
             let s = if !sc.wifi_ssid.is_empty() { &sc.wifi_ssid } else { &ex.wifi_ssid };
-            if s.is_empty() { "ON".into() } else { trim_chars(s, 8) }
+            if s.is_empty() { "On".into() } else { trim_chars(s, 11) }
         } else {
             "Off".into()
         };
@@ -1054,7 +1054,7 @@ impl HubPhoneState {
         }
 
         let row2: [(&str, &str, String, bool, HubHit, Color); 4] = [
-            ("\u{e7f6}", "DND", if data.notifs.dnd { "Silent".into() } else { "Open".into() }, data.notifs.dnd, HubHit::ToggleDnd, c.pink),
+            ("\u{e7f6}", "DND", if data.notifs.dnd { "On".into() } else { "Off".into() }, data.notifs.dnd, HubHit::ToggleDnd, c.pink),
             ("\u{e429}", "DSP", if dsp_on { "ON".into() } else { "Bypass".into() }, dsp_on, HubHit::ToggleDspBypass, c.accent_mint),
             (if ex.mic_muted { "\u{e02b}" } else { "\u{e31d}" }, "Mic", if ex.mic_muted { "Muted".into() } else { "Live".into() }, ex.mic_muted, HubHit::ToggleMic, c.coral),
             (if ex.recording { "\u{e047}" } else { "\u{f679}" }, "Rec", if ex.recording { "REC".into() } else { "Idle".into() }, ex.recording, HubHit::RunCommand("record"), c.coral),
@@ -1115,15 +1115,15 @@ impl HubPhoneState {
         draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &format!("BRI {}%", data.laptop.backlight.percent), 446.0, 120.0, 76.0, 22.0, 14.0, 18.0, true, Align::Left, c.ink_text);
         draw_slanted_gauge(pm, 526.0, 118.0, 262.0, 24.0, (data.laptop.backlight.percent as f32 - 5.0) / 95.0, c.accent_mint, c);
 
-        let vol_lbl = if ex.volume_muted { "MUTE".into() } else { format!("{}%", ex.volume_pct) };
+        let vol_lbl = if ex.volume_muted { "MUTE".into() } else { format!("VOL {}%", ex.volume_pct) };
         draw_sekai_card(pm, 432.0, 178.0, 372.0, 72.0, 22.0, c);
-        self.draw_pill(pm, 444.0, 191.0, 70.0, 46.0, &vol_lbl, ex.volume_muted, self.hover_hit == HubHit::ToggleMute, c.coral, c);
-        draw_slanted_gauge(pm, 526.0, 202.0, 262.0, 24.0, ex.volume_pct as f32 / 100.0, if ex.volume_muted { c.lavender } else { c.accent_alt }, c);
+        self.draw_pill(pm, 444.0, 191.0, 96.0, 46.0, &vol_lbl, ex.volume_muted, self.hover_hit == HubHit::ToggleMute, c.coral, c);
+        draw_slanted_gauge(pm, 548.0, 202.0, 240.0, 24.0, ex.volume_pct as f32 / 100.0, if ex.volume_muted { c.lavender } else { c.accent_alt }, c);
 
-        let mic_lbl = if ex.mic_muted { "MUTE".into() } else { format!("{}%", data.audio.source_vol_pct) };
+        let mic_lbl = if ex.mic_muted { "MUTE".into() } else { format!("MIC {}%", data.audio.source_vol_pct) };
         draw_sekai_card(pm, 432.0, 262.0, 372.0, 72.0, 22.0, c);
-        self.draw_pill(pm, 444.0, 275.0, 70.0, 46.0, &mic_lbl, ex.mic_muted, self.hover_hit == HubHit::ToggleMic, c.pink, c);
-        draw_slanted_gauge(pm, 526.0, 286.0, 262.0, 24.0, data.audio.source_vol_pct as f32 / 100.0, if ex.mic_muted { c.lavender } else { c.pink }, c);
+        self.draw_pill(pm, 444.0, 275.0, 96.0, 46.0, &mic_lbl, ex.mic_muted, self.hover_hit == HubHit::ToggleMic, c.pink, c);
+        draw_slanted_gauge(pm, 548.0, 286.0, 240.0, 24.0, data.audio.source_vol_pct as f32 / 100.0, if ex.mic_muted { c.lavender } else { c.pink }, c);
 
         self.draw_section_hdr(pm, 434.0, 350.0, "UTILITIES & TOOLS", c.yellow, c);
         for (i, (lbl, hit, acc)) in [
@@ -1174,15 +1174,19 @@ impl HubPhoneState {
             let wy = 198.0 + (i as f32) * 60.0;
             let hov = self.hover_hit == HubHit::FocusWindow(w.id);
             draw_sekai_pill(pm, 834.0, wy, 324.0, 50.0, 15.0, w.is_focused, hov, c.accent_mint, c);
-            let app = w.app_id.as_deref().unwrap_or("window");
+            let raw_app = w.app_id.as_deref().unwrap_or("window");
             let title = w.title.as_deref().unwrap_or("");
-            let line = trim_chars(&format!("{app} · {title}"), 29);
+            let line = if (raw_app.starts_with("chrome-") || raw_app.starts_with("brave-") || raw_app.len() > 24) && !title.is_empty() {
+                trim_chars(title, 28)
+            } else {
+                trim_chars(&format!("{raw_app} · {title}"), 28)
+            };
             let tc = if w.is_focused { c.on_accent_text } else { c.ink_text };
             draw_diamond(pm, 850.0, wy + 25.0, 4.4, if w.is_focused { c.line } else { c.accent_mint }, None);
             draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &line, 862.0, wy + 15.0, 286.0, 22.0, 14.2, 18.0, w.is_focused, Align::Left, tc);
         }
 
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, "Tab / 1-4 ganti tab · Esc / klik luar tutup", 826.0, 578.0, 340.0, 20.0, 12.0, 16.0, false, Align::Center, c.ink_sub_text);
+        draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, "Tab / 1–4 switch tab · Esc / click outside", 826.0, 578.0, 340.0, 20.0, 12.0, 16.0, false, Align::Center, c.ink_sub_text);
     }
 
     fn draw_tab_audio(&mut self, pm: &mut Pixmap, data: HubData<'_>, c: SkiaSekai) {
@@ -1737,16 +1741,21 @@ impl HubPhoneState {
         };
         draw_sekai_pill(pm, x, y, w, h, 16.0, active, hovered, accent_use, c);
         let tc = if active { c.on_accent_text } else { c.ink_text };
+        let font_sz = if label.len() >= 8 && w <= 104.0 {
+            12.4
+        } else {
+            14.2
+        };
         draw_text_into(
             &mut self.font_system,
             &mut self.swash_cache,
             pm,
             label,
             x + 5.0,
-            y + (h - 18.0) * 0.5,
+            y + (h - font_sz - 2.5) * 0.5,
             w - 10.0,
             22.0,
-            14.2,
+            font_sz,
             17.0,
             true,
             Align::Center,

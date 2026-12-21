@@ -281,6 +281,66 @@ impl<T: Copy + Eq> PopupAnim<T> {
     }
 }
 
+/// Clean velocity-preserving damped harmonic oscillator for UI motion.
+/// Sub-stepped semi-implicit Euler keeps the motion stable at any frame rate
+/// and reversals in flight carry their existing velocity (no pops).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spring1D {
+    pub pos: f32,
+    pub vel: f32,
+    pub target: f32,
+    pub stiffness: f32,
+    pub damping: f32,
+}
+
+#[allow(dead_code)]
+impl Spring1D {
+    pub fn new(initial: f32, stiffness: f32, damping: f32) -> Self {
+        Self {
+            pos: initial,
+            vel: 0.0,
+            target: initial,
+            stiffness,
+            damping,
+        }
+    }
+
+    /// Hard jump to `val` (kills velocity), e.g. when a popup opens at a new spot.
+    pub fn snap(&mut self, val: f32) {
+        self.pos = val;
+        self.vel = 0.0;
+        self.target = val;
+    }
+
+    pub fn set_target(&mut self, val: f32) {
+        self.target = val;
+    }
+
+    /// Advances the spring by `dt` (clamped to 0.001..=0.05) with fixed-size sub-steps.
+    /// Returns `true` while still moving; snaps cleanly onto `target` once settled.
+    pub fn step(&mut self, dt: f32) -> bool {
+        let dt = dt.clamp(0.001, 0.05);
+        let sub_steps = (dt / 0.01).ceil() as usize;
+        let h = dt / sub_steps as f32;
+        for _ in 0..sub_steps {
+            let accel = self.stiffness * (self.target - self.pos) - self.damping * self.vel;
+            self.vel += accel * h;
+            self.pos += self.vel * h;
+        }
+        if self.is_settled() {
+            self.pos = self.target;
+            self.vel = 0.0;
+            return false;
+        }
+        true
+    }
+
+    pub fn is_settled(&self) -> bool {
+        (self.pos - self.target).abs() < 0.001 && self.vel.abs() < 0.005
+    }
+}
+
 /// Smoothly fades the subtle dark click-outside scrim in and out.
 #[derive(Debug, Clone)]
 pub struct ScrimAnim {
@@ -377,6 +437,61 @@ mod tests {
         let cl = anim.tick(t2 + Duration::from_millis(260));
         assert!(cl.just_closed);
         assert_eq!(anim.visible(), None);
+    }
+
+    #[test]
+    fn spring_settles_cleanly_to_target() {
+        let mut s = Spring1D::new(0.0, 260.0, 32.0);
+        assert!(s.is_settled(), "a fresh spring starts at its target");
+        s.set_target(1.0);
+        assert!(!s.is_settled());
+        let mut steps = 0;
+        loop {
+            let moving = s.step(0.016);
+            steps += 1;
+            if !moving {
+                break;
+            }
+            assert!(s.pos <= 1.05, "should not overshoot far past target");
+            assert!(steps < 1000, "spring should settle in finite time");
+        }
+        assert!(s.is_settled());
+        assert_eq!(s.pos, 1.0);
+        assert_eq!(s.vel, 0.0);
+    }
+
+    #[test]
+    fn spring_mid_flight_reversal_preserves_velocity() {
+        let mut s = Spring1D::new(0.0, 260.0, 32.0);
+        s.set_target(1.0);
+        for _ in 0..5 {
+            assert!(s.step(0.016));
+        }
+        let vel_mid = s.vel;
+        let pos_mid = s.pos;
+        assert!(vel_mid > 0.5, "spring should be moving toward target");
+
+        // Reverse in flight: velocity must NOT reset or flip; inertia carries forward first.
+        s.set_target(0.0);
+        assert_eq!(s.vel, vel_mid); // target change alone preserves velocity
+        let moving = s.step(0.016);
+        assert!(moving);
+        assert!(s.vel > 0.0 && s.vel < vel_mid, "inertia stays forward while braking");
+        assert!(s.pos > pos_mid, "position keeps drifting forward on the first step");
+
+        // Then the restored spring brakes smoothly and settles at 0.
+        let mut steps = 0;
+        loop {
+            if !s.step(0.016) {
+                break;
+            }
+            steps += 1;
+            assert!(steps < 1000, "reversed spring should settle");
+            assert!(s.pos >= -0.05, "no wild overshoot past reversed target");
+        }
+        assert!(s.is_settled());
+        assert_eq!(s.pos, 0.0);
+        assert_eq!(s.vel, 0.0);
     }
 
     #[test]

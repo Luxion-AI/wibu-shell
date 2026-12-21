@@ -101,6 +101,7 @@ enum Message {
     MediaToggle,
     LyricsLoaded(LyricsSnapshot),
     FprintStatus(Option<String>),
+    FprintRetry,
     FprintMatched,
     PowerSleep,
     PowerClick(PowerConfirm),
@@ -121,6 +122,8 @@ struct LockApp {
     lyrics: LyricsSnapshot,
     lyrics_track_key: String,
     fprint_hint: Option<String>,
+    fprint_busy: bool,
+    day_key: String,
 
     password: String,
     all_selected: bool,
@@ -172,6 +175,8 @@ impl LockApp {
             lyrics: LyricsSnapshot::default(),
             lyrics_track_key: String::new(),
             fprint_hint: None,
+            fprint_busy: false,
+            day_key: local_day_key(),
             password: String::new(),
             all_selected: false,
             checking: false,
@@ -375,6 +380,10 @@ impl LockApp {
             }
             Message::ClockTick => {
                 self.clock = now_clock_strings();
+                let day_key = local_day_key();
+                if self.day_key != day_key {
+                    self.day_key = day_key;
+                }
                 self.sparkle_t = (self.sparkle_t + 0.14) % std::f32::consts::TAU;
                 if let Some((_, at)) = &self.confirm_power
                     && at.elapsed() > Duration::from_secs(4)
@@ -410,9 +419,30 @@ impl LockApp {
             }
             Message::FprintStatus(hint) => {
                 self.fprint_hint = hint;
+                self.fprint_busy = false;
                 Task::none()
             }
+            Message::FprintRetry => {
+                if self.fprint_busy || self.checking {
+                    return Task::none();
+                }
+                self.fprint_busy = true;
+                let user = self.username.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || probe_and_verify_fprintd(&user))
+                            .await
+                            .unwrap_or(FprintOutcome::Unavailable)
+                    },
+                    |out| match out {
+                        FprintOutcome::Matched => Message::FprintMatched,
+                        FprintOutcome::Status(s) => Message::FprintStatus(Some(s)),
+                        FprintOutcome::Unavailable => Message::FprintStatus(None),
+                    },
+                )
+            }
             Message::FprintMatched => {
+                self.fprint_busy = false;
                 if self.checking {
                     Task::none()
                 } else {
@@ -1299,12 +1329,49 @@ impl LockApp {
 
         let mut bottom_left = row![locked_pill].spacing(10).align_y(Alignment::Center);
         if let Some(fp) = &self.fprint_hint {
+            let retry_btn = button(
+                row![
+                    text("\u{E5D5}").font(MS_FONT).size(13).color(c.on_accent),
+                    text("Retry").font(BOLD_FONT).size(11).color(c.on_accent),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::FprintRetry)
+            .padding([4, 10])
+            .style(move |_, status| {
+                let hover = matches!(status, button::Status::Hovered);
+                let top = if hover {
+                    mix_color(c.accent_cyan, Color::WHITE, 0.12)
+                } else {
+                    c.accent_cyan
+                };
+                let bot = if hover {
+                    mix_color(c.accent_mint, Color::WHITE, 0.14)
+                } else {
+                    c.accent_mint
+                };
+                button::Style {
+                    background: Some(Background::Gradient(Gradient::Linear(
+                        iced::gradient::Linear::new(Radians(std::f32::consts::PI))
+                            .add_stop(0.0, top)
+                            .add_stop(1.0, bot),
+                    ))),
+                    border: Border {
+                        color: c.ring_white,
+                        width: 1.4,
+                        radius: 12.0.into(),
+                    },
+                    ..Default::default()
+                }
+            });
             bottom_left = bottom_left.push(enamel_pill(
                 row![
                     text("\u{E90D}").font(MS_FONT).size(18).color(c.accent_mint),
                     text(fp.as_str()).font(BOLD_FONT).size(13).color(c.ink),
+                    retry_btn,
                 ]
-                .spacing(7)
+                .spacing(8)
                 .align_y(Alignment::Center)
                 .into(),
                 Color {
@@ -1535,7 +1602,14 @@ impl LockApp {
         }
 
         // Right Poster Card: Mini Month Calendar Grid (today highlighted in mint!)
-        let (month_lbl, today, first_wd, days_in_month) = current_month_calendar();
+        let (month_lbl, cal_today, first_wd, days_in_month) = current_month_calendar();
+        // Highlight the real current day from the cached local date key so the
+        // poster stays correct across midnight rollovers between clock ticks.
+        let today = self
+            .day_key
+            .rsplit_once('-')
+            .and_then(|(_, d)| d.parse::<u32>().ok())
+            .unwrap_or(cal_today);
         let mut cal_col = column![
             row![
                 diamond_badge(8.0, c.accent_mint, c.line),
@@ -1571,31 +1645,52 @@ impl LockApp {
             for cell in week {
                 if let Some(day) = cell {
                     let is_today = *day == today;
-                    wr = wr.push(
+                    let day_text = text(day.to_string())
+                        .font(BOLD_FONT)
+                        .size(12)
+                        .color(if is_today { c.on_accent } else { c.ink });
+                    wr = wr.push(if is_today {
+                        // Sticker stamp: hard offset shadow + c.line outer border,
+                        // with a c.ring_white inner ring around the mint chip.
                         container(
-                            text(day.to_string())
-                                .font(BOLD_FONT)
-                                .size(12)
-                                .color(if is_today { c.on_accent } else { c.ink }),
+                            container(day_text)
+                                .padding([1, 6])
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(c.accent_mint)),
+                                    border: Border {
+                                        color: c.ring_white,
+                                        width: 1.6,
+                                        radius: 8.0.into(),
+                                    },
+                                    ..Default::default()
+                                }),
                         )
                         .width(34)
                         .height(30)
                         .align_x(Alignment::Center)
                         .align_y(Alignment::Center)
                         .style(move |_| container::Style {
-                            background: if is_today {
-                                Some(Background::Color(c.accent_mint))
-                            } else {
-                                None
-                            },
+                            background: Some(Background::Color(c.line)),
                             border: Border {
-                                color: if is_today { c.ring_white } else { Color::TRANSPARENT },
-                                width: if is_today { 1.5 } else { 0.0 },
-                                radius: 9.0.into(),
+                                color: c.line,
+                                width: 1.6,
+                                radius: 9.5.into(),
+                            },
+                            shadow: Shadow {
+                                color: c.line_shadow,
+                                offset: Vector::new(0.0, 2.5),
+                                blur_radius: 0.0,
                             },
                             ..Default::default()
-                        }),
-                    );
+                        })
+                    } else {
+                        container(day_text)
+                            .width(34)
+                            .height(30)
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center)
+                            .style(move |_| container::Style::default())
+                    });
                 } else {
                     wr = wr.push(Space::new().width(34).height(30));
                 }
@@ -1687,6 +1782,21 @@ impl LockPalette {
         let ring_white = mix_color(white, col_border, 0.04);
         let number_fill = mix_color(deep, Color::BLACK, 0.36);
 
+        // Mono preset: strip hardcoded accent colors down to their luminance.
+        let mono = p.theme_preset.eq_ignore_ascii_case("mono");
+        let desat = |col: Color| -> Color {
+            if !mono {
+                return col;
+            }
+            let lum = col.r * 0.30 + col.g * 0.59 + col.b * 0.11;
+            Color {
+                r: lum,
+                g: lum,
+                b: lum,
+                a: col.a,
+            }
+        };
+
         Self {
             surface,
             surface_tile,
@@ -1702,9 +1812,9 @@ impl LockPalette {
             ink_sub: Color { a: 0.68, ..fg },
             number_fill,
             on_accent: mix_color(deep, col_border, 0.35),
-            pink: Color::from_rgb8(255, 146, 192),
-            yellow: Color::from_rgb8(255, 224, 102),
-            coral: Color::from_rgb8(244, 108, 138),
+            pink: desat(Color::from_rgb8(255, 146, 192)),
+            yellow: desat(Color::from_rgb8(255, 224, 102)),
+            coral: desat(Color::from_rgb8(244, 108, 138)),
         }
     }
 }
@@ -2250,13 +2360,13 @@ fn probe_and_verify_fprintd(user: &str) -> FprintOutcome {
         return FprintOutcome::Unavailable;
     }
     let Ok(verify) = Command::new("fprintd-verify").arg(user).output() else {
-        return FprintOutcome::Status("Sensor sidik jari siap".into());
+        return FprintOutcome::Status("Fingerprint sensor error".into());
     };
     let vout = String::from_utf8_lossy(&verify.stdout);
     if verify.status.success() && vout.contains("verify-match") {
         FprintOutcome::Matched
     } else {
-        FprintOutcome::Status("Sidik jari tidak cocok — ketik password".into())
+        FprintOutcome::Status("Fingerprint not matched — type password".into())
     }
 }
 
@@ -2277,6 +2387,23 @@ fn active_lock_lyric_line(lines: &[LyricLine], pos_ms: i64) -> Option<&LyricLine
 
 fn active_lock_lyric(lines: &[LyricLine], pos_ms: i64) -> Option<&str> {
     active_lock_lyric_line(lines, pos_ms).map(|l| l.text.as_str())
+}
+
+fn local_day_key() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as libc::time_t)
+        .unwrap_or(0);
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::localtime_r(&secs, &mut tm);
+    }
+    format!(
+        "{:04}-{:02}-{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday.max(1)
+    )
 }
 
 fn current_month_calendar() -> (String, u32, usize, u32) {
@@ -2654,6 +2781,8 @@ mod tests {
             lyrics: LyricsSnapshot::default(),
             lyrics_track_key: String::new(),
             fprint_hint: None,
+            fprint_busy: false,
+            day_key: String::new(),
             password: String::new(),
             all_selected: false,
             checking: false,

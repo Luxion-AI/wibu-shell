@@ -818,7 +818,7 @@ fn build_oled_screen<'a>(
             if ee.presets.is_empty() {
                 grid_col = grid_col.push(
                     container(
-                        text("Belum ada preset EasyEffects. Gunakan tombol ABXY (Flat / Bass+ / Vocal / V-Pop) atau buka EasyEffects via tombol Menu.")
+                        text("No EasyEffects presets found. Use ABXY (Flat / Bass+ / Vocal / V-Pop) or open EasyEffects via the Menu button.")
                             .font(MED_FONT)
                             .size(10.5)
                             .color(Color::from_rgb8(162, 180, 194)),
@@ -1134,7 +1134,8 @@ impl canvas::Program<EqPadMsg> for RogAllyHardwareProgram {
                             state.dragging_stick = Some(DragStick::Left);
                             let dx = p.x - L_STICK_C.x;
                             let dy = p.y - L_STICK_C.y;
-                            state.last_step_bucket = (0, 0);
+                            state.last_step_bucket =
+                                ((dx / 20.0).trunc() as i32, (dy / 18.0).trunc() as i32);
                             if dx.abs() > 11.0 || dy.abs() > 11.0 {
                                 state.stick_drag_vec =
                                     ((dx / 26.0).clamp(-1.0, 1.0), (dy / 26.0).clamp(-1.0, 1.0));
@@ -1151,7 +1152,8 @@ impl canvas::Program<EqPadMsg> for RogAllyHardwareProgram {
                             state.dragging_stick = Some(DragStick::Right);
                             let dx = p.x - R_STICK_C.x;
                             let dy = p.y - R_STICK_C.y;
-                            state.last_step_bucket = (0, 0);
+                            state.last_step_bucket =
+                                ((dx / 20.0).trunc() as i32, (dy / 18.0).trunc() as i32);
                             if dx.abs() > 11.0 || dy.abs() > 11.0 {
                                 state.stick_drag_vec =
                                     ((dx / 26.0).clamp(-1.0, 1.0), (dy / 26.0).clamp(-1.0, 1.0));
@@ -1484,7 +1486,8 @@ impl canvas::Program<EqPadMsg> for RogAllyHardwareProgram {
         // Glass Bottom Chin: Dynamic Hardware Control Hint OR Signature "ROG · WIBU AUDIO" Mark
         let chin_y = SCREEN_Y + SCREEN_H + 16.0;
         if let Some(hov) = state.hovered {
-            let pill_w = 380.0;
+            let hint = hov.hint_label();
+            let pill_w = (hint.chars().count() as f32 * 6.9 + 46.0).clamp(240.0, 560.0);
             frame.fill(
                 &Path::rounded_rectangle(
                     Point::new(ALLY_W * 0.5 - pill_w * 0.5, chin_y - 10.5),
@@ -1510,7 +1513,7 @@ impl canvas::Program<EqPadMsg> for RogAllyHardwareProgram {
                     .with_width(1.0),
             );
             frame.fill_text(canvas::Text {
-                content: hov.hint_label().to_string(),
+                content: hint.to_string(),
                 position: Point::new(ALLY_W * 0.5, chin_y),
                 color: Color::from_rgb8(236, 246, 252),
                 size: 9.8.into(),

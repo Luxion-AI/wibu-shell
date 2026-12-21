@@ -198,13 +198,36 @@ impl PhoneScreenRenderer {
         } = args;
         let mut pixmap = Pixmap::new(SCREEN_W, SCREEN_H).expect("654x1214 pixmap");
 
-        let surf_col = color_from_hex(&palette.light_surface, (245, 250, 248), 255);
-        let surf_var_col = color_from_hex(&palette.light_surface_var, (226, 240, 237), 255);
-        let border_col = color_from_hex(&palette.sticker_border, (0, 80, 79), 255);
-        let shadow_col = color_from_hex(&palette.sticker_shadow, (0, 62, 61), 255);
+        let is_light = palette.theme_mode == "light";
         let mint_col = color_from_hex(&palette.primary, (128, 213, 211), 255);
-        let ink_tc = text_color_from_hex(&palette.sticker_border, (0, 80, 79), 255);
-        let muted_tc = text_color_from_hex(&palette.sticker_border, (0, 80, 79), 150);
+        let (surf_col, surf_var_col, card_bg, border_col, shadow_col, ink_tc, muted_tc, on_accent_tc) =
+            if is_light {
+                (
+                    color_from_hex(&palette.light_surface, (245, 250, 248), 255),
+                    color_from_hex(&palette.light_surface_var, (226, 240, 237), 255),
+                    Color::WHITE,
+                    color_from_hex(&palette.sticker_border, (0, 80, 79), 255),
+                    color_from_hex(&palette.sticker_shadow, (0, 62, 61), 255),
+                    text_color_from_hex(&palette.sticker_border, (0, 80, 79), 255),
+                    text_color_from_hex(&palette.sticker_border, (0, 80, 79), 150),
+                    text_color_from_hex(&palette.sticker_border, (0, 80, 79), 255),
+                )
+            } else {
+                let (dr, dg, db) = hex_rgb(&palette.deep);
+                let (sr, sg, sb) = hex_rgb(&palette.surface);
+                let (wr, wg, wb) = hex_rgb(&palette.light_surface);
+                let (mr, mg, mb) = hex_rgb(&palette.primary);
+                (
+                    Color::from_rgba8(dr.saturating_add(4), dg.saturating_add(14), db.saturating_add(16), 255),
+                    Color::from_rgba8(sr.saturating_add(10), sg.saturating_add(24), sb.saturating_add(26), 255),
+                    Color::from_rgba8(sr.saturating_add(6), sg.saturating_add(18), sb.saturating_add(20), 255),
+                    Color::from_rgba8(mr, mg, mb, 165),
+                    Color::from_rgba8(0, 0, 0, 145),
+                    TextColor::rgba(wr, wg, wb, 255),
+                    TextColor::rgba(wr, wg, wb, 165),
+                    TextColor::rgba(dr, dg, db, 255),
+                )
+            };
 
         pixmap.fill(surf_col);
 
@@ -268,8 +291,8 @@ impl PhoneScreenRenderer {
 
         // Search pill + shadow
         fill_rounded_rect(&mut pixmap, 38.0, 126.0, 586.0, 68.0, 34.0, shadow_col);
-        fill_rounded_rect(&mut pixmap, 34.0, 122.0, 586.0, 68.0, 34.0, Color::WHITE);
-        stroke_rounded_rect(&mut pixmap, 34.0, 122.0, 586.0, 68.0, 34.0, 3.0, border_col);
+        fill_rounded_rect(&mut pixmap, 34.0, 122.0, 586.0, 68.0, 34.0, card_bg);
+        stroke_rounded_rect(&mut pixmap, 34.0, 122.0, 586.0, 68.0, 34.0, 2.4, border_col);
 
         // Magnifying glass vector glyph
         draw_search_icon(&mut pixmap, 64.0, 152.0, border_col);
@@ -325,7 +348,7 @@ impl PhoneScreenRenderer {
                 mint_col,
                 surf_var_col,
                 border_col,
-                ink_tc,
+                if filter == LauncherFilter::Web { on_accent_tc } else { ink_tc },
             );
             self.draw_search_chip(
                 &mut pixmap,
@@ -338,7 +361,7 @@ impl PhoneScreenRenderer {
                 mint_col,
                 surf_var_col,
                 border_col,
-                ink_tc,
+                if filter == LauncherFilter::Panel { on_accent_tc } else { ink_tc },
             );
         } else {
             self.draw_search_chip(
@@ -397,7 +420,7 @@ impl PhoneScreenRenderer {
                 26.0,
                 true,
                 Align::Left,
-                ink_tc,
+                on_accent_tc,
             );
             self.draw_text(
                 &mut pixmap,
@@ -410,7 +433,7 @@ impl PhoneScreenRenderer {
                 22.0,
                 true,
                 Align::Right,
-                ink_tc,
+                on_accent_tc,
             );
         }
 
@@ -464,7 +487,13 @@ impl PhoneScreenRenderer {
             for (idx, item) in omni_items.iter().enumerate().take(end_idx).skip(start_row) {
                 let ry = grid_top + (idx as f32) * OMNI_ROW_H - scroll_y;
                 let lit = hover_idx == Some(idx) || idx == selected_idx;
-                let card_fill = if lit { mint_col } else { Color::WHITE };
+                let card_fill = if lit { mint_col } else { card_bg };
+                let row_title_tc = if lit { on_accent_tc } else { ink_tc };
+                let row_sub_tc = if lit {
+                    TextColor::rgba(on_accent_tc.r(), on_accent_tc.g(), on_accent_tc.b(), 195)
+                } else {
+                    muted_tc
+                };
                 fill_rounded_rect_masked(
                     &mut pixmap,
                     GRID_X + 4.0,
@@ -567,7 +596,7 @@ impl PhoneScreenRenderer {
                     22.0,
                     true,
                     Align::Left,
-                    ink_tc,
+                    row_title_tc,
                     Some(&clip_mask),
                 );
                 self.draw_text_masked(
@@ -581,7 +610,7 @@ impl PhoneScreenRenderer {
                     18.0,
                     false,
                     Align::Left,
-                    muted_tc,
+                    row_sub_tc,
                     Some(&clip_mask),
                 );
             }
@@ -679,6 +708,25 @@ impl PhoneScreenRenderer {
 
             let icon_x = tx + (CELL_W - (ICON_SIZE as f32)) * 0.5;
             let icon_y = ty + 14.0;
+            // Uniform subtle rounded backplate so tiny & boxed app icons align cohesively
+            if !lit {
+                let plate_col = if is_light {
+                    Color::from_rgba8(0, 80, 79, 14)
+                } else {
+                    Color::from_rgba8(255, 255, 255, 18)
+                };
+                fill_rounded_rect_masked(
+                    &mut pixmap,
+                    icon_x - 8.0,
+                    icon_y - 6.0,
+                    (ICON_SIZE as f32) + 16.0,
+                    (ICON_SIZE as f32) + 12.0,
+                    20.0,
+                    plate_col,
+                    &clip_mask,
+                );
+            }
+
             let cached = self.get_or_load_icon(app).cloned();
             if let Some(icon_pm) = cached {
                 let scale = if lit { 1.07 } else { 1.0 };
@@ -721,7 +769,7 @@ impl PhoneScreenRenderer {
                 17.5,
                 true,
                 Align::Center,
-                ink_tc,
+                if lit { on_accent_tc } else { ink_tc },
                 Some(&clip_mask),
             );
         }

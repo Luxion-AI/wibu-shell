@@ -4048,8 +4048,9 @@ impl WibuUiDaemon {
                     Self::fetch_wallpapers_task()
                 }
                 WallStudioMsg::SetTab(tab) => {
-                    self.wall_studio.tab = tab;
-                    self.wall_studio.status_override = None;
+                    // Switching tabs also prunes thumbnail handles that are no
+                    // longer in the active tab's result set (bounded RAM).
+                    self.wall_studio.set_tab(tab);
                     if tab == WallStudioTab::Wallhaven {
                         let mut tasks = vec![focus(WidgetId::new(WALLHAVEN_SEARCH_ID))];
                         if self.wall_studio.wallhaven.items.is_empty() {
@@ -7788,8 +7789,8 @@ impl WibuUiDaemon {
                 Alignment::End,
                 Padding {
                     top: 0.0,
-                    right: 12.0,
-                    bottom: 0.0,
+                    right: 16.0,
+                    bottom: 14.0,
                     left: 0.0,
                 },
                 dim_a,

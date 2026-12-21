@@ -293,6 +293,30 @@ impl WallpaperStudioState {
         self.wh_thumbs.clear();
     }
 
+    /// Switches the studio tab and prunes thumbnail handles not referenced by
+    /// the current tab's result set so RAM stays bounded across tab switches.
+    pub fn set_tab(&mut self, tab: WallStudioTab) {
+        self.tab = tab;
+        self.status_override = None;
+        self.prune_thumbs();
+    }
+
+    /// Drops cached thumbnail handles that are not part of the current result sets.
+    pub fn prune_thumbs(&mut self) {
+        self.thumbs.retain(|k, _| {
+            self.snapshot
+                .items
+                .iter()
+                .any(|it| it.thumb_path.as_deref() == Some(k.as_str()))
+        });
+        self.wh_thumbs.retain(|k, _| {
+            self.wallhaven
+                .items
+                .iter()
+                .any(|it| it.thumb_path.as_deref() == Some(k.as_str()))
+        });
+    }
+
     pub fn set_snapshot(&mut self, snap: WallpaperStudioSnapshot) {
         let mut next = HashMap::new();
         for item in &snap.items {
@@ -916,6 +940,7 @@ impl WallpaperStudioState {
             filter_row = filter_row.push(chip_toggle(
                 lbl,
                 act,
+                self.wallhaven_busy,
                 c,
                 WallStudioMsg::WallhavenSetSort(key.to_string()),
             ));
@@ -926,6 +951,7 @@ impl WallpaperStudioState {
             filter_row = filter_row.push(chip_toggle(
                 lbl,
                 act,
+                self.wallhaven_busy,
                 c,
                 WallStudioMsg::WallhavenSetCategory(key.to_string()),
             ));
@@ -1073,16 +1099,28 @@ impl WallpaperStudioState {
                             ..Default::default()
                         });
 
+                    // Saved cards are already local, so the action reads APPLY
+                    // (no re-download) instead of the download glyph.
+                    let action_lbl = if saved {
+                        row![
+                            text("APPLY")
+                                .font(BOLD_FONT)
+                                .size(9.5)
+                                .color(c.green),
+                            text("\u{e5ca}").font(MS_FONT).size(13.5).color(c.green),
+                        ]
+                        .spacing(3)
+                        .align_y(Alignment::Center)
+                    } else {
+                        row![text("\u{f090}").font(MS_FONT).size(13.5).color(c.accent_mint)]
+                    };
                     let caption = row![
                         text(format!("wh-{}", item.id))
                             .font(BOLD_FONT)
                             .size(10.0)
                             .color(c.ink),
                         Space::new().width(Length::Fill),
-                        text(if saved { "\u{e5ca}" } else { "\u{f090}" })
-                            .font(MS_FONT)
-                            .size(13.5)
-                            .color(if saved { c.green } else { c.accent_mint }),
+                        action_lbl,
                     ]
                     .align_y(Alignment::Center)
                     .padding([0, 2]);
@@ -1133,27 +1171,23 @@ impl WallpaperStudioState {
                 .into()
         };
 
-        let cur_page = self.wallhaven.page.max(self.wallhaven_page).max(1);
+        // Page currently shown comes from the last result set; Prev must step
+        // backward from it, never forward from a stale in-flight request page.
+        let cur_page = self.wallhaven.page.max(1);
         let last_page = self.wallhaven.last_page.max(1);
         let prev_btn = chip_toggle(
             "← Prev",
             false,
+            self.wallhaven_busy || cur_page <= 1,
             c,
-            if cur_page > 1 {
-                WallStudioMsg::WallhavenPage(cur_page - 1)
-            } else {
-                WallStudioMsg::Noop
-            },
+            WallStudioMsg::WallhavenPage(cur_page.saturating_sub(1).max(1)),
         );
         let next_btn = chip_toggle(
             "Next →",
             false,
+            self.wallhaven_busy || cur_page >= last_page,
             c,
-            if cur_page < last_page {
-                WallStudioMsg::WallhavenPage(cur_page + 1)
-            } else {
-                WallStudioMsg::Noop
-            },
+            WallStudioMsg::WallhavenPage(cur_page + 1),
         );
         let pager = row![
             prev_btn,
@@ -1190,6 +1224,7 @@ impl WallpaperStudioState {
             mode_row = mode_row.push(chip_toggle(
                 lbl,
                 act,
+                false,
                 c,
                 WallStudioMsg::SetThemeMode(id.to_string()),
             ));
@@ -1342,6 +1377,7 @@ impl WallpaperStudioState {
             .push(chip_toggle(
                 "Acak Custom",
                 self.theme_preset == "custom",
+                false,
                 c,
                 WallStudioMsg::ShuffleCustomPalette,
             ));
@@ -1412,21 +1448,36 @@ fn swatch_badge<'a>(lbl: &'static str, col: Color, c: SekaiPalette) -> Element<'
 fn chip_toggle<'a>(
     label: &'a str,
     active: bool,
+    disabled: bool,
     c: SekaiPalette,
     msg: WallStudioMsg,
 ) -> Element<'a, WallStudioMsg> {
+    // Dimmed + inert while a Wallhaven request is in flight, so no duplicate
+    // stale requests can be fired from sort/category/pager chips.
+    let fg = if disabled {
+        Color {
+            a: 0.5,
+            ..c.ink
+        }
+    } else if active {
+        c.on_accent
+    } else {
+        c.ink
+    };
     button(
         text(label)
             .font(BOLD_FONT)
             .size(10.0)
-            .color(if active { c.on_accent } else { c.ink }),
+            .color(fg),
     )
     .padding([5, 10])
-    .on_press(msg)
+    .on_press_maybe((!disabled).then_some(msg))
     .style(move |_, st| {
-        let hov = matches!(st, button::Status::Hovered);
+        let hov = !disabled && matches!(st, button::Status::Hovered);
         button::Style {
-            background: Some(Background::Color(if active {
+            background: Some(Background::Color(if disabled {
+                c.surface_tile
+            } else if active {
                 c.accent_mint
             } else if hov {
                 mix_col(c.surface_tile, c.accent_cyan, 0.24)

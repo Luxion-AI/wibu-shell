@@ -339,7 +339,10 @@ impl SettingsStudioState {
         let dismiss_bg = mouse_area(
             container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| {
                 container::Style {
-                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, dim_a))),
+                    background: Some(Background::Color(Color {
+                        a: dim_a.max(0.48),
+                        ..c.line
+                    })),
                     ..Default::default()
                 }
             }),
@@ -436,7 +439,7 @@ impl SettingsStudioState {
                 choice_btn("Float", cfg.bar_style == "float", c, SettingsMsg::SetBarStyle("float".into())),
                 choice_btn("Capsule", cfg.bar_style == "capsule", c, SettingsMsg::SetBarStyle("capsule".into())),
                 choice_btn("Straight", cfg.bar_style == "straight", c, SettingsMsg::SetBarStyle("straight".into())),
-                choice_btn("Transp", cfg.bar_style == "transparent", c, SettingsMsg::SetBarStyle("transparent".into())),
+                choice_btn("Glass", cfg.bar_style == "transparent", c, SettingsMsg::SetBarStyle("transparent".into())),
             ]
             .spacing(4)
             .into(),
@@ -458,7 +461,8 @@ impl SettingsStudioState {
             "Format Jam Top Bar",
             "24-jam / 12-jam & tampilkan detik",
             row![
-                choice_btn(if cfg.clock_24h { "24H" } else { "12H" }, true, c, SettingsMsg::ToggleClock24h),
+                choice_btn("24H", cfg.clock_24h, c, SettingsMsg::ToggleClock24h),
+                choice_btn("12H", !cfg.clock_24h, c, SettingsMsg::ToggleClock24h),
                 choice_btn(if cfg.clock_seconds { "Detik ON" } else { "Detik OFF" }, cfg.clock_seconds, c, SettingsMsg::ToggleClockSec),
             ]
             .spacing(5)
@@ -477,14 +481,14 @@ impl SettingsStudioState {
             "Animasi Transisi Wallpaper & Tema",
             "Gaya wipe 144Hz saat ganti wallpaper atau unit tema",
             row![
-                choice_btn("Iris", cfg.transition_style == "iris", c, SettingsMsg::SetTransitionStyle("iris".into())),
-                choice_btn("Star", cfg.transition_style == "star", c, SettingsMsg::SetTransitionStyle("star".into())),
-                choice_btn("Ring", cfg.transition_style == "ring", c, SettingsMsg::SetTransitionStyle("ring".into())),
-                choice_btn("Blocks", cfg.transition_style == "blocks", c, SettingsMsg::SetTransitionStyle("blocks".into())),
-                choice_btn("Off", cfg.transition_style == "none", c, SettingsMsg::SetTransitionStyle("none".into())),
-                choice_btn("Tes", true, c, SettingsMsg::PreviewTransition),
+                compact_choice_btn("Iris", cfg.transition_style == "iris", c, SettingsMsg::SetTransitionStyle("iris".into())),
+                compact_choice_btn("Star", cfg.transition_style == "star", c, SettingsMsg::SetTransitionStyle("star".into())),
+                compact_choice_btn("Ring", cfg.transition_style == "ring", c, SettingsMsg::SetTransitionStyle("ring".into())),
+                compact_choice_btn("Blocks", cfg.transition_style == "blocks", c, SettingsMsg::SetTransitionStyle("blocks".into())),
+                compact_choice_btn("Off", cfg.transition_style == "none", c, SettingsMsg::SetTransitionStyle("none".into())),
+                compact_choice_btn("Test", true, c, SettingsMsg::PreviewTransition),
             ]
-            .spacing(4)
+            .spacing(3)
             .into(),
             c,
         );
@@ -500,9 +504,25 @@ impl SettingsStudioState {
             c,
         );
 
-        column![theme_mode_row, lock_row, trans_row, depth_row, osd_row, bar_row, bar_style_row, dock_row, dock_pos_row, upd_row, clk_row, clip_row]
-            .spacing(5)
-            .into()
+        column![
+            section_hdr("Theme & Motion", c),
+            theme_mode_row,
+            lock_row,
+            trans_row,
+            depth_row,
+            section_hdr("Top Bar & Dock", c),
+            bar_row,
+            bar_style_row,
+            dock_row,
+            dock_pos_row,
+            upd_row,
+            clk_row,
+            section_hdr("Behavior", c),
+            osd_row,
+            clip_row,
+        ]
+        .spacing(5)
+        .into()
     }
 
     fn view_modes<'a>(
@@ -949,6 +969,57 @@ fn toggle_row<'a>(
         ..Default::default()
     });
     setting_row(title, subtitle, btn.into(), c)
+}
+
+fn section_hdr<'a>(title: &'a str, c: SekaiPalette) -> Element<'a, SettingsMsg> {
+    container(
+        text(title)
+            .font(BOLD_FONT)
+            .size(11.0)
+            .color(c.accent_mint),
+    )
+    .padding(Padding {
+        top: 6.0,
+        right: 2.0,
+        bottom: 1.0,
+        left: 4.0,
+    })
+    .into()
+}
+
+fn compact_choice_btn<'a>(
+    label: &'a str,
+    active: bool,
+    c: SekaiPalette,
+    msg: SettingsMsg,
+) -> Element<'a, SettingsMsg> {
+    button(
+        text(label)
+            .font(BOLD_FONT)
+            .size(9.5)
+            .color(if active { c.on_accent } else { c.ink }),
+    )
+    .padding([4, 7])
+    .on_press(msg)
+    .style(move |_, st| {
+        let hov = matches!(st, button::Status::Hovered);
+        button::Style {
+            background: Some(Background::Color(if active {
+                c.accent_mint
+            } else if hov {
+                mix_col(c.surface_tile, c.accent_cyan, 0.24)
+            } else {
+                c.surface_tile
+            })),
+            border: Border {
+                color: if active { c.line } else { c.surface_divider },
+                width: if active { 1.3 } else { 1.0 },
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .into()
 }
 
 fn choice_btn<'a>(
