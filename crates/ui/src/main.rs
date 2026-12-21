@@ -10,6 +10,7 @@ mod game_hud;
 mod hub_screen;
 mod ipc;
 mod launcher;
+mod lyrics_hud;
 mod mc_tablet;
 mod notify;
 mod omni;
@@ -160,8 +161,8 @@ pub fn main() -> Result<(), iced_layershell::Error> {
     if matches!(arg1.as_deref(), Some("-h" | "--help")) {
         println!(
             "wibu-ui {} — Native Wayland UI daemon & overlay shell for Wibu-Shell\n\
-             Usage: wibu-ui [serve | launcher | panel | pocket [sub] | clipboard | wallpapers |\n\
-                             settings | hud | powermenu | mc | dock | bar | screenshot | osd <title> [val]]",
+             Usage: wibu-ui [serve | launcher | panel | pocket [sub] | clipboard | wallpapers [wallhaven|themes] |\n\
+                             lyrics | settings | hud | powermenu | mc | dock | bar | screenshot | osd <title> [val]]",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
@@ -184,6 +185,8 @@ pub fn main() -> Result<(), iced_layershell::Error> {
                 | "dock-timer"
                 | "wallpapers"
                 | "wallpaper"
+                | "lyrics"
+                | "lyric"
                 | "settings"
                 | "config"
                 | "hud"
@@ -1054,6 +1057,11 @@ impl WibuApp {
                 | ViewAction::MediaOpenEasyEffects
                 | ViewAction::MediaToggleAutoEq
                 | ViewAction::MediaBindAutoEqCurrent
+                | ViewAction::MediaToggleLyrics
+                | ViewAction::MediaLyricsRefresh
+                | ViewAction::MediaLyricsNudge(_)
+                | ViewAction::MediaToggleFloatingLyrics
+                | ViewAction::MediaRecognizeSong
                 | ViewAction::TrayActivate { .. }
                 | ViewAction::TrayOpenMenu { .. }
                 | ViewAction::TrayMenuClick { .. }
@@ -1199,6 +1207,8 @@ impl WibuApp {
                     std::sync::LazyLock::new(Default::default);
                 static DEFAULT_UPDATES: std::sync::LazyLock<wibu_proto::UpdatesSnapshot> =
                     std::sync::LazyLock::new(Default::default);
+                static DEFAULT_LYRICS: std::sync::LazyLock<wibu_proto::LyricsSnapshot> =
+                    std::sync::LazyLock::new(Default::default);
                 view_bar(
                     BarViewArgs {
                         palette: &self.palette,
@@ -1236,6 +1246,11 @@ impl WibuApp {
                         updates: &DEFAULT_UPDATES,
                         bar_show_updates: true,
                         bar_style: "float",
+                        lyrics: &DEFAULT_LYRICS,
+                        media_pos_ms: 0,
+                        media_lyrics_open: false,
+                        floating_lyrics_on: false,
+                        shazam_busy: false,
                     },
                     Message::Action,
                 )

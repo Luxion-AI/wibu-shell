@@ -68,6 +68,35 @@ pub enum Request {
         contrast: f32,
         rgb_sync_wallpaper: bool,
     },
+    ThemeSetPreset {
+        preset: String,
+        mode: String,
+        #[serde(default)]
+        custom_colors: Option<Vec<String>>,
+    },
+    LyricsFetch {
+        artist: String,
+        title: String,
+        album: String,
+        duration_secs: u64,
+        #[serde(default)]
+        force: bool,
+    },
+    LyricsNudge {
+        track_key: String,
+        delta_ms: i32,
+    },
+    WallhavenSearch {
+        query: String,
+        sort: String,
+        category: String,
+        page: u32,
+    },
+    WallhavenDownload {
+        id: String,
+        url: String,
+    },
+    MusicRecognize,
     ConfigGet,
     ConfigSave(ShellConfig),
     SysControlStatus,
@@ -155,6 +184,8 @@ pub enum Response {
     },
     Privacy(PrivacySnapshot),
     Updates(UpdatesSnapshot),
+    Lyrics(LyricsSnapshot),
+    Wallhaven(WallhavenSearchResult),
     Ok { message: String },
     Error { message: String },
 }
@@ -433,6 +464,47 @@ pub struct PackageUpdate {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LyricLine {
+    pub time_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LyricsSnapshot {
+    pub track_key: String,
+    pub artist: String,
+    pub title: String,
+    pub source: String,
+    pub state: String,
+    pub synced: bool,
+    pub offset_ms: i32,
+    pub lines: Vec<LyricLine>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WallhavenItem {
+    pub id: String,
+    pub url: String,
+    pub thumb_url: String,
+    pub thumb_path: Option<String>,
+    pub resolution: String,
+    pub category: String,
+    pub downloaded: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WallhavenSearchResult {
+    pub query: String,
+    pub sort: String,
+    pub category: String,
+    pub page: u32,
+    pub last_page: u32,
+    pub total: u32,
+    pub items: Vec<WallhavenItem>,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UpdatesSnapshot {
     pub check_state: String,
     pub repo_count: u32,
@@ -462,6 +534,9 @@ pub struct ShellConfig {
     pub matugen_scheme: String,
     pub matugen_contrast: f32,
     pub rgb_sync_wallpaper: bool,
+    pub theme_preset: String,
+    pub theme_mode: String,
+    pub custom_palette: Vec<String>,
     pub battery_low_pct: u8,
     pub thermal_warn_c: u8,
     pub bt_connect_toast: bool,
@@ -487,6 +562,15 @@ impl Default for ShellConfig {
             matugen_scheme: "scheme-tonal-spot".into(),
             matugen_contrast: 0.0,
             rgb_sync_wallpaper: false,
+            theme_preset: "matugen".into(),
+            theme_mode: "dark".into(),
+            custom_palette: vec![
+                "#555473".into(),
+                "#04feee".into(),
+                "#00ffcb".into(),
+                "#b2c8e8".into(),
+                "#232235".into(),
+            ],
             battery_low_pct: 20,
             thermal_warn_c: 92,
             bt_connect_toast: true,
@@ -638,6 +722,8 @@ pub struct ThemePalette {
     pub light_surface_var: String,
     pub light_accent: String,
     pub is_dark: bool,
+    pub theme_mode: String,
+    pub theme_preset: String,
 }
 
 impl Default for ThemePalette {
@@ -670,6 +756,8 @@ impl Default for ThemePalette {
             light_surface_var: "#dae5e3".into(),
             light_accent: "#9cf1ef".into(),
             is_dark: true,
+            theme_mode: "dark".into(),
+            theme_preset: "matugen".into(),
         }
     }
 }
@@ -722,5 +810,28 @@ mod tests {
         let jp = serde_json::to_string(&pr).expect("serialize privacy");
         let rp: Response = serde_json::from_str(&jp).expect("deserialize privacy");
         assert!(matches!(rp, Response::Privacy(_)));
+
+        let ly = Response::Lyrics(LyricsSnapshot {
+            track_key: "k1".into(),
+            state: "ready".into(),
+            synced: true,
+            lines: vec![LyricLine {
+                time_ms: 1200,
+                text: "Hello".into(),
+            }],
+            ..Default::default()
+        });
+        let jl = serde_json::to_string(&ly).expect("serialize lyrics");
+        let rl: Response = serde_json::from_str(&jl).expect("deserialize lyrics");
+        assert!(matches!(rl, Response::Lyrics(l) if l.state == "ready" && l.lines.len() == 1));
+
+        let wh = Response::Wallhaven(WallhavenSearchResult {
+            query: "anime".into(),
+            page: 1,
+            ..Default::default()
+        });
+        let jw = serde_json::to_string(&wh).expect("serialize wallhaven");
+        let rw: Response = serde_json::from_str(&jw).expect("deserialize wallhaven");
+        assert!(matches!(rw, Response::Wallhaven(w) if w.query == "anime"));
     }
 }

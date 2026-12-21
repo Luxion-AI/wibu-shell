@@ -360,23 +360,25 @@ fn usage() -> i32 {
            laptop status | set-mode <mode> | set-fan <fan> | set-kbd <b r g bl> |\n\
                   set-fn-lock <bool> | set-charge <start> <end> | set-brightness <pct> |\n\
                   set-webcam <bool>\n\
-           audio status | bypass <bool> | preset <name>\n\
+           audio status | bypass <bool> | preset <name> | recognize\n\
            sys status | wifi-scan | wifi-connect <ssid> [password] | bt-scan <bool> |\n\
                night-light <off|kelvin> | caffeine <bool>\n\
            mode status | game <bool> | cinema <bool> | hud <bool>\n\
            tray list | pin <id>\n\
            privacy status\n\
            updates status | refresh\n\
+           lyrics <artist> <title>\n\
+           wallhaven <query> [toplist|hot|random]\n\
            clip list | clear\n\
-           theme palette | sync | apply <wallpaper-path>\n\
+           theme palette | sync | apply <wallpaper-path> | preset <id> [dark|darker|light] | mode <dark|darker|light>\n\
            launcher list | launch <id>\n\
            notify [app] <summary> [body] | notify-list | notify-clear | dnd <on|off>\n\
            osd brightness-up | brightness-down | volume-up | volume-down | volume-mute | mic-mute\n\
            polkit-demo | polkit-cancel | screenshot [--fullscreen|--save|--annotate|--ocr|--record]\n\
            pick-color | record | lock | wallpaper\n\
            ui launcher | panel [quick|audio|net|power] | pocket [sub] | clipboard |\n\
-              wallpapers | settings | hud | mc | dock | dock-clipboard | dock-timer |\n\
-              bar | bar-media [eq|presets] | bar-weather | bar-calendar | bar-battery |\n\
+              wallpapers [wallhaven|themes] | settings | hud [on|off] | lyrics [on|off] | mc | dock | dock-clipboard | dock-timer |\n\
+              bar | bar-media [eq|presets|lyrics] | bar-weather | bar-calendar | bar-battery |\n\
               bar-resources | bar-notifications | bar-workspaces | bar-tray |\n\
               bar-privacy | bar-updates | powermenu |\n\
               screenshot | osd <title> [value] | close [panel]"
@@ -467,6 +469,7 @@ fn run() -> Result<i32> {
             },
             false,
         ),
+        ["audio", "recognize"] => (Request::MusicRecognize, false),
         ["sys", "status"] => (Request::SysControlStatus, false),
         ["sys", "wifi-scan"] => (Request::WifiScan, false),
         ["sys", "wifi-connect", ssid] => (
@@ -506,6 +509,70 @@ fn run() -> Result<i32> {
         ),
         ["theme", "palette"] => (Request::ThemePalette, false),
         ["theme", "sync"] => (Request::ThemeSync, false),
+        ["theme", "preset", preset] => {
+            let cur_mode = match send_request(&Request::ConfigGet) {
+                Ok(Response::Config(c)) => c.theme_mode,
+                _ => "dark".into(),
+            };
+            (
+                Request::ThemeSetPreset {
+                    preset: (*preset).into(),
+                    mode: cur_mode,
+                    custom_colors: None,
+                },
+                false,
+            )
+        }
+        ["theme", "preset", preset, mode] => (
+            Request::ThemeSetPreset {
+                preset: (*preset).into(),
+                mode: (*mode).into(),
+                custom_colors: None,
+            },
+            false,
+        ),
+        ["theme", "mode", mode] => {
+            let cur_preset = match send_request(&Request::ConfigGet) {
+                Ok(Response::Config(c)) => c.theme_preset,
+                _ => "matugen".into(),
+            };
+            (
+                Request::ThemeSetPreset {
+                    preset: cur_preset,
+                    mode: (*mode).into(),
+                    custom_colors: None,
+                },
+                false,
+            )
+        }
+        ["lyrics", artist, title] => (
+            Request::LyricsFetch {
+                artist: (*artist).into(),
+                title: (*title).into(),
+                album: String::new(),
+                duration_secs: 0,
+                force: false,
+            },
+            false,
+        ),
+        ["wallhaven", query] => (
+            Request::WallhavenSearch {
+                query: (*query).into(),
+                sort: "toplist".into(),
+                category: "all".into(),
+                page: 1,
+            },
+            false,
+        ),
+        ["wallhaven", query, sort] => (
+            Request::WallhavenSearch {
+                query: (*query).into(),
+                sort: (*sort).into(),
+                category: "all".into(),
+                page: 1,
+            },
+            false,
+        ),
         ["launcher", "list"] => (Request::LauncherList, false),
         ["launcher", "launch", id] => (Request::LauncherLaunch { id: (*id).into() }, false),
         ["notify", summary] => (
@@ -612,6 +679,30 @@ fn run() -> Result<i32> {
             },
             false,
         ),
+        ["ui", "wallpapers", tab] => (
+            Request::UiShow {
+                panel: "wallpapers".into(),
+                title: Some((*tab).into()),
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "lyrics"] => (
+            Request::UiShow {
+                panel: "lyrics".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "lyrics", mode] => (
+            Request::UiShow {
+                panel: "lyrics".into(),
+                title: Some((*mode).into()),
+                value: None,
+            },
+            false,
+        ),
         ["ui", "settings"] => (
             Request::UiShow {
                 panel: "settings".into(),
@@ -624,6 +715,14 @@ fn run() -> Result<i32> {
             Request::UiShow {
                 panel: "hud".into(),
                 title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "hud", mode] => (
+            Request::UiShow {
+                panel: "hud".into(),
+                title: Some((*mode).into()),
                 value: None,
             },
             false,

@@ -19,6 +19,7 @@ use crate::game_hud::{HUD_SZ, view_game_hud};
 use crate::hub_screen::{HubData, HubHit, HubPhoneState, HubTab};
 use crate::ipc::{fetch_all_sync, fetch_apps_sync, rpc};
 use crate::launcher::{LauncherFilter, LauncherState};
+use crate::lyrics_hud::{LYRICS_HUD_SZ, view_lyrics_hud};
 use crate::mc_tablet::{MC_LAYER_SZ, McMsg, McOutcome, McTabletState};
 use crate::notify::{NOTIFY_SZ, NotifyMsg, NotifyUiState};
 use crate::omni::{OmniAction, fetch_translation_sync, parse_translate_query};
@@ -38,7 +39,10 @@ use crate::spectrum::{NUM_BARS, SpectrumState, live_spectrum_stream};
 use crate::sticker_ui::{
     BarPopup, BarViewArgs, OsdState, ViewAction, view_bar, view_bar_popup, view_osd,
 };
-use crate::wallpaper_studio::{WallStudioMsg, WallpaperStudioState};
+use crate::wallpaper_studio::{
+    CUSTOM_PALETTE_SHUFFLES, WALLHAVEN_SEARCH_ID, WallStudioMsg, WallStudioTab,
+    WallpaperStudioState,
+};
 use crate::{handle_hub_key, handle_launcher_key, handle_power_key, run_desktop_cmd, run_power_action};
 use iced::futures::SinkExt;
 use iced::keyboard;
@@ -59,10 +63,10 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use wibu_proto::{
-    AppEntry, AudioSnapshot, ClipboardSnapshot, LaptopStatus, NiriSnapshot, NotificationSnapshot,
-    PolkitPromptInfo, PrivacySnapshot, Request, Response, ShellConfig, SmartModeSnapshot,
-    SystemControlSnapshot, ThemePalette, TrayMenuEntry, TraySnapshot, UpdatesSnapshot,
-    WallpaperStudioSnapshot, ui_socket_path,
+    AppEntry, AudioSnapshot, ClipboardSnapshot, LaptopStatus, LyricsSnapshot, NiriSnapshot,
+    NotificationSnapshot, PolkitPromptInfo, PrivacySnapshot, Request, Response, ShellConfig,
+    SmartModeSnapshot, SystemControlSnapshot, ThemePalette, TrayMenuEntry, TraySnapshot,
+    UpdatesSnapshot, WallhavenSearchResult, WallpaperStudioSnapshot, ui_socket_path,
 };
 
 const LAUNCHER_SZ: (u32, u32) = (740, 840);
@@ -92,6 +96,10 @@ enum DaemonMsg {
     ClipSnapshotLoaded(ClipboardSnapshot),
     WallStudio(WallStudioMsg),
     WallpapersLoaded(WallpaperStudioSnapshot),
+    WallhavenLoaded(WallhavenSearchResult),
+    LyricsLoaded(LyricsSnapshot),
+    LyricsTick,
+    ShazamDone(Result<String, String>),
     Settings(SettingsMsg),
     SettingsCmdDone(String),
     SmartModeLoaded(SmartModeSnapshot),
@@ -159,6 +167,9 @@ struct WibuUiDaemon {
     tray_menu_entries: Vec<TrayMenuEntry>,
     privacy: PrivacySnapshot,
     updates: UpdatesSnapshot,
+    lyrics: LyricsSnapshot,
+    lyrics_track_key: String,
+    media_pos_at: Instant,
     extras: DesktopExtras,
     launcher: LauncherState,
     hub: HubPhoneState,
@@ -192,6 +203,7 @@ struct WibuUiDaemon {
     wall_id: Option<Id>,
     settings_id: Option<Id>,
     hud_id: Option<Id>,
+    lyrics_hud_id: Option<Id>,
     osd_id: Option<Id>,
     last_frame_step: Instant,
     launcher_dirty: bool,
@@ -215,6 +227,7 @@ struct WibuUiDaemon {
     wall_vis: bool,
     settings_vis: bool,
     hud_vis: bool,
+    lyrics_hud_vis: bool,
     shift_held: bool,
     power_opened_at: Option<Instant>,
     osd_vis: bool,
@@ -223,6 +236,8 @@ struct WibuUiDaemon {
     media_player_pref: Option<String>,
     media_eq_open: bool,
     media_eq_tab: u8,
+    media_lyrics_open: bool,
+    shazam_busy: bool,
     media_preset_query: String,
     media_preset_cat: PresetCategory,
     eq_last_push: Instant,
@@ -520,6 +535,9 @@ impl WibuUiDaemon {
                 tray_menu_entries: Vec::new(),
                 privacy: PrivacySnapshot::default(),
                 updates: UpdatesSnapshot::default(),
+                lyrics: LyricsSnapshot::default(),
+                lyrics_track_key: String::new(),
+                media_pos_at: Instant::now(),
                 extras,
                 launcher,
                 hub,
@@ -551,6 +569,7 @@ impl WibuUiDaemon {
                 wall_id: None,
                 settings_id: None,
                 hud_id: None,
+                lyrics_hud_id: None,
                 osd_id: None,
                 last_frame_step: Instant::now() - Duration::from_secs(1),
                 launcher_dirty: false,
@@ -574,6 +593,7 @@ impl WibuUiDaemon {
                 wall_vis: false,
                 settings_vis: false,
                 hud_vis: false,
+                lyrics_hud_vis: false,
                 shift_held: false,
                 power_opened_at: None,
                 osd_vis: false,
@@ -582,6 +602,8 @@ impl WibuUiDaemon {
                 media_player_pref: None,
                 media_eq_open: false,
                 media_eq_tab: 0,
+                media_lyrics_open: false,
+                shazam_busy: false,
                 media_preset_query: String::new(),
                 media_preset_cat: PresetCategory::All,
                 eq_last_push: Instant::now(),
@@ -629,6 +651,7 @@ impl WibuUiDaemon {
             || (self.wall_id == Some(id) && self.wall_vis)
             || (self.settings_id == Some(id) && self.settings_vis)
             || (self.hud_id == Some(id) && self.hud_vis)
+            || (self.lyrics_hud_id == Some(id) && self.lyrics_hud_vis)
             || (self.osd_id == Some(id) && self.osd_vis)
             || (self.bar_popup_id == Some(id) && self.bar_popup_anim.is_active())
             || (id == self.bar_id && self.bar_vis)
@@ -720,6 +743,16 @@ impl WibuUiDaemon {
             subs.push(Subscription::run(live_spectrum_stream).map(DaemonMsg::SpectrumSample));
         }
 
+        let lyrics_active = self.lyrics_hud_vis
+            || (self.bar_popup_anim.is_active()
+                && self.bar_popup_anim.visible() == Some(BarPopup::Media)
+                && self.media_lyrics_open);
+        if lyrics_active && self.extras.media_playing {
+            subs.push(
+                iced::time::every(Duration::from_millis(250)).map(|_| DaemonMsg::LyricsTick),
+            );
+        }
+
         if self.bar_vis && self.shell_cfg.clock_seconds {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| DaemonMsg::ClockTick));
         }
@@ -729,7 +762,7 @@ impl WibuUiDaemon {
             );
         }
 
-        if self.hub_vis || self.bar_vis || self.dock_vis || self.hud_vis {
+        if self.hub_vis || self.bar_vis || self.dock_vis || self.hud_vis || self.lyrics_hud_vis {
             let hub_secs = if self.hud_vis {
                 2
             } else if self.hub_vis {
@@ -1265,7 +1298,61 @@ impl WibuUiDaemon {
     }
 
     fn toggle_wallpapers(&mut self) -> Task<DaemonMsg> {
+        self.toggle_wallpapers_tab(None)
+    }
+
+    fn fetch_wallhaven_task(&mut self) -> Task<DaemonMsg> {
+        self.wall_studio.wallhaven_busy = true;
+        let query = self.wall_studio.wallhaven_query.clone();
+        let sort = self.wall_studio.wallhaven_sort.clone();
+        let category = self.wall_studio.wallhaven_category.clone();
+        let page = self.wall_studio.wallhaven_page.max(1);
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || match rpc(&Request::WallhavenSearch {
+                    query,
+                    sort,
+                    category,
+                    page,
+                }) {
+                    Ok(Response::Wallhaven(res)) => res,
+                    Ok(Response::Error { message }) => WallhavenSearchResult {
+                        error: message,
+                        ..Default::default()
+                    },
+                    _ => WallhavenSearchResult {
+                        error: "Daemon tidak merespons Wallhaven".into(),
+                        ..Default::default()
+                    },
+                })
+                .await
+                .unwrap_or_default()
+            },
+            DaemonMsg::WallhavenLoaded,
+        )
+    }
+
+    fn toggle_wallpapers_tab(&mut self, initial_tab: Option<WallStudioTab>) -> Task<DaemonMsg> {
+        self.wall_studio.sync_from_config(
+            &self.shell_cfg.theme_preset,
+            &self.shell_cfg.theme_mode,
+            &self.shell_cfg.custom_palette,
+        );
         if self.wall_vis {
+            if let Some(tab) = initial_tab
+                && tab != self.wall_studio.tab
+            {
+                self.wall_studio.tab = tab;
+                self.wall_studio.status_override = None;
+                let mut tasks = Vec::new();
+                if tab == WallStudioTab::Wallhaven {
+                    tasks.push(focus(WidgetId::new(WALLHAVEN_SEARCH_ID)));
+                    if self.wall_studio.wallhaven.items.is_empty() {
+                        tasks.push(self.fetch_wallhaven_task());
+                    }
+                }
+                return Task::batch(tasks);
+            }
             if !self.wall_studio.is_closing() {
                 self.wall_studio.start_close();
             }
@@ -1273,6 +1360,10 @@ impl WibuUiDaemon {
         }
         let close_others = self.close_competing_overlays("wallpapers");
         self.wall_vis = true;
+        if let Some(tab) = initial_tab {
+            self.wall_studio.tab = tab;
+        }
+        self.wall_studio.status_override = None;
         self.wall_studio.busy = true;
         self.wall_studio.start_open();
         let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
@@ -1285,7 +1376,85 @@ impl WibuUiDaemon {
             false,
         );
         self.wall_id = Some(id);
-        Task::batch([close_others, show, Self::fetch_wallpapers_task()])
+        let mut tasks = vec![close_others, show, Self::fetch_wallpapers_task()];
+        if self.wall_studio.tab == WallStudioTab::Wallhaven {
+            tasks.push(focus(WidgetId::new(WALLHAVEN_SEARCH_ID)));
+            if self.wall_studio.wallhaven.items.is_empty() {
+                tasks.push(self.fetch_wallhaven_task());
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn current_media_pos_ms(&self) -> i64 {
+        let base = (self.extras.media_pos_secs as i64) * 1000;
+        let drift = if self.extras.media_playing {
+            self.media_pos_at.elapsed().as_millis().min(4500) as i64
+        } else {
+            0
+        };
+        (base + drift + i64::from(self.lyrics.offset_ms)).max(0)
+    }
+
+    fn maybe_fetch_lyrics(&mut self, force: bool) -> Task<DaemonMsg> {
+        let title = self.extras.media_title.trim().to_string();
+        let artist = self.extras.media_artist.trim().to_string();
+        if title.is_empty() {
+            self.lyrics_track_key.clear();
+            self.lyrics = LyricsSnapshot::default();
+            return Task::none();
+        }
+        let key = format!("{artist}||{title}");
+        if !force && key == self.lyrics_track_key {
+            return Task::none();
+        }
+        self.lyrics_track_key = key;
+        self.lyrics.artist = artist.clone();
+        self.lyrics.title = title.clone();
+        self.lyrics.state = "loading".into();
+        let duration_secs = self.extras.media_len_secs;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || match rpc(&Request::LyricsFetch {
+                    artist,
+                    title,
+                    album: String::new(),
+                    duration_secs,
+                    force,
+                }) {
+                    Ok(Response::Lyrics(snap)) => snap,
+                    _ => LyricsSnapshot {
+                        state: "not_found".into(),
+                        ..Default::default()
+                    },
+                })
+                .await
+                .unwrap_or_default()
+            },
+            DaemonMsg::LyricsLoaded,
+        )
+    }
+
+    fn set_lyrics_hud_visible(&mut self, visible: bool) -> Task<DaemonMsg> {
+        if visible == self.lyrics_hud_vis {
+            return Task::none();
+        }
+        self.lyrics_hud_vis = visible;
+        if visible {
+            let (id, show) = spawn_overlay(
+                LYRICS_HUD_SZ,
+                Anchor::Bottom,
+                (0, 0, 24, 0),
+                Layer::Top,
+                KeyboardInteractivity::None,
+                true,
+            );
+            self.lyrics_hud_id = Some(id);
+            let lyr = self.maybe_fetch_lyrics(false);
+            Task::batch([show, self.refresh_extras_task(), lyr])
+        } else {
+            close_overlay(&mut self.lyrics_hud_id)
+        }
     }
 
     fn hide_settings(&mut self) -> Task<DaemonMsg> {
@@ -1418,6 +1587,11 @@ impl WibuUiDaemon {
             .dock
             .set_position(DockPosition::from_str_lossy(&cfg.dock_position));
         self.clip_studio.auto_paste = cfg.clip_auto_paste;
+        self.wall_studio.sync_from_config(
+            &cfg.theme_preset,
+            &cfg.theme_mode,
+            &cfg.custom_palette,
+        );
         self.settings_studio.config = cfg.clone();
         self.shell_cfg = cfg;
         pos_changed
@@ -2278,7 +2452,25 @@ impl WibuUiDaemon {
                         Task::batch([show, region, fetch_all_task()])
                     }
                     "clipboard" | "dock-clipboard" => self.toggle_clipboard_studio(),
-                    "wallpapers" | "wallpaper" => self.toggle_wallpapers(),
+                    "wallpapers" | "wallpaper" => {
+                        let tab = match title.as_deref() {
+                            Some("wallhaven" | "wh" | "online") => Some(WallStudioTab::Wallhaven),
+                            Some("themes" | "theme" | "unit" | "units" | "tema") => {
+                                Some(WallStudioTab::Themes)
+                            }
+                            Some("local" | "lokal") => Some(WallStudioTab::Local),
+                            _ => None,
+                        };
+                        self.toggle_wallpapers_tab(tab)
+                    }
+                    "lyrics" | "lyric" => {
+                        let target = match title.as_deref() {
+                            Some("on") | Some("true") | Some("1") => true,
+                            Some("off") | Some("false") | Some("0") => false,
+                            _ => !self.lyrics_hud_vis,
+                        };
+                        self.set_lyrics_hud_visible(target)
+                    }
                     "settings" | "config" => self.toggle_settings(),
                     "hud" => {
                         let target = match title.as_deref() {
@@ -2322,14 +2514,21 @@ impl WibuUiDaemon {
                                     match sub {
                                         "eq" => {
                                             self.media_eq_open = true;
+                                            self.media_lyrics_open = false;
                                             self.media_eq_tab = 0;
                                         }
                                         "presets" => {
                                             self.media_eq_open = true;
+                                            self.media_lyrics_open = false;
                                             self.media_eq_tab = 1;
+                                        }
+                                        "lyrics" | "lirik" => {
+                                            self.media_lyrics_open = true;
+                                            self.media_eq_open = false;
                                         }
                                         "compact" => {
                                             self.media_eq_open = false;
+                                            self.media_lyrics_open = false;
                                         }
                                         _ => {}
                                     }
@@ -2457,6 +2656,9 @@ impl WibuUiDaemon {
                         Some("wallpapers" | "wallpaper") if self.wall_vis => tasks.push(self.hide_wallpapers()),
                         Some("settings" | "config") if self.settings_vis => tasks.push(self.hide_settings()),
                         Some("hud") if self.hud_vis => tasks.push(self.set_hud_visible(false)),
+                        Some("lyrics" | "lyric") if self.lyrics_hud_vis => {
+                            tasks.push(self.set_lyrics_hud_visible(false))
+                        }
                         Some("bar") if self.bar_vis => tasks.push(self.hide_bar()),
                         Some("osd") if self.osd_vis => tasks.push(self.hide_osd()),
                         _ => {}
@@ -2576,6 +2778,23 @@ impl WibuUiDaemon {
                 self.wall_studio.set_snapshot(snap);
                 Task::none()
             }
+            DaemonMsg::WallhavenLoaded(res) => {
+                self.wall_studio.set_wallhaven(res);
+                Task::none()
+            }
+            DaemonMsg::LyricsLoaded(snap) => {
+                self.lyrics = snap;
+                Task::none()
+            }
+            DaemonMsg::LyricsTick => Task::none(),
+            DaemonMsg::ShazamDone(res) => {
+                self.shazam_busy = false;
+                match res {
+                    Ok(msg) => Self::send_toast_bg("Music Recognition".into(), msg),
+                    Err(err) => Self::send_toast_bg("Music Recognition".into(), err),
+                }
+                Task::none()
+            }
             DaemonMsg::WallStudio(msg) => match msg {
                 WallStudioMsg::Noop => Task::none(),
                 WallStudioMsg::Close => {
@@ -2583,8 +2802,218 @@ impl WibuUiDaemon {
                     Task::none()
                 }
                 WallStudioMsg::Refresh => {
+                    self.wall_studio.status_override = None;
+                    if self.wall_studio.tab == WallStudioTab::Wallhaven {
+                        return self.fetch_wallhaven_task();
+                    }
                     self.wall_studio.busy = true;
                     Self::fetch_wallpapers_task()
+                }
+                WallStudioMsg::SetTab(tab) => {
+                    self.wall_studio.tab = tab;
+                    self.wall_studio.status_override = None;
+                    if tab == WallStudioTab::Wallhaven {
+                        let mut tasks = vec![focus(WidgetId::new(WALLHAVEN_SEARCH_ID))];
+                        if self.wall_studio.wallhaven.items.is_empty() {
+                            tasks.push(self.fetch_wallhaven_task());
+                        }
+                        return Task::batch(tasks);
+                    }
+                    Task::none()
+                }
+                WallStudioMsg::WallhavenQueryChanged(q) => {
+                    self.wall_studio.wallhaven_query = q;
+                    Task::none()
+                }
+                WallStudioMsg::WallhavenSubmit => {
+                    self.wall_studio.wallhaven_page = 1;
+                    self.wall_studio.status_override = None;
+                    self.fetch_wallhaven_task()
+                }
+                WallStudioMsg::WallhavenSetSort(sort) => {
+                    self.wall_studio.wallhaven_sort = sort;
+                    self.wall_studio.wallhaven_page = 1;
+                    self.fetch_wallhaven_task()
+                }
+                WallStudioMsg::WallhavenSetCategory(cat) => {
+                    self.wall_studio.wallhaven_category = cat;
+                    self.wall_studio.wallhaven_page = 1;
+                    self.fetch_wallhaven_task()
+                }
+                WallStudioMsg::WallhavenPage(page) => {
+                    self.wall_studio.wallhaven_page = page.max(1);
+                    self.fetch_wallhaven_task()
+                }
+                WallStudioMsg::WallhavenDownload { id, url } => {
+                    self.wall_studio.busy = true;
+                    self.wall_studio.status_override =
+                        Some(format!("Mengunduh wallhaven-{id} & menerapkan..."));
+                    for it in &mut self.wall_studio.wallhaven.items {
+                        if it.id == id {
+                            it.downloaded = true;
+                        }
+                    }
+                    let id_c = id.clone();
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                let pal = match rpc(&Request::WallhavenDownload {
+                                    id: id_c,
+                                    url,
+                                }) {
+                                    Ok(Response::ThemePalette(p)) => Some(p),
+                                    _ => None,
+                                };
+                                let walls = match rpc(&Request::WallpaperList) {
+                                    Ok(Response::Wallpapers(w)) => Some(w),
+                                    _ => None,
+                                };
+                                (pal, walls)
+                            })
+                            .await
+                            .ok()
+                        },
+                        |opt| match opt {
+                            Some((Some(p), Some(w))) => Task::batch([
+                                Task::done(DaemonMsg::ThemeLoaded(p)),
+                                Task::done(DaemonMsg::WallpapersLoaded(w)),
+                            ]),
+                            Some((Some(p), None)) => Task::done(DaemonMsg::ThemeLoaded(p)),
+                            Some((None, Some(w))) => Task::done(DaemonMsg::WallpapersLoaded(w)),
+                            _ => Task::none(),
+                        },
+                    )
+                    .then(|t| t)
+                }
+                WallStudioMsg::SetThemePreset(preset) => {
+                    self.wall_studio.busy = true;
+                    self.wall_studio.theme_preset = preset.clone();
+                    self.wall_studio.status_override = None;
+                    self.shell_cfg.theme_preset = preset.clone();
+                    self.settings_studio.config.theme_preset = preset.clone();
+                    let mode = self.wall_studio.theme_mode.clone();
+                    let custom_colors = if preset == "custom" {
+                        Some(self.wall_studio.custom_palette.clone())
+                    } else {
+                        None
+                    };
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                match rpc(&Request::ThemeSetPreset {
+                                    preset,
+                                    mode,
+                                    custom_colors,
+                                }) {
+                                    Ok(Response::ThemePalette(p)) => Some(p),
+                                    _ => None,
+                                }
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        },
+                        |opt| match opt {
+                            Some(p) => DaemonMsg::ThemeLoaded(p),
+                            None => DaemonMsg::Noop,
+                        },
+                    )
+                }
+                WallStudioMsg::SetThemeMode(mode) => {
+                    self.wall_studio.busy = true;
+                    self.wall_studio.theme_mode = mode.clone();
+                    self.wall_studio.status_override = None;
+                    self.shell_cfg.theme_mode = mode.clone();
+                    self.settings_studio.config.theme_mode = mode.clone();
+                    let preset = self.wall_studio.theme_preset.clone();
+                    let custom_colors = if preset == "custom" {
+                        Some(self.wall_studio.custom_palette.clone())
+                    } else {
+                        None
+                    };
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                match rpc(&Request::ThemeSetPreset {
+                                    preset,
+                                    mode,
+                                    custom_colors,
+                                }) {
+                                    Ok(Response::ThemePalette(p)) => Some(p),
+                                    _ => None,
+                                }
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        },
+                        |opt| match opt {
+                            Some(p) => DaemonMsg::ThemeLoaded(p),
+                            None => DaemonMsg::Noop,
+                        },
+                    )
+                }
+                WallStudioMsg::ShuffleCustomPalette => {
+                    self.wall_studio.custom_shuffle_idx =
+                        (self.wall_studio.custom_shuffle_idx + 1) % CUSTOM_PALETTE_SHUFFLES.len();
+                    let next_pal: Vec<String> = CUSTOM_PALETTE_SHUFFLES
+                        [self.wall_studio.custom_shuffle_idx]
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect();
+                    self.wall_studio.custom_palette = next_pal.clone();
+                    self.wall_studio.theme_preset = "custom".into();
+                    self.wall_studio.busy = true;
+                    self.wall_studio.status_override =
+                        Some("Palet Custom 5-Swatch baru diterapkan!".into());
+                    self.shell_cfg.theme_preset = "custom".into();
+                    self.shell_cfg.custom_palette = next_pal.clone();
+                    let mode = self.wall_studio.theme_mode.clone();
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                match rpc(&Request::ThemeSetPreset {
+                                    preset: "custom".into(),
+                                    mode,
+                                    custom_colors: Some(next_pal),
+                                }) {
+                                    Ok(Response::ThemePalette(p)) => Some(p),
+                                    _ => None,
+                                }
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        },
+                        |opt| match opt {
+                            Some(p) => DaemonMsg::ThemeLoaded(p),
+                            None => DaemonMsg::Noop,
+                        },
+                    )
+                }
+                WallStudioMsg::SyncAllApps => {
+                    self.wall_studio.busy = true;
+                    self.wall_studio.status_override = Some(
+                        "Sinkronisasi Vesktop/Vencord, Alacritty, Zed, Fish & Niri selesai!".into(),
+                    );
+                    Task::perform(
+                        async {
+                            tokio::task::spawn_blocking(|| {
+                                let _ = rpc(&Request::ThemeSync);
+                                match rpc(&Request::ThemePalette) {
+                                    Ok(Response::ThemePalette(p)) => Some(p),
+                                    _ => None,
+                                }
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        },
+                        |opt| match opt {
+                            Some(p) => DaemonMsg::ThemeLoaded(p),
+                            None => DaemonMsg::Noop,
+                        },
+                    )
                 }
                 WallStudioMsg::Random => {
                     self.wall_studio.busy = true;
@@ -2803,6 +3232,45 @@ impl WibuUiDaemon {
                         }));
                     }
                     Task::batch(tasks)
+                }
+                SettingsMsg::SetThemeMode(mode) => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.theme_mode = mode.clone();
+                    self.apply_shell_config(cfg);
+                    let lbl = match mode.as_str() {
+                        "darker" => "Darker (AMOLED)",
+                        "light" => "Light (SekaiPop)",
+                        _ => "Dark (Enamel)",
+                    };
+                    self.settings_studio
+                        .set_status(format!("Mode tema diubah ke {lbl}"));
+                    let preset = self.shell_cfg.theme_preset.clone();
+                    let custom_colors = if preset == "custom" {
+                        Some(self.shell_cfg.custom_palette.clone())
+                    } else {
+                        None
+                    };
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                match rpc(&Request::ThemeSetPreset {
+                                    preset,
+                                    mode,
+                                    custom_colors,
+                                }) {
+                                    Ok(Response::ThemePalette(p)) => Some(p),
+                                    _ => None,
+                                }
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        },
+                        |opt| match opt {
+                            Some(p) => DaemonMsg::ThemeLoaded(p),
+                            None => DaemonMsg::Noop,
+                        },
+                    )
                 }
                 SettingsMsg::ToggleBarUpdates => {
                     let mut cfg = self.shell_cfg.clone();
@@ -3493,22 +3961,35 @@ impl WibuUiDaemon {
                 self.updates = u;
                 Task::none()
             }
-            DaemonMsg::ThemeChanged => Task::perform(
-                async {
-                    tokio::task::spawn_blocking(|| match rpc(&Request::ThemePalette) {
-                        Ok(Response::ThemePalette(p)) => Some(p),
-                        _ => None,
-                    })
-                    .await
-                    .ok()
-                    .flatten()
-                },
-                |opt| match opt {
-                    Some(p) => DaemonMsg::ThemeLoaded(p),
-                    None => DaemonMsg::Noop,
-                },
-            ),
+            DaemonMsg::ThemeChanged => Task::batch([
+                Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| match rpc(&Request::ThemePalette) {
+                            Ok(Response::ThemePalette(p)) => Some(p),
+                            _ => None,
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    },
+                    |opt| match opt {
+                        Some(p) => DaemonMsg::ThemeLoaded(p),
+                        None => DaemonMsg::Noop,
+                    },
+                ),
+                Self::fetch_config_task(),
+            ]),
             DaemonMsg::ThemeLoaded(p) => {
+                if !p.theme_preset.is_empty() {
+                    self.wall_studio.theme_preset = p.theme_preset.clone();
+                    self.shell_cfg.theme_preset = p.theme_preset.clone();
+                    self.settings_studio.config.theme_preset = p.theme_preset.clone();
+                }
+                if !p.theme_mode.is_empty() {
+                    self.wall_studio.theme_mode = p.theme_mode.clone();
+                    self.shell_cfg.theme_mode = p.theme_mode.clone();
+                    self.settings_studio.config.theme_mode = p.theme_mode.clone();
+                }
                 self.palette = p;
                 self.wall_studio.busy = false;
                 if self.launcher_vis {
@@ -3652,6 +4133,7 @@ impl WibuUiDaemon {
                     });
                 }
                 self.extras = ex;
+                self.media_pos_at = Instant::now();
                 if self.hub_vis {
                     if self.hub.is_transitioning() {
                         self.hub_dirty = true;
@@ -3666,7 +4148,16 @@ impl WibuUiDaemon {
                         self.redraw_pocket();
                     }
                 }
-                self.sync_dock_input_region(false)
+                let dock_task = self.sync_dock_input_region(false);
+                let want_lyrics = self.lyrics_hud_vis
+                    || (self.bar_popup_anim.is_active()
+                        && self.bar_popup_anim.visible() == Some(BarPopup::Media)
+                        && self.media_lyrics_open);
+                if want_lyrics {
+                    let lyr = self.maybe_fetch_lyrics(false);
+                    return Task::batch([dock_task, lyr]);
+                }
+                dock_task
             }
             DaemonMsg::AppsRefreshed(apps) => {
                 if self.launcher.is_transitioning() {
@@ -4968,9 +5459,64 @@ impl WibuUiDaemon {
             ViewAction::MediaToggleEq => {
                 self.media_eq_open = !self.media_eq_open;
                 if self.media_eq_open {
+                    self.media_lyrics_open = false;
                     return Self::fetch_audio_task();
                 }
                 Task::none()
+            }
+            ViewAction::MediaToggleLyrics => {
+                self.media_lyrics_open = !self.media_lyrics_open;
+                if self.media_lyrics_open {
+                    self.media_eq_open = false;
+                    return self.maybe_fetch_lyrics(false);
+                }
+                Task::none()
+            }
+            ViewAction::MediaLyricsRefresh => self.maybe_fetch_lyrics(true),
+            ViewAction::MediaLyricsNudge(delta_ms) => {
+                let track_key = self.lyrics.track_key.clone();
+                if track_key.is_empty() {
+                    return Task::none();
+                }
+                self.lyrics.offset_ms = (self.lyrics.offset_ms + delta_ms).clamp(-15_000, 15_000);
+                Task::perform(
+                    async move {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = rpc(&Request::LyricsNudge {
+                                track_key,
+                                delta_ms,
+                            });
+                        })
+                        .await;
+                    },
+                    |()| DaemonMsg::Noop,
+                )
+            }
+            ViewAction::MediaToggleFloatingLyrics => {
+                let next = !self.lyrics_hud_vis;
+                self.set_lyrics_hud_visible(next)
+            }
+            ViewAction::MediaRecognizeSong => {
+                if self.shazam_busy {
+                    return Task::none();
+                }
+                self.shazam_busy = true;
+                Self::send_toast_bg(
+                    "Music Recognition".into(),
+                    "Mendengarkan audio desktop selama 7 detik...".into(),
+                );
+                Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| match rpc(&Request::MusicRecognize) {
+                            Ok(Response::Ok { message }) => Ok(message),
+                            Ok(Response::Error { message }) => Err(message),
+                            _ => Err("Gagal menghubungi daemon audio".into()),
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    DaemonMsg::ShazamDone,
+                )
             }
             ViewAction::MediaSetEqTab(tab) => {
                 self.media_eq_tab = tab;
@@ -5558,6 +6104,13 @@ impl WibuUiDaemon {
                 .map(DaemonMsg::Settings)
         } else if self.hud_id == Some(id) && self.hud_vis {
             view_game_hud(&self.palette, &self.laptop, &self.extras, &self.modes)
+        } else if self.lyrics_hud_id == Some(id) && self.lyrics_hud_vis {
+            view_lyrics_hud(
+                &self.palette,
+                &self.extras,
+                &self.lyrics,
+                self.current_media_pos_ms(),
+            )
         } else if self.osd_id == Some(id) && self.osd_vis {
             view_osd(&self.palette, &self.osd, &self.osd_cache)
         } else if self.bar_popup_id == Some(id) && self.bar_popup_anim.is_active() {
@@ -5605,6 +6158,11 @@ impl WibuUiDaemon {
                     updates: &self.updates,
                     bar_show_updates: self.shell_cfg.bar_show_updates,
                     bar_style: &self.shell_cfg.bar_style,
+                    lyrics: &self.lyrics,
+                    media_pos_ms: self.current_media_pos_ms(),
+                    media_lyrics_open: self.media_lyrics_open,
+                    floating_lyrics_on: self.lyrics_hud_vis,
+                    shazam_busy: self.shazam_busy,
                 },
                 DaemonMsg::Action,
             )
@@ -5647,6 +6205,11 @@ impl WibuUiDaemon {
                     updates: &self.updates,
                     bar_show_updates: self.shell_cfg.bar_show_updates,
                     bar_style: &self.shell_cfg.bar_style,
+                    lyrics: &self.lyrics,
+                    media_pos_ms: self.current_media_pos_ms(),
+                    media_lyrics_open: self.media_lyrics_open,
+                    floating_lyrics_on: self.lyrics_hud_vis,
+                    shazam_busy: self.shazam_busy,
                 },
                 DaemonMsg::Action,
             )
@@ -5692,19 +6255,27 @@ fn wrap_with_scrim<'a>(
         .into()
 }
 
-/// Watches matugen wallpaper palette files so changing wallpaper hot-reloads EVERY open surface instantly.
+/// Watches matugen wallpaper palette AND `config.toml` so changing wallpaper or theme preset/mode
+/// (from GUI or `wibu-ctl theme ...`) hot-reloads EVERY open surface instantly.
 fn theme_watch_stream() -> impl iced::futures::Stream<Item = DaemonMsg> {
     iced::stream::channel(
         8,
         |mut tx: iced::futures::channel::mpsc::Sender<DaemonMsg>| async move {
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
             let cache = std::env::var_os("XDG_CACHE_HOME")
                 .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| {
-                    std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-                        .join(".cache")
-                });
-            let path = cache.join("wibu-shell/matugen/colors.json");
-            let sample = || std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+                .unwrap_or_else(|| home.join(".cache"));
+            let cfg_dir = std::env::var_os("XDG_CONFIG_HOME")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| home.join(".config"));
+            let colors_path = cache.join("wibu-shell/matugen/colors.json");
+            let config_path = cfg_dir.join("wibu-shell/config.toml");
+            let sample = || {
+                (
+                    std::fs::metadata(&colors_path).ok().and_then(|m| m.modified().ok()),
+                    std::fs::metadata(&config_path).ok().and_then(|m| m.modified().ok()),
+                )
+            };
             let mut last = sample();
             loop {
                 tokio::time::sleep(Duration::from_millis(1000)).await;

@@ -4,6 +4,7 @@ mod audio;
 mod clipboard;
 mod config;
 mod hardware;
+mod lyrics;
 mod net;
 mod niri;
 mod notifications;
@@ -13,6 +14,7 @@ mod smart_modes;
 mod theming;
 mod tray;
 mod updates;
+mod wallhaven;
 
 use anyhow::Result;
 use audio::AudioStore;
@@ -452,13 +454,17 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
                 g.matugen_scheme = scheme;
                 g.matugen_contrast = contrast.clamp(-1.0, 1.0);
                 g.rgb_sync_wallpaper = rgb_sync_wallpaper;
+                g.theme_preset = "matugen".into();
                 g.clone()
             };
             let cfg_clone = updated_cfg.clone();
             match tokio::task::spawn_blocking(move || {
                 let _ = config::save_config(&cfg_clone);
                 let cur = theming::detect_current_wallpaper();
-                theming::run_matugen_on(&cur, &cfg_clone.matugen_scheme, cfg_clone.matugen_contrast)
+                let _ = theming::run_matugen_on(&cur, &cfg_clone.matugen_scheme, cfg_clone.matugen_contrast);
+                let p = theming::load_palette_for_config(&cfg_clone);
+                let _ = theming::sync_apps_with(&p);
+                Ok::<_, anyhow::Error>(p)
             })
             .await
             {
@@ -471,6 +477,165 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
                 }
                 Ok(Err(e)) => Response::Error { message: e.to_string() },
                 Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::ThemeSetPreset {
+            preset,
+            mode,
+            custom_colors,
+        } => {
+            let updated_cfg = {
+                let mut g = ctx.config.write().await;
+                let p_norm = preset.to_ascii_lowercase();
+                if matches!(
+                    p_norm.as_str(),
+                    "matugen" | "vs" | "leoneed" | "mmj" | "vbs" | "wxs" | "nightcord" | "mono" | "custom"
+                ) {
+                    g.theme_preset = p_norm;
+                }
+                let m_norm = mode.to_ascii_lowercase();
+                if matches!(m_norm.as_str(), "dark" | "darker" | "light") {
+                    g.theme_mode = m_norm;
+                }
+                if let Some(cols) = custom_colors
+                    && cols.len() >= 5
+                {
+                    g.custom_palette = cols.into_iter().take(5).collect();
+                }
+                g.clone()
+            };
+            let cfg_clone = updated_cfg.clone();
+            match tokio::task::spawn_blocking(move || {
+                let _ = config::save_config(&cfg_clone);
+                let p = theming::load_palette_for_config(&cfg_clone);
+                let _ = theming::sync_apps_with(&p);
+                p
+            })
+            .await
+            {
+                Ok(p) => {
+                    if updated_cfg.rgb_sync_wallpaper {
+                        let (r, g, b) = theming::parse_primary_rgb(&p);
+                        let _ = hardware::set_kbd(70, r, g, b).await;
+                    }
+                    Response::ThemePalette(p)
+                }
+                Err(e) => Response::Error {
+                    message: e.to_string(),
+                },
+            }
+        }
+        Request::LyricsFetch {
+            artist,
+            title,
+            album,
+            duration_secs,
+            force,
+        } => match tokio::task::spawn_blocking(move || {
+            lyrics::fetch_lyrics_sync(&artist, &title, &album, duration_secs, force)
+        })
+        .await
+        {
+            Ok(snap) => Response::Lyrics(snap),
+            Err(e) => Response::Error {
+                message: e.to_string(),
+            },
+        },
+        Request::LyricsNudge {
+            track_key,
+            delta_ms,
+        } => match tokio::task::spawn_blocking(move || lyrics::nudge_offset(&track_key, delta_ms)).await {
+            Ok(next_ms) => Response::Ok {
+                message: format!("{next_ms}"),
+            },
+            Err(e) => Response::Error {
+                message: e.to_string(),
+            },
+        },
+        Request::WallhavenSearch {
+            query,
+            sort,
+            category,
+            page,
+        } => match tokio::task::spawn_blocking(move || {
+            wallhaven::search_sync(&query, &sort, &category, page)
+        })
+        .await
+        {
+            Ok(res) => Response::Wallhaven(res),
+            Err(e) => Response::Error {
+                message: e.to_string(),
+            },
+        },
+        Request::WallhavenDownload { id, url } => {
+            let cfg = ctx.config.read().await.clone();
+            let rgb_sync = cfg.rgb_sync_wallpaper;
+            match tokio::task::spawn_blocking(move || {
+                let path = wallhaven::download_sync(&id, &url)?;
+                theming::apply_wallpaper(&path, &cfg)
+            })
+            .await
+            {
+                Ok(Ok(p)) => {
+                    if rgb_sync {
+                        let (r, g, b) = theming::parse_primary_rgb(&p);
+                        let _ = hardware::set_kbd(70, r, g, b).await;
+                    }
+                    Response::ThemePalette(p)
+                }
+                Ok(Err(e)) => Response::Error {
+                    message: e.to_string(),
+                },
+                Err(e) => Response::Error {
+                    message: e.to_string(),
+                },
+            }
+        }
+        Request::MusicRecognize => {
+            let notifs = ctx.notifs.clone();
+            match tokio::task::spawn_blocking(audio::recognize_playing_audio).await {
+                Ok(Ok(label)) => {
+                    let show = {
+                        let mut n = notifs.write().await;
+                        let _ = n.push(
+                            0,
+                            "Music Recognition".into(),
+                            String::new(),
+                            label.clone(),
+                            "Judul lagu disalin ke clipboard".into(),
+                            1,
+                            5500,
+                        );
+                        !n.dnd
+                    };
+                    if show {
+                        tokio::spawn(notifications::trigger_ui_notify());
+                    }
+                    Response::Ok { message: label }
+                }
+                Ok(Err(e)) => {
+                    let msg = e.to_string();
+                    let show = {
+                        let mut n = notifs.write().await;
+                        let _ = n.push(
+                            0,
+                            "Music Recognition".into(),
+                            String::new(),
+                            "Tidak terdeteksi".into(),
+                            msg.clone(),
+                            0,
+                            4200,
+                        );
+                        !n.dnd
+                    };
+                    if show {
+                        tokio::spawn(notifications::trigger_ui_notify());
+                    }
+                    Response::Error { message: msg }
+                }
+                Err(e) => Response::Error {
+                    message: e.to_string(),
+                },
             }
         }
         Request::ConfigGet => Response::Config(ctx.config.read().await.clone()),
@@ -652,11 +817,20 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
                 Err(e) => Response::Error { message: e.to_string() },
             }
         }
-        Request::ThemePalette => Response::ThemePalette(theming::load_palette()),
-        Request::ThemeSync => match theming::sync_apps() {
-            Ok(p) => Response::ThemePalette(p),
-            Err(e) => Response::Error { message: e.to_string() },
-        },
+        Request::ThemePalette => {
+            let cfg = ctx.config.read().await.clone();
+            Response::ThemePalette(theming::load_palette_for_config(&cfg))
+        }
+        Request::ThemeSync => {
+            let cfg = ctx.config.read().await.clone();
+            let p = theming::load_palette_for_config(&cfg);
+            match theming::sync_apps_with(&p) {
+                Ok(()) => Response::ThemePalette(p),
+                Err(e) => Response::Error {
+                    message: e.to_string(),
+                },
+            }
+        }
         Request::LauncherList => Response::LauncherApps {
             apps: apps::list_apps(),
         },

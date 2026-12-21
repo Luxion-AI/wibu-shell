@@ -35,6 +35,7 @@ pub enum SettingsMsg {
     ToggleAutoDock,
     SetDockPosition(String),
     SetBarStyle(String),
+    SetThemeMode(String),
     ToggleBarUpdates,
     ToggleUpdatesAur,
     ToggleClock24h,
@@ -282,6 +283,18 @@ impl SettingsStudioState {
 
     fn view_appearance<'a>(&'a self, c: SekaiPalette) -> Element<'a, SettingsMsg> {
         let cfg = &self.config;
+        let theme_mode_row = setting_row(
+            "Mode Luminansi Tema",
+            "Dark (Enamel), Darker (AMOLED), atau Light (SekaiPop)",
+            row![
+                choice_btn("Dark", cfg.theme_mode == "dark", c, SettingsMsg::SetThemeMode("dark".into())),
+                choice_btn("Darker", cfg.theme_mode == "darker", c, SettingsMsg::SetThemeMode("darker".into())),
+                choice_btn("Light", cfg.theme_mode == "light", c, SettingsMsg::SetThemeMode("light".into())),
+            ]
+            .spacing(5)
+            .into(),
+            c,
+        );
         let depth_row = setting_row(
             "Gaya 2.5D Phone",
             "Sudut chassis ROG Phone 9 & Control Hub",
@@ -377,7 +390,7 @@ impl SettingsStudioState {
             SettingsMsg::ToggleClipAutoPaste,
         );
 
-        column![depth_row, osd_row, bar_row, bar_style_row, dock_row, dock_pos_row, upd_row, clk_row, clip_row]
+        column![theme_mode_row, depth_row, osd_row, bar_row, bar_style_row, dock_row, dock_pos_row, upd_row, clk_row, clip_row]
             .spacing(6)
             .into()
     }
@@ -606,9 +619,9 @@ fn toggle_row<'a>(
     .padding([5, 13])
     .on_press(msg)
     .style(move |_, _| button::Style {
-        background: Some(Background::Color(if on { c.green } else { c.chip_fill })),
+        background: Some(Background::Color(if on { c.green } else { c.surface_tile })),
         border: Border {
-            color: if on { c.ring_white } else { c.surface_divider },
+            color: if on { c.line } else { c.surface_divider },
             width: 1.3,
             radius: 10.0.into(),
         },
@@ -637,12 +650,12 @@ fn choice_btn<'a>(
             background: Some(Background::Color(if active {
                 c.accent_mint
             } else if hov {
-                mix_col(c.chip_fill, c.accent_cyan, 0.24)
+                mix_col(c.surface_tile, c.accent_cyan, 0.24)
             } else {
-                c.chip_fill
+                c.surface_tile
             })),
             border: Border {
-                color: if active { c.ring_white } else { c.surface_divider },
+                color: if active { c.line } else { c.surface_divider },
                 width: if active { 1.4 } else { 1.0 },
                 radius: 9.0.into(),
             },

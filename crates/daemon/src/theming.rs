@@ -186,11 +186,240 @@ pub fn load_palette_from(path: &Path) -> ThemePalette {
         light_surface_var,
         light_accent,
         is_dark,
+        theme_mode: if is_dark { "dark".into() } else { "light".into() },
+        theme_preset: "matugen".into(),
     }
 }
 
+struct UnitDef {
+    id: &'static str,
+    border: &'static str,
+    accent_a: &'static str,
+    accent_b: &'static str,
+    deep: &'static str,
+    mono: bool,
+}
+
+const UNIT_DEFS: &[UnitDef] = &[
+    UnitDef {
+        id: "vs",
+        border: "#555473",
+        accent_a: "#04feee",
+        accent_b: "#00ffcb",
+        deep: "#232235",
+        mono: false,
+    },
+    UnitDef {
+        id: "leoneed",
+        border: "#2d3775",
+        accent_a: "#8ea3ff",
+        accent_b: "#9fd8ff",
+        deep: "#181e3f",
+        mono: false,
+    },
+    UnitDef {
+        id: "mmj",
+        border: "#39662d",
+        accent_a: "#a4ee55",
+        accent_b: "#7fe9a8",
+        deep: "#223c1b",
+        mono: false,
+    },
+    UnitDef {
+        id: "vbs",
+        border: "#561938",
+        accent_a: "#ff5c9a",
+        accent_b: "#ff96c0",
+        deep: "#43142c",
+        mono: false,
+    },
+    UnitDef {
+        id: "wxs",
+        border: "#6a3c11",
+        accent_a: "#ffa51f",
+        accent_b: "#ffd54a",
+        deep: "#4b2a0c",
+        mono: false,
+    },
+    UnitDef {
+        id: "nightcord",
+        border: "#43285f",
+        accent_a: "#c08cf2",
+        accent_b: "#e2b5ff",
+        deep: "#2b1a3d",
+        mono: false,
+    },
+    UnitDef {
+        id: "mono",
+        border: "#444444",
+        accent_a: "#f0f0f0",
+        accent_b: "#bdbdbd",
+        deep: "#1a1a1a",
+        mono: true,
+    },
+];
+
+#[allow(clippy::too_many_arguments)]
+fn build_palette_from_tokens(
+    preset: &str,
+    mode: &str,
+    border: &str,
+    accent_a: &str,
+    accent_b: &str,
+    tertiary_opt: Option<&str>,
+    deep_hex: &str,
+    mono: bool,
+) -> ThemePalette {
+    let is_light = mode == "light";
+    let is_darker = mode == "darker";
+    let primary = accent_b.to_string();
+    let tertiary = tertiary_opt.unwrap_or(accent_a).to_string();
+    let secondary = mix(accent_a, "#d8e0e4", 0.45);
+    let deep = if is_darker {
+        mix(deep_hex, "#000000", 0.42)
+    } else {
+        deep_hex.to_string()
+    };
+    let bg = if is_light {
+        mix("#ffffff", accent_b, 0.05)
+    } else if is_darker {
+        mix(deep_hex, "#000000", 0.58)
+    } else {
+        mix(deep_hex, "#000000", 0.30)
+    };
+    let surface = if is_light {
+        "#ffffff".to_string()
+    } else if is_darker {
+        mix(deep_hex, "#000000", 0.36)
+    } else {
+        mix(deep_hex, border, 0.14)
+    };
+    let surface_mid = if is_light {
+        mix("#ffffff", border, 0.08)
+    } else {
+        mix(&surface, border, 0.24)
+    };
+    let surface_high = if is_light {
+        mix("#ffffff", border, 0.14)
+    } else {
+        mix(&surface, border, 0.42)
+    };
+    let fg = if is_light {
+        border.to_string()
+    } else {
+        mix("#f4f7f8", accent_b, 0.08)
+    };
+    let muted = if is_light {
+        mix(border, "#ffffff", 0.45)
+    } else {
+        mix(&fg, &surface, 0.48)
+    };
+    let muted_hi = mix(&fg, &muted, 0.35);
+    let (red, green, yellow, magenta) = if mono {
+        ("#d4d4d4".into(), "#bcbcbc".into(), "#e2e2e2".into(), "#a8a8a8".into())
+    } else {
+        (
+            harmonize(&primary, 355.0, 0.72, 0.74),
+            harmonize(&primary, 140.0, 0.56, 0.74),
+            harmonize(&primary, 42.0, 0.68, 0.76),
+            harmonize(&primary, 305.0, 0.56, 0.77),
+        )
+    };
+    let light_accent = mix(accent_a, "#ffffff", 0.22);
+    let sticker_border = if is_darker {
+        mix(border, "#000000", 0.22)
+    } else {
+        border.to_string()
+    };
+    let sticker_shadow = mix(&sticker_border, "#000000", if is_darker { 0.45 } else { 0.26 });
+
+    let border_col = mix(border, &surface_high, 0.35);
+    ThemePalette {
+        bg,
+        surface,
+        surface_mid,
+        surface_high,
+        fg,
+        muted,
+        muted_hi,
+        border: border_col,
+        primary: primary.clone(),
+        on_primary: deep_hex.to_string(),
+        primary_cont: border.to_string(),
+        secondary,
+        secondary_cont: mix(border, deep_hex, 0.45),
+        tertiary: tertiary.clone(),
+        red,
+        green,
+        yellow,
+        blue: tertiary,
+        magenta,
+        cyan: primary,
+        sticker_border,
+        sticker_shadow,
+        deep,
+        light_surface: "#ffffff".into(),
+        light_surface_var: mix("#ffffff", border, 0.14),
+        light_accent,
+        is_dark: !is_light,
+        theme_mode: mode.to_string(),
+        theme_preset: preset.to_string(),
+    }
+}
+
+pub fn load_palette_for_config(cfg: &wibu_proto::ShellConfig) -> ThemePalette {
+    let mode = match cfg.theme_mode.to_ascii_lowercase().as_str() {
+        "darker" => "darker",
+        "light" => "light",
+        _ => "dark",
+    };
+    let preset = cfg.theme_preset.to_ascii_lowercase();
+
+    if preset == "custom" && cfg.custom_palette.len() >= 5 {
+        return build_palette_from_tokens(
+            "custom",
+            mode,
+            &cfg.custom_palette[0],
+            &cfg.custom_palette[1],
+            &cfg.custom_palette[2],
+            Some(&cfg.custom_palette[3]),
+            &cfg.custom_palette[4],
+            false,
+        );
+    }
+
+    if let Some(u) = UNIT_DEFS.iter().find(|d| d.id == preset.as_str()) {
+        return build_palette_from_tokens(
+            u.id,
+            mode,
+            u.border,
+            u.accent_a,
+            u.accent_b,
+            None,
+            u.deep,
+            u.mono,
+        );
+    }
+
+    let mut p = load_palette_from(&cache_dir().join("wibu-shell/matugen/colors.json"));
+    p.theme_preset = "matugen".into();
+    p.theme_mode = mode.into();
+    p.is_dark = mode != "light";
+    if mode == "darker" {
+        p.deep = mix(&p.deep, "#000000", 0.40);
+        p.bg = mix(&p.bg, "#000000", 0.45);
+        p.surface = mix(&p.surface, "#000000", 0.35);
+    } else if mode == "light" {
+        p.bg = p.light_surface.clone();
+        p.surface = p.light_surface.clone();
+        p.fg = p.sticker_border.clone();
+    }
+    p
+}
+
 pub fn load_palette() -> ThemePalette {
-    load_palette_from(&cache_dir().join("wibu-shell/matugen/colors.json"))
+    let cfg = crate::config::load_config();
+    load_palette_for_config(&cfg)
 }
 
 fn atomic_write(path: &Path, text: &str) -> Result<()> {
@@ -709,16 +938,82 @@ set -g _sp_muted \"{}\"\n",
     atomic_write(&cache_dir().join("wibu-shell/matugen/fish-palette.fish"), &content)
 }
 
+fn write_vesktop_theme(cfg: &Path, p: &ThemePalette) -> Result<()> {
+    let css = format!(
+        "/**\n\
+         * @name Wibu-Shell Adaptive ({preset} / {mode})\n\
+         * @description Auto-synced by Wibu-Shell (wibud) — SekaiPop Dark-Enamel palette.\n\
+         * @author Wibu-Shell\n\
+         * @version 1.0\n\
+         */\n\
+         :root, .theme-dark, .theme-light {{\n\
+           --wibu-bg: {bg};\n\
+           --wibu-surface: {surface};\n\
+           --wibu-surface-mid: {surface_mid};\n\
+           --wibu-surface-high: {surface_high};\n\
+           --wibu-accent: {primary};\n\
+           --wibu-accent-alt: {tertiary};\n\
+           --wibu-fg: {fg};\n\
+           --wibu-muted: {muted};\n\
+           --background-primary: {surface} !important;\n\
+           --background-secondary: {bg} !important;\n\
+           --background-secondary-alt: {deep} !important;\n\
+           --background-tertiary: {deep} !important;\n\
+           --background-floating: {surface_mid} !important;\n\
+           --channeltextarea-background: {surface_mid} !important;\n\
+           --brand-500: {primary} !important;\n\
+           --brand-560: {tertiary} !important;\n\
+           --brand-experiment: {primary} !important;\n\
+           --bg-4: {bg};\n\
+           --bg-3: {surface};\n\
+           --bg-2: {surface_mid};\n\
+           --bg-1: {surface_high};\n\
+           --accent-1: {primary};\n\
+           --accent-2: {tertiary};\n\
+           --accent-3: {light_accent};\n\
+           --text-1: {fg};\n\
+           --text-2: {fg};\n\
+           --text-3: {muted_hi};\n\
+           --text-4: {muted};\n\
+         }}\n",
+        preset = p.theme_preset,
+        mode = p.theme_mode,
+        bg = p.bg,
+        surface = p.surface,
+        surface_mid = p.surface_mid,
+        surface_high = p.surface_high,
+        deep = p.deep,
+        primary = p.primary,
+        tertiary = p.tertiary,
+        light_accent = p.light_accent,
+        fg = p.fg,
+        muted = p.muted,
+        muted_hi = p.muted_hi,
+    );
+    for dir in [cfg.join("vesktop/themes"), cfg.join("Vencord/themes")] {
+        if dir.is_dir() {
+            let _ = atomic_write(&dir.join("wibu-shell.theme.css"), &css);
+        }
+    }
+    Ok(())
+}
+
 pub fn sync_apps() -> Result<ThemePalette> {
     let p = load_palette();
-    let cfg = config_dir();
-    let _ = write_alacritty(&cfg, &p);
-    let _ = write_btop(&cfg, &p);
-    let _ = write_fastfetch(&cfg, &p);
-    let _ = write_zed(&cfg, &p);
-    let _ = write_yazi_theme(&cfg, &p);
-    let _ = write_fish_palette(&p);
+    sync_apps_with(&p)?;
     Ok(p)
+}
+
+pub fn sync_apps_with(p: &ThemePalette) -> Result<()> {
+    let cfg = config_dir();
+    let _ = write_alacritty(&cfg, p);
+    let _ = write_btop(&cfg, p);
+    let _ = write_fastfetch(&cfg, p);
+    let _ = write_zed(&cfg, p);
+    let _ = write_yazi_theme(&cfg, p);
+    let _ = write_fish_palette(p);
+    let _ = write_vesktop_theme(&cfg, p);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

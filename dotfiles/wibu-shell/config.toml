@@ -28,6 +28,11 @@ game_hud_on_game = true
 matugen_scheme = "scheme-tonal-spot"
 matugen_contrast = 0.00
 rgb_sync_wallpaper = false
+# "matugen", "vs", "leoneed", "mmj", "vbs", "wxs", "nightcord", "mono", or "custom"
+theme_preset = "matugen"
+# "dark", "darker", or "light"
+theme_mode = "dark"
+custom_palette = "#555473,#04feee,#00ffcb,#b2c8e8,#232235"
 
 [alerts]
 battery_low_pct = 20

@@ -98,6 +98,101 @@ impl SekaiPalette {
         let secondary = hex_color(&p.secondary);
         let fg = hex_color(&p.fg);
         let white = hex_color(&p.light_surface);
+        let is_mono = p.theme_preset.eq_ignore_ascii_case("mono");
+        let mode = p.theme_mode.as_str();
+
+        let (pink, yellow, green, coral, lavender, peach_top, peach_bot) = if is_mono {
+            (
+                Color::from_rgb8(218, 218, 218),
+                Color::from_rgb8(232, 232, 232),
+                Color::from_rgb8(192, 192, 192),
+                Color::from_rgb8(178, 178, 178),
+                Color::from_rgb8(204, 204, 204),
+                Color::from_rgb8(216, 216, 216),
+                Color::from_rgb8(184, 184, 184),
+            )
+        } else {
+            (
+                Color::from_rgb8(255, 146, 192),
+                Color::from_rgb8(255, 224, 102),
+                hex_color(&p.green),
+                Color::from_rgb8(244, 108, 138),
+                Color::from_rgb8(184, 160, 232),
+                Color::from_rgb8(226, 168, 134),
+                Color::from_rgb8(206, 142, 112),
+            )
+        };
+
+        if mode == "light" {
+            let surface = mix_col(white, light_accent, 0.05);
+            let surface_hover = mix_col(white, col_border, 0.09);
+            let surface_tile = mix_col(white, light_accent, 0.14);
+            let surface_divider = mix_col(white, col_border, 0.24);
+            let line = mix_col(white, col_border, 0.72);
+            let line_shadow = Color { a: 0.34, ..col_border };
+            let number_fill = mix_col(deep, col_border, 0.30);
+            return Self {
+                surface,
+                surface_hover,
+                surface_tile,
+                surface_divider,
+                line,
+                line_shadow,
+                ring_white: white,
+                chip_fill: mix_col(deep, col_border, 0.45),
+                accent_mint: light_accent,
+                accent_cyan: primary,
+                accent_alt: tertiary,
+                secondary,
+                ink: col_border,
+                ink_sub: Color { a: 0.70, ..col_border },
+                number_fill,
+                on_accent: mix_col(deep, col_border, 0.35),
+                pink,
+                yellow,
+                green,
+                coral,
+                lavender,
+                peach_top,
+                peach_bot,
+            };
+        }
+
+        if mode == "darker" {
+            let surface = mix_col(deep, Color::BLACK, 0.40);
+            let surface_hover = mix_col(surface, primary_cont, 0.30);
+            let surface_tile = mix_col(surface, primary_cont, 0.22);
+            let surface_divider = mix_col(surface, light_accent, 0.24);
+            let line = mix_col(col_border, Color::BLACK, 0.32);
+            let line_shadow = mix_col(deep, Color::BLACK, 0.72);
+            let ring_white = mix_col(surface, white, 0.48);
+            let number_fill = mix_col(deep, Color::BLACK, 0.55);
+            return Self {
+                surface,
+                surface_hover,
+                surface_tile,
+                surface_divider,
+                line,
+                line_shadow,
+                ring_white,
+                chip_fill: mix_col(deep, Color::BLACK, 0.50),
+                accent_mint: light_accent,
+                accent_cyan: primary,
+                accent_alt: tertiary,
+                secondary,
+                ink: fg,
+                ink_sub: Color { a: 0.66, ..fg },
+                number_fill,
+                on_accent: mix_col(deep, col_border, 0.30),
+                pink,
+                yellow,
+                green,
+                coral,
+                lavender,
+                peach_top,
+                peach_bot,
+            };
+        }
 
         let surface = mix_col(deep, primary_cont, 0.20);
         let surface_hover = mix_col(surface, primary_cont, 0.42);
@@ -124,13 +219,13 @@ impl SekaiPalette {
             ink_sub: Color { a: 0.68, ..fg },
             number_fill,
             on_accent: mix_col(deep, col_border, 0.35),
-            pink: Color::from_rgb8(255, 146, 192),
-            yellow: Color::from_rgb8(255, 224, 102),
-            green: hex_color(&p.green),
-            coral: Color::from_rgb8(244, 108, 138),
-            lavender: Color::from_rgb8(184, 160, 232),
-            peach_top: Color::from_rgb8(226, 168, 134),
-            peach_bot: Color::from_rgb8(206, 142, 112),
+            pink,
+            yellow,
+            green,
+            coral,
+            lavender,
+            peach_top,
+            peach_bot,
         }
     }
 }

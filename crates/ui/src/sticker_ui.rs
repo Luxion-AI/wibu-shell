@@ -3,6 +3,7 @@ use crate::desktop_info::DesktopExtras;
 use crate::eq_widget::{
     EqCurvePreset, PresetCategory, eq_graph_widget, interactive_seek_slider, preamp_slider,
 };
+use crate::lyrics_hud::active_lyric_index;
 use crate::sekai::{
     SekaiPalette, sekai_card, sekai_chip_pill, sekai_compass, sekai_diamond, sekai_glossy_tile,
     sekai_month_diamonds, sekai_pill_btn, sekai_plate as sekai_hero_plate, sekai_segment_switch,
@@ -22,8 +23,9 @@ use iced::{
 use std::collections::HashMap;
 use std::time::Instant;
 use wibu_proto::{
-    AudioSnapshot, LaptopStatus, NiriSnapshot, NotificationSnapshot, PrivacySnapshot,
-    SmartModeSnapshot, ThemePalette, TrayMenuEntry, TraySnapshot, UpdatesSnapshot,
+    AudioSnapshot, LaptopStatus, LyricsSnapshot, NiriSnapshot, NotificationSnapshot,
+    PrivacySnapshot, SmartModeSnapshot, ThemePalette, TrayMenuEntry, TraySnapshot,
+    UpdatesSnapshot,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -84,6 +86,11 @@ pub enum ViewAction {
     MediaOpenEasyEffects,
     MediaToggleAutoEq,
     MediaBindAutoEqCurrent,
+    MediaToggleLyrics,
+    MediaLyricsRefresh,
+    MediaLyricsNudge(i32),
+    MediaToggleFloatingLyrics,
+    MediaRecognizeSong,
     ToggleMic,
     CyclePowerMode,
     ToggleBarPopup(BarPopup),
@@ -932,6 +939,11 @@ pub struct BarViewArgs<'a> {
     pub updates: &'a UpdatesSnapshot,
     pub bar_show_updates: bool,
     pub bar_style: &'a str,
+    pub lyrics: &'a LyricsSnapshot,
+    pub media_pos_ms: i64,
+    pub media_lyrics_open: bool,
+    pub floating_lyrics_on: bool,
+    pub shazam_busy: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1133,13 +1145,57 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                 ..Default::default()
             });
 
+            let shazam_busy = args.shazam_busy;
+            let shazam_btn = button(
+                container(
+                    row![
+                        ms_icon_box(
+                            "\u{E428}",
+                            13.0,
+                            if shazam_busy { c.on_accent } else { c.accent_mint },
+                            13.0,
+                            13.0,
+                        ),
+                        text(if shazam_busy { "Listen..." } else { "Shazam" })
+                            .font(BOLD_FONT)
+                            .size(9.8)
+                            .color(if shazam_busy { c.on_accent } else { c.ink })
+                            .wrapping(text::Wrapping::None),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 8])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(if shazam_busy {
+                        c.accent_mint
+                    } else {
+                        c.surface_hover
+                    })),
+                    border: Border {
+                        color: if shazam_busy {
+                            c.ring_white
+                        } else {
+                            Color { a: 0.45, ..c.surface_divider }
+                        },
+                        width: 1.2,
+                        radius: 9.0.into(),
+                    },
+                    ..Default::default()
+                }),
+            )
+            .padding(0)
+            .style(|_, _| button::Style::default())
+            .on_press(map_msg(ViewAction::MediaRecognizeSong));
+
             let top_strip = row![
                 source_badge,
                 players_dots,
                 Space::new().width(Length::Fill),
+                shazam_btn,
                 hifi_badge,
             ]
-            .spacing(7)
+            .spacing(6)
             .align_y(Alignment::Center);
 
             // Framed album art (double white+dark rim + shadow)
@@ -1434,8 +1490,39 @@ fn build_bar_popup<'a, M: Clone + 'a>(
             .style(|_, _| button::Style::default())
             .on_press(map_msg(ViewAction::MediaToggleEq));
 
-            let dsp_strip = row![bypass_pill, preset_chip]
-                .spacing(8)
+            let lyrics_open = args.media_lyrics_open;
+            let lyrics_btn = container(sekai_pill_btn(
+                row![
+                    ms_icon_box(
+                        "\u{E05F}",
+                        14.0,
+                        if lyrics_open { c.on_accent } else { c.ring_white },
+                        15.0,
+                        15.0,
+                    ),
+                    text("Lirik")
+                        .font(BOLD_FONT)
+                        .size(10.5)
+                        .color(if lyrics_open { c.on_accent } else { c.ring_white })
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into(),
+                if lyrics_open {
+                    v_grad(c.accent_mint, c.accent_cyan)
+                } else {
+                    Background::Color(c.chip_fill)
+                },
+                11.0,
+                [5, 8],
+                c,
+                map_msg(ViewAction::MediaToggleLyrics),
+            ))
+            .width(74);
+
+            let dsp_strip = row![bypass_pill, preset_chip, lyrics_btn]
+                .spacing(7)
                 .align_y(Alignment::Center);
 
             let mut main_col = column![top_strip, plate, prog_row, controls, dsp_strip].spacing(10);
@@ -1883,9 +1970,218 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                 };
 
                 main_col = main_col.push(eq_tabs).push(studio_body);
+            } else if args.media_lyrics_open {
+                let lyr = args.lyrics;
+                let float_on = args.floating_lyrics_on;
+
+                let src_lbl = if lyr.state == "loading" {
+                    "LOADING".to_string()
+                } else if lyr.state == "instrumental" {
+                    "INSTRUMENTAL".to_string()
+                } else if !lyr.source.is_empty() {
+                    lyr.source.to_ascii_uppercase()
+                } else {
+                    "LYRICS".to_string()
+                };
+
+                let mini_btn = |lbl: String, active: bool, msg: ViewAction| {
+                    button(
+                        text(lbl)
+                            .font(BOLD_FONT)
+                            .size(9.5)
+                            .color(if active { c.on_accent } else { c.ink })
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding([4, 7])
+                    .on_press(map_msg(msg))
+                    .style(move |_, st| {
+                        let hov = matches!(st, button::Status::Hovered);
+                        button::Style {
+                            background: Some(Background::Color(if active {
+                                c.accent_mint
+                            } else if hov {
+                                mix_col(c.chip_fill, c.accent_cyan, 0.24)
+                            } else {
+                                c.chip_fill
+                            })),
+                            border: Border {
+                                color: if active { c.ring_white } else { c.surface_divider },
+                                width: 1.1,
+                                radius: 8.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    })
+                };
+
+                let lyr_toolbar = row![
+                    container(
+                        text(src_lbl)
+                            .font(BOLD_FONT)
+                            .size(9.0)
+                            .color(c.on_accent)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding([3, 7])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c.accent_cyan)),
+                        border: Border {
+                            radius: 7.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                    Space::new().width(Length::Fill),
+                    mini_btn("-0.25s".into(), false, ViewAction::MediaLyricsNudge(-250)),
+                    text(format!("{:+}ms", lyr.offset_ms))
+                        .font(BOLD_FONT)
+                        .size(9.5)
+                        .color(c.ink_sub),
+                    mini_btn("+0.25s".into(), false, ViewAction::MediaLyricsNudge(250)),
+                    mini_btn(
+                        if float_on { "Float ON".into() } else { "Float".into() },
+                        float_on,
+                        ViewAction::MediaToggleFloatingLyrics,
+                    ),
+                    button(ms_icon_box("\u{E5D5}", 14.0, c.ink, 15.0, 15.0))
+                        .padding([4, 5])
+                        .on_press(map_msg(ViewAction::MediaLyricsRefresh))
+                        .style(move |_, _| button::Style {
+                            background: Some(Background::Color(c.chip_fill)),
+                            border: Border {
+                                color: c.surface_divider,
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center);
+
+                let lyr_body: Element<'a, M> = if ex.media_title.trim().is_empty() {
+                    container(
+                        text("Putar lagu terlebih dulu untuk mencari lirik sinkron")
+                            .size(11.5)
+                            .color(c.ink_sub),
+                    )
+                    .width(Length::Fill)
+                    .height(168.0)
+                    .center_x(Length::Fill)
+                    .center_y(168.0)
+                    .into()
+                } else if lyr.state == "loading" {
+                    container(
+                        text("Mencari lirik sinkron (LRCLIB · NetEase)...")
+                            .font(BOLD_FONT)
+                            .size(12.0)
+                            .color(c.accent_mint),
+                    )
+                    .width(Length::Fill)
+                    .height(168.0)
+                    .center_x(Length::Fill)
+                    .center_y(168.0)
+                    .into()
+                } else if lyr.state == "instrumental" {
+                    container(
+                        text("♪  Trek Instrumental  ♪")
+                            .font(BOLD_FONT)
+                            .size(14.5)
+                            .color(c.accent_mint),
+                    )
+                    .width(Length::Fill)
+                    .height(168.0)
+                    .center_x(Length::Fill)
+                    .center_y(168.0)
+                    .into()
+                } else if lyr.synced && !lyr.lines.is_empty() {
+                    let act_idx = active_lyric_index(&lyr.lines, args.media_pos_ms);
+                    let center = act_idx.unwrap_or(0);
+                    let start = center.saturating_sub(2);
+                    let end = (start + 7).min(lyr.lines.len());
+                    let mut col = column![].spacing(5).width(Length::Fill);
+                    for (idx, line) in lyr.lines[start..end].iter().enumerate() {
+                        let real_idx = start + idx;
+                        let is_cur = act_idx == Some(real_idx);
+                        let line_el = container(
+                            text(line.text.as_str())
+                                .font(BOLD_FONT)
+                                .size(if is_cur { 13.0 } else { 11.2 })
+                                .color(if is_cur { c.on_accent } else { c.ink_sub }),
+                        )
+                        .width(Length::Fill)
+                        .padding(if is_cur { [6, 10] } else { [2, 10] })
+                        .style(move |_| container::Style {
+                            background: if is_cur {
+                                Some(v_grad(c.accent_mint, c.accent_cyan))
+                            } else {
+                                None
+                            },
+                            border: Border {
+                                color: if is_cur { c.ring_white } else { Color::TRANSPARENT },
+                                width: if is_cur { 1.3 } else { 0.0 },
+                                radius: 9.0.into(),
+                            },
+                            ..Default::default()
+                        });
+                        col = col.push(line_el);
+                    }
+                    container(col)
+                        .width(Length::Fill)
+                        .height(186.0)
+                        .padding([6, 4])
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c.surface_hover)),
+                            border: Border {
+                                color: Color { a: 0.35, ..c.surface_divider },
+                                width: 1.1,
+                                radius: 12.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .into()
+                } else if !lyr.lines.is_empty() {
+                    let mut pcol = column![].spacing(4).width(Length::Fill);
+                    for line in &lyr.lines {
+                        pcol = pcol.push(
+                            text(line.text.as_str())
+                                .size(11.5)
+                                .color(c.ink),
+                        );
+                    }
+                    scrollable(container(pcol).padding([8, 10]).width(Length::Fill))
+                        .direction(scrollable::Direction::Vertical(
+                            scrollable::Scrollbar::hidden(),
+                        ))
+                        .height(186.0)
+                        .into()
+                } else {
+                    container(
+                        column![
+                            text("Lirik belum ditemukan untuk lagu ini")
+                                .font(BOLD_FONT)
+                                .size(11.5)
+                                .color(c.ink_sub),
+                            mini_btn("Cari Ulang".into(), true, ViewAction::MediaLyricsRefresh),
+                        ]
+                        .spacing(8)
+                        .align_x(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .height(168.0)
+                    .center_x(Length::Fill)
+                    .center_y(168.0)
+                    .into()
+                };
+
+                main_col = main_col.push(lyr_toolbar).push(lyr_body);
             }
 
-            let card_w = if args.media_eq_open { 424.0 } else { 382.0 };
+            let card_w = if args.media_eq_open || args.media_lyrics_open {
+                424.0
+            } else {
+                382.0
+            };
             let card = mouse_area(sekai_card(main_col.into(), card_w, 14, c))
                 .on_press(map_msg(ViewAction::Noop));
             Some(

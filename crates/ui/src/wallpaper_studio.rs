@@ -1,24 +1,29 @@
-//! Native Wallpaper & Matugen Theme Studio (`wibu-ctl ui wallpapers` / Top Bar / Hub).
-//! Dark-Enamel SekaiPop overlay with cached PNG thumbnails, 7 Matugen schemes, contrast presets,
-//! live 6-swatch palette bar, and optional Wallpaper-Synced RGB Keyboard toggle.
+//! Native Wallpaper & Theme Studio (`wibu-ctl ui wallpapers [wallhaven|themes]`).
+//! 3-Tab Dark-Enamel SekaiPop Studio:
+//! - `Lokal`: cached PNG gallery, Random, 7 Matugen schemes, 4 contrast levels, RGB keyboard sync.
+//! - `Wallhaven`: online Wallhaven.cc SFW browser with search, sort, categories, pagination & 1-click download + apply.
+//! - `Tema`: 6 Project SEKAI Unit Themes + Wallpaper (Matugen) + Monochrome + Custom 5-Swatch + Dark/Darker/Light modes + App Sync (Vesktop/Zed/Alacritty/Fish).
 
 use crate::anim::{ease_in_cubic, ease_out_back};
 use crate::sekai::{
     BOLD_FONT, MED_FONT, MS_FONT, SekaiPalette, mix_col, sekai_card, sekai_chip_pill,
-    sekai_diamond, sekai_pill_btn, sekai_plate, sticker_text,
+    sekai_diamond, sekai_pill_btn, sekai_plate, sekai_segment_switch, sticker_text,
 };
 use crate::theme::hex_color;
 use iced::widget::{
     Space, button, column, container, float, image, mouse_area, row, scrollable, stack, text,
+    text_input,
 };
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Vector};
 use std::collections::HashMap;
 use std::time::Instant;
-use wibu_proto::{ThemePalette, WallpaperStudioSnapshot};
+use wibu_proto::{ThemePalette, WallhavenSearchResult, WallpaperStudioSnapshot};
 
 const OPEN_SECS: f32 = 0.28;
 const CLOSE_SECS: f32 = 0.20;
-const CARD_W: f32 = 640.0;
+const CARD_W: f32 = 668.0;
+
+pub const WALLHAVEN_SEARCH_ID: &str = "wibu-wallhaven-search";
 
 pub const MATUGEN_SCHEMES: &[(&str, &str)] = &[
     ("scheme-tonal-spot", "Tonal"),
@@ -37,6 +42,105 @@ pub const CONTRAST_LEVELS: &[(f32, &str)] = &[
     (0.80, "Max"),
 ];
 
+pub const WALLHAVEN_SORTS: &[(&str, &str)] = &[
+    ("toplist", "Toplist"),
+    ("hot", "Hot"),
+    ("random", "Random"),
+    ("date_added", "Terbaru"),
+];
+
+pub const WALLHAVEN_CATS: &[(&str, &str)] = &[
+    ("all", "All"),
+    ("anime", "Anime"),
+    ("general", "General"),
+];
+
+pub const THEME_MODES: &[(&str, &str)] = &[
+    ("dark", "Dark"),
+    ("darker", "Darker"),
+    ("light", "Light"),
+];
+
+struct PresetMeta {
+    id: &'static str,
+    name: &'static str,
+    tagline: &'static str,
+    dots: [&'static str; 3],
+}
+
+const THEME_PRESETS: &[PresetMeta] = &[
+    PresetMeta {
+        id: "matugen",
+        name: "Wallpaper",
+        tagline: "Matugen Auto",
+        dots: ["#007f78", "#80d5d3", "#a5e6a5"],
+    },
+    PresetMeta {
+        id: "vs",
+        name: "Virtual Singer",
+        tagline: "Miku Mint",
+        dots: ["#007f78", "#50c8b4", "#33ccbb"],
+    },
+    PresetMeta {
+        id: "leoneed",
+        name: "Leo/need",
+        tagline: "Starlight Blue",
+        dots: ["#26386e", "#6699ee", "#4455dd"],
+    },
+    PresetMeta {
+        id: "mmj",
+        name: "MORE MORE JUMP!",
+        tagline: "Clover Mint",
+        dots: ["#2d6b47", "#7ee081", "#66cc66"],
+    },
+    PresetMeta {
+        id: "vbs",
+        name: "Vivid BAD SQUAD",
+        tagline: "Street Crimson",
+        dots: ["#7a2244", "#ff6699", "#ee1166"],
+    },
+    PresetMeta {
+        id: "wxs",
+        name: "Wonderlands×Show",
+        tagline: "Carnival Gold",
+        dots: ["#8a4c14", "#ffbb44", "#ff9900"],
+    },
+    PresetMeta {
+        id: "nightcord",
+        name: "Nightcord at 25:00",
+        tagline: "Indigo 25:00",
+        dots: ["#4a326b", "#b288ee", "#884499"],
+    },
+    PresetMeta {
+        id: "mono",
+        name: "Monochrome",
+        tagline: "Noir Minimal",
+        dots: ["#444444", "#f0f0f0", "#bdbdbd"],
+    },
+    PresetMeta {
+        id: "custom",
+        name: "Custom 5-Swatch",
+        tagline: "Palet Bebas",
+        dots: ["#107c7c", "#7ee0d8", "#f7a4c2"],
+    },
+];
+
+pub const CUSTOM_PALETTE_SHUFFLES: &[&[&str]] = &[
+    &["#1e3a5f", "#7cd4fd", "#38bdf8", "#f472b6", "#0b192c"],
+    &["#4c1d95", "#c4b5fd", "#a78bfa", "#34d399", "#170c2e"],
+    &["#7c2d12", "#fdba74", "#fb923c", "#fde047", "#230e07"],
+    &["#065f46", "#6ee7b7", "#10b981", "#f9a8d4", "#042118"],
+    &["#831843", "#f9a8d4", "#ec4899", "#67e8f9", "#280817"],
+    &["#312e81", "#a5b4fc", "#818cf8", "#fb7185", "#0f0e29"],
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WallStudioTab {
+    Local,
+    Wallhaven,
+    Themes,
+}
+
 #[derive(Debug, Clone)]
 pub enum WallStudioMsg {
     Noop,
@@ -47,12 +151,36 @@ pub enum WallStudioMsg {
     SetScheme(String),
     SetContrast(f32),
     ToggleRgbSync,
+    SetTab(WallStudioTab),
+    WallhavenQueryChanged(String),
+    WallhavenSubmit,
+    WallhavenSetSort(String),
+    WallhavenSetCategory(String),
+    WallhavenPage(u32),
+    WallhavenDownload { id: String, url: String },
+    SetThemePreset(String),
+    SetThemeMode(String),
+    ShuffleCustomPalette,
+    SyncAllApps,
 }
 
 pub struct WallpaperStudioState {
+    pub tab: WallStudioTab,
     pub snapshot: WallpaperStudioSnapshot,
     pub busy: bool,
+    pub status_override: Option<String>,
+    pub wallhaven_query: String,
+    pub wallhaven_sort: String,
+    pub wallhaven_category: String,
+    pub wallhaven_page: u32,
+    pub wallhaven_busy: bool,
+    pub wallhaven: WallhavenSearchResult,
+    pub theme_preset: String,
+    pub theme_mode: String,
+    pub custom_palette: Vec<String>,
+    pub custom_shuffle_idx: usize,
     thumbs: HashMap<String, image::Handle>,
+    wh_thumbs: HashMap<String, image::Handle>,
     open_started: Option<Instant>,
     close_started: Option<Instant>,
     pub progress: f32,
@@ -67,12 +195,45 @@ impl Default for WallpaperStudioState {
 impl WallpaperStudioState {
     pub fn new() -> Self {
         Self {
+            tab: WallStudioTab::Local,
             snapshot: WallpaperStudioSnapshot::default(),
             busy: false,
+            status_override: None,
+            wallhaven_query: String::new(),
+            wallhaven_sort: "toplist".into(),
+            wallhaven_category: "all".into(),
+            wallhaven_page: 1,
+            wallhaven_busy: false,
+            wallhaven: WallhavenSearchResult::default(),
+            theme_preset: "matugen".into(),
+            theme_mode: "dark".into(),
+            custom_palette: CUSTOM_PALETTE_SHUFFLES[0]
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            custom_shuffle_idx: 0,
             thumbs: HashMap::new(),
+            wh_thumbs: HashMap::new(),
             open_started: None,
             close_started: None,
             progress: 0.0,
+        }
+    }
+
+    pub fn sync_from_config(
+        &mut self,
+        preset: &str,
+        mode: &str,
+        custom_palette: &[String],
+    ) {
+        if !preset.is_empty() {
+            self.theme_preset = preset.to_string();
+        }
+        if !mode.is_empty() {
+            self.theme_mode = mode.to_string();
+        }
+        if custom_palette.len() >= 5 {
+            self.custom_palette = custom_palette[..5].to_vec();
         }
     }
 
@@ -129,6 +290,7 @@ impl WallpaperStudioState {
 
     pub fn free_thumbs(&mut self) {
         self.thumbs.clear();
+        self.wh_thumbs.clear();
     }
 
     pub fn set_snapshot(&mut self, snap: WallpaperStudioSnapshot) {
@@ -145,6 +307,31 @@ impl WallpaperStudioState {
         self.thumbs = next;
         self.snapshot = snap;
         self.busy = false;
+    }
+
+    pub fn set_wallhaven(&mut self, res: WallhavenSearchResult) {
+        let mut next = HashMap::new();
+        for item in &res.items {
+            if let Some(tp) = &item.thumb_path {
+                if let Some(old) = self.wh_thumbs.remove(tp) {
+                    next.insert(tp.clone(), old);
+                } else if std::path::Path::new(tp).is_file() {
+                    next.insert(tp.clone(), image::Handle::from_path(tp));
+                }
+            }
+        }
+        self.wh_thumbs = next;
+        self.wallhaven_page = res.page.max(1);
+        self.wallhaven = res;
+        self.wallhaven_busy = false;
+    }
+
+    fn active_preset_label(&self) -> &'static str {
+        THEME_PRESETS
+            .iter()
+            .find(|p| p.id == self.theme_preset)
+            .map(|p| p.name)
+            .unwrap_or("Matugen")
     }
 
     pub fn view<'a>(&'a self, palette: &ThemePalette) -> Element<'a, WallStudioMsg> {
@@ -165,29 +352,81 @@ impl WallpaperStudioState {
             .width(34.0)
         };
 
-        let rand_pill = container(sekai_pill_btn(
-            row![
-                text("\u{e043}")
-                    .font(MS_FONT)
-                    .size(14.0)
-                    .color(c.on_accent),
-                text("RANDOM")
-                    .font(BOLD_FONT)
-                    .size(10.0)
-                    .color(c.on_accent),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center)
+        let cta_pill: Element<'a, WallStudioMsg> = match self.tab {
+            WallStudioTab::Local => container(sekai_pill_btn(
+                row![
+                    text("\u{e043}")
+                        .font(MS_FONT)
+                        .size(14.0)
+                        .color(c.on_accent),
+                    text("RANDOM")
+                        .font(BOLD_FONT)
+                        .size(10.0)
+                        .color(c.on_accent),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into(),
+                Background::Color(c.accent_mint),
+                11.0,
+                [5, 10],
+                c,
+                WallStudioMsg::Random,
+            ))
+            .width(Length::Shrink)
             .into(),
-            Background::Color(c.accent_mint),
-            11.0,
-            [5, 10],
-            c,
-            WallStudioMsg::Random,
-        ))
-        .width(Length::Shrink);
+            WallStudioTab::Wallhaven => container(sekai_pill_btn(
+                row![
+                    text("\u{e8b6}")
+                        .font(MS_FONT)
+                        .size(14.0)
+                        .color(c.on_accent),
+                    text(if self.wallhaven_busy { "LOADING" } else { "CARI" })
+                        .font(BOLD_FONT)
+                        .size(10.0)
+                        .color(c.on_accent),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into(),
+                Background::Color(c.accent_mint),
+                11.0,
+                [5, 10],
+                c,
+                WallStudioMsg::WallhavenSubmit,
+            ))
+            .width(Length::Shrink)
+            .into(),
+            WallStudioTab::Themes => container(sekai_pill_btn(
+                row![
+                    text("\u{e627}")
+                        .font(MS_FONT)
+                        .size(14.0)
+                        .color(c.on_accent),
+                    text("SYNC APPS")
+                        .font(BOLD_FONT)
+                        .size(10.0)
+                        .color(c.on_accent),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into(),
+                Background::Color(c.accent_mint),
+                11.0,
+                [5, 10],
+                c,
+                WallStudioMsg::SyncAllApps,
+            ))
+            .width(Length::Shrink)
+            .into(),
+        };
 
-        let count_lbl = format!("{} walls", self.snapshot.items.len());
+        let hero_lbl = match self.tab {
+            WallStudioTab::Local => format!("{} walls", self.snapshot.items.len()),
+            WallStudioTab::Wallhaven => "Wallhaven.cc".into(),
+            WallStudioTab::Themes => self.active_preset_label().to_string(),
+        };
+
         let header = sekai_plate(
             row![
                 column![
@@ -201,9 +440,9 @@ impl WallpaperStudioState {
                     .spacing(6)
                     .align_y(Alignment::Center),
                     sticker_text(
-                        count_lbl,
-                        22.0,
-                        150.0,
+                        hero_lbl,
+                        21.0,
+                        260.0,
                         32.0,
                         c.number_fill,
                         c.ring_white,
@@ -213,7 +452,7 @@ impl WallpaperStudioState {
                 ]
                 .spacing(1),
                 Space::new().width(Length::Fill),
-                rand_pill,
+                cta_pill,
                 icon_btn("\u{e5d5}", c.ring_white, WallStudioMsg::Refresh),
                 icon_btn("\u{e5cd}", c.ring_white, WallStudioMsg::Close),
             ]
@@ -228,7 +467,102 @@ impl WallpaperStudioState {
             c,
         );
 
-        // Wallpaper Gallery Grid (3 columns, scrollbar hidden)
+        let tabs = sekai_segment_switch(
+            vec![
+                (
+                    "Lokal",
+                    self.tab == WallStudioTab::Local,
+                    WallStudioMsg::SetTab(WallStudioTab::Local),
+                ),
+                (
+                    "Wallhaven",
+                    self.tab == WallStudioTab::Wallhaven,
+                    WallStudioMsg::SetTab(WallStudioTab::Wallhaven),
+                ),
+                (
+                    "Tema & Unit",
+                    self.tab == WallStudioTab::Themes,
+                    WallStudioMsg::SetTab(WallStudioTab::Themes),
+                ),
+            ],
+            c,
+        );
+
+        let body: Element<'a, WallStudioMsg> = match self.tab {
+            WallStudioTab::Local => self.view_local(palette, c),
+            WallStudioTab::Wallhaven => self.view_wallhaven(c),
+            WallStudioTab::Themes => self.view_themes(palette, c),
+        };
+
+        let default_status = match self.tab {
+            WallStudioTab::Local => {
+                if self.busy {
+                    "Menerapkan wallpaper & menyinkronkan palet Matugen..."
+                } else {
+                    "Klik wallpaper untuk terapkan via skwd-wall + Matugen · Esc: Tutup"
+                }
+            }
+            WallStudioTab::Wallhaven => {
+                if self.wallhaven_busy {
+                    "Mengambil hasil & thumbnail dari Wallhaven.cc..."
+                } else if self.busy {
+                    "Mengunduh wallpaper full-res & menerapkan..."
+                } else {
+                    "Klik kartu untuk unduh ke ~/Pictures/Wallpapers & langsung pakai · SFW"
+                }
+            }
+            WallStudioTab::Themes => {
+                if self.busy {
+                    "Menyinkronkan palet tema ke Shell, Vesktop, Zed, Alacritty & Fish..."
+                } else {
+                    "Pilih Unit Project SEKAI / Matugen / Custom & mode Dark / Darker / Light"
+                }
+            }
+        };
+        let status_txt = self.status_override.as_deref().unwrap_or(default_status);
+
+        let footer = row![
+            sekai_diamond(6.0, c.accent_mint, Color::TRANSPARENT),
+            text(status_txt).font(MED_FONT).size(10.5).color(c.ink_sub),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let card = sekai_card(
+            column![header, tabs, body, footer].spacing(10).into(),
+            CARD_W,
+            14,
+            c,
+        );
+
+        let dismiss_bg = mouse_area(
+            container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| {
+                container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, dim_a))),
+                    ..Default::default()
+                }
+            }),
+        )
+        .on_press(WallStudioMsg::Close)
+        .on_right_press(WallStudioMsg::Close);
+
+        let fg = float(
+            container(mouse_area(card).on_press(WallStudioMsg::Noop))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .padding(Padding::from(16)),
+        )
+        .translate(move |_, _| Vector::new(0.0, y_off));
+
+        stack![dismiss_bg, fg]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn view_local<'a>(&'a self, palette: &ThemePalette, c: SekaiPalette) -> Element<'a, WallStudioMsg> {
         let gallery: Element<'a, WallStudioMsg> = if self.snapshot.items.is_empty() {
             container(
                 column![
@@ -309,29 +643,26 @@ impl WallpaperStudioState {
                         ));
                     }
 
-                    let preview_box = container(stack![
-                        thumb_el,
-                        container(badges).padding(5),
-                    ])
-                    .width(Length::Fill)
-                    .height(104.0)
-                    .clip(true)
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(c.chip_fill)),
-                        border: Border {
-                            color: if active {
-                                c.accent_mint
-                            } else {
-                                Color {
-                                    a: 0.45,
-                                    ..c.surface_divider
-                                }
+                    let preview_box = container(stack![thumb_el, container(badges).padding(5)])
+                        .width(Length::Fill)
+                        .height(104.0)
+                        .clip(true)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c.chip_fill)),
+                            border: Border {
+                                color: if active {
+                                    c.accent_mint
+                                } else {
+                                    Color {
+                                        a: 0.45,
+                                        ..c.surface_divider
+                                    }
+                                },
+                                width: if active { 2.2 } else { 1.2 },
+                                radius: 11.0.into(),
                             },
-                            width: if active { 2.2 } else { 1.2 },
-                            radius: 11.0.into(),
-                        },
-                        ..Default::default()
-                    });
+                            ..Default::default()
+                        });
 
                     let short_name: String = ent.name.chars().take(20).collect();
                     let tile = button(
@@ -383,7 +714,7 @@ impl WallpaperStudioState {
             let gallery_h = if self.snapshot.items.len() <= 3 {
                 148.0
             } else {
-                276.0
+                268.0
             };
             scrollable(grid)
                 .direction(scrollable::Direction::Vertical(
@@ -394,7 +725,6 @@ impl WallpaperStudioState {
                 .into()
         };
 
-        // Matugen Palette Swatch Preview + Scheme Switcher + Contrast + RGB Keyboard Sync
         let swatches = [
             ("PRI", hex_color(&palette.primary)),
             ("ACC", hex_color(&palette.light_accent)),
@@ -412,36 +742,7 @@ impl WallpaperStudioState {
         .spacing(6)
         .align_y(Alignment::Center);
         for (lbl, col) in swatches {
-            swatch_row = swatch_row.push(
-                container(
-                    row![
-                        container(Space::new().width(10.0).height(10.0)).style(move |_| {
-                            container::Style {
-                                background: Some(Background::Color(col)),
-                                border: Border {
-                                    color: c.ring_white,
-                                    width: 1.0,
-                                    radius: 5.0.into(),
-                                },
-                                ..Default::default()
-                            }
-                        }),
-                        text(lbl).font(BOLD_FONT).size(8.5).color(c.ink),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .padding([3, 7])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(c.chip_fill)),
-                    border: Border {
-                        color: c.surface_divider,
-                        width: 1.0,
-                        radius: 8.0.into(),
-                    },
-                    ..Default::default()
-                }),
-            );
+            swatch_row = swatch_row.push(swatch_badge(lbl, col, c));
         }
 
         let mut scheme_row = row![].spacing(5).width(Length::Fill);
@@ -467,12 +768,16 @@ impl WallpaperStudioState {
                         background: Some(Background::Color(if active {
                             c.accent_mint
                         } else if hov {
-                            mix_col(c.chip_fill, c.accent_cyan, 0.24)
+                            mix_col(c.surface_tile, c.accent_cyan, 0.24)
                         } else {
-                            c.chip_fill
+                            c.surface_tile
                         })),
                         border: Border {
-                            color: if active { c.ring_white } else { c.surface_divider },
+                            color: if active {
+                                c.line
+                            } else {
+                                c.surface_divider
+                            },
                             width: if active { 1.5 } else { 1.0 },
                             radius: 9.0.into(),
                         },
@@ -505,10 +810,14 @@ impl WallpaperStudioState {
                     background: Some(Background::Color(if active {
                         c.accent_cyan
                     } else {
-                        c.chip_fill
+                        c.surface_tile
                     })),
                     border: Border {
-                        color: if active { c.ring_white } else { c.surface_divider },
+                        color: if active {
+                            c.line
+                        } else {
+                            c.surface_divider
+                        },
                         width: 1.0,
                         radius: 8.0.into(),
                     },
@@ -526,7 +835,7 @@ impl WallpaperStudioState {
                         text("\u{e312}")
                             .font(MS_FONT)
                             .size(14.0)
-                            .color(if rgb_on { c.on_accent } else { c.accent_mint }),
+                            .color(if rgb_on { c.on_accent } else { c.ink }),
                         text(if rgb_on { "RGB SYNC ON" } else { "RGB SYNC OFF" })
                             .font(BOLD_FONT)
                             .size(9.5)
@@ -538,9 +847,17 @@ impl WallpaperStudioState {
                 .padding([5, 10])
                 .on_press(WallStudioMsg::ToggleRgbSync)
                 .style(move |_, _| button::Style {
-                    background: Some(Background::Color(if rgb_on { c.green } else { c.chip_fill })),
+                    background: Some(Background::Color(if rgb_on {
+                        c.green
+                    } else {
+                        c.surface_tile
+                    })),
                     border: Border {
-                        color: if rgb_on { c.ring_white } else { c.surface_divider },
+                        color: if rgb_on {
+                            c.line
+                        } else {
+                            c.surface_divider
+                        },
                         width: 1.2,
                         radius: 9.0.into(),
                     },
@@ -564,51 +881,569 @@ impl WallpaperStudioState {
                 ..Default::default()
             });
 
-        let status_txt = if self.busy {
-            "Menerapkan wallpaper & menyinkronkan palet Matugen..."
+        column![gallery, style_deck].spacing(10).into()
+    }
+
+    fn view_wallhaven<'a>(&'a self, c: SekaiPalette) -> Element<'a, WallStudioMsg> {
+        let search_input = text_input(
+            "Cari Wallhaven (misal: anime, vocaloid, cyberpunk, landscape)...",
+            &self.wallhaven_query,
+        )
+        .id(WALLHAVEN_SEARCH_ID)
+        .on_input(WallStudioMsg::WallhavenQueryChanged)
+        .on_submit(WallStudioMsg::WallhavenSubmit)
+        .padding([7, 12])
+        .size(12.0)
+        .style(move |_, _| text_input::Style {
+            background: Background::Color(c.surface_tile),
+            border: Border {
+                color: c.accent_mint,
+                width: 1.4,
+                radius: 11.0.into(),
+            },
+            icon: c.accent_mint,
+            placeholder: c.ink_sub,
+            value: c.ink,
+            selection: Color {
+                a: 0.35,
+                ..c.accent_cyan
+            },
+        });
+
+        let mut filter_row = row![].spacing(5).align_y(Alignment::Center);
+        for &(key, lbl) in WALLHAVEN_SORTS {
+            let act = self.wallhaven_sort == key;
+            filter_row = filter_row.push(chip_toggle(
+                lbl,
+                act,
+                c,
+                WallStudioMsg::WallhavenSetSort(key.to_string()),
+            ));
+        }
+        filter_row = filter_row.push(Space::new().width(Length::Fill));
+        for &(key, lbl) in WALLHAVEN_CATS {
+            let act = self.wallhaven_category == key;
+            filter_row = filter_row.push(chip_toggle(
+                lbl,
+                act,
+                c,
+                WallStudioMsg::WallhavenSetCategory(key.to_string()),
+            ));
+        }
+
+        let grid_el: Element<'a, WallStudioMsg> = if self.wallhaven_busy && self.wallhaven.items.is_empty()
+        {
+            container(
+                column![
+                    text("\u{e8b6}")
+                        .font(MS_FONT)
+                        .size(34.0)
+                        .color(c.accent_mint),
+                    text("Memuat galeri Wallhaven.cc...")
+                        .font(MED_FONT)
+                        .size(12.5)
+                        .color(c.ink_sub),
+                ]
+                .spacing(8)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(292.0)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into()
+        } else if !self.wallhaven.error.is_empty() && self.wallhaven.items.is_empty() {
+            container(
+                column![
+                    text("\u{e2c1}")
+                        .font(MS_FONT)
+                        .size(34.0)
+                        .color(c.coral),
+                    text(self.wallhaven.error.as_str())
+                        .font(MED_FONT)
+                        .size(12.0)
+                        .color(c.ink_sub),
+                ]
+                .spacing(8)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(292.0)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into()
+        } else if self.wallhaven.items.is_empty() {
+            container(
+                column![
+                    text("\u{e3f4}")
+                        .font(MS_FONT)
+                        .size(34.0)
+                        .color(c.accent_mint),
+                    text("Tidak ada hasil Wallhaven. Coba kata kunci lain atau tekan CARI.")
+                        .font(MED_FONT)
+                        .size(12.0)
+                        .color(c.ink_sub),
+                ]
+                .spacing(8)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(292.0)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into()
         } else {
-            "Klik wallpaper untuk terapkan via skwd-wall + Matugen · Esc: Tutup"
+            let mut grid = column![].spacing(10);
+            for chunk in self.wallhaven.items.chunks(3) {
+                let mut r = row![].spacing(10).width(Length::Fill);
+                for item in chunk {
+                    let saved = item.downloaded;
+                    let thumb_el: Element<'a, WallStudioMsg> = if let Some(tp) = &item.thumb_path
+                        && let Some(h) = self.wh_thumbs.get(tp)
+                    {
+                        image(h.clone())
+                            .width(Length::Fill)
+                            .height(104.0)
+                            .content_fit(ContentFit::Cover)
+                            .into()
+                    } else {
+                        container(
+                            text("\u{e3f4}")
+                                .font(MS_FONT)
+                                .size(28.0)
+                                .color(c.accent_mint),
+                        )
+                        .width(Length::Fill)
+                        .height(104.0)
+                        .center_x(Length::Fill)
+                        .center_y(104.0)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c.chip_fill)),
+                            ..Default::default()
+                        })
+                        .into()
+                    };
+
+                    let mut badges = row![].spacing(4);
+                    if !item.resolution.is_empty() {
+                        badges = badges.push(sekai_chip_pill(
+                            text(item.resolution.as_str())
+                                .font(BOLD_FONT)
+                                .size(8.2)
+                                .color(c.ring_white)
+                                .into(),
+                            Background::Color(Color { a: 0.88, ..c.chip_fill }),
+                            7.0,
+                            [2, 5],
+                            c,
+                        ));
+                    }
+                    if saved {
+                        badges = badges.push(sekai_chip_pill(
+                            text("SAVED")
+                                .font(BOLD_FONT)
+                                .size(8.2)
+                                .color(c.on_accent)
+                                .into(),
+                            Background::Color(c.green),
+                            7.0,
+                            [2, 5],
+                            c,
+                        ));
+                    }
+
+                    let preview_box = container(stack![thumb_el, container(badges).padding(5)])
+                        .width(Length::Fill)
+                        .height(104.0)
+                        .clip(true)
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c.chip_fill)),
+                            border: Border {
+                                color: if saved {
+                                    c.green
+                                } else {
+                                    Color {
+                                        a: 0.45,
+                                        ..c.surface_divider
+                                    }
+                                },
+                                width: if saved { 1.8 } else { 1.2 },
+                                radius: 11.0.into(),
+                            },
+                            ..Default::default()
+                        });
+
+                    let caption = row![
+                        text(format!("wh-{}", item.id))
+                            .font(BOLD_FONT)
+                            .size(10.0)
+                            .color(c.ink),
+                        Space::new().width(Length::Fill),
+                        text(if saved { "\u{e5ca}" } else { "\u{f090}" })
+                            .font(MS_FONT)
+                            .size(13.5)
+                            .color(if saved { c.green } else { c.accent_mint }),
+                    ]
+                    .align_y(Alignment::Center)
+                    .padding([0, 2]);
+
+                    let tile = button(column![preview_box, caption].spacing(4))
+                        .width(Length::Fill)
+                        .padding(5)
+                        .on_press(WallStudioMsg::WallhavenDownload {
+                            id: item.id.clone(),
+                            url: item.url.clone(),
+                        })
+                        .style(move |_, st| {
+                            let hov = matches!(st, button::Status::Hovered);
+                            button::Style {
+                                background: Some(Background::Color(if hov {
+                                    mix_col(c.surface_hover, c.accent_cyan, 0.22)
+                                } else {
+                                    c.surface_hover
+                                })),
+                                border: Border {
+                                    color: if hov {
+                                        c.accent_mint
+                                    } else {
+                                        Color {
+                                            a: 0.28,
+                                            ..c.surface_divider
+                                        }
+                                    },
+                                    width: 1.1,
+                                    radius: 13.0.into(),
+                                },
+                                ..Default::default()
+                            }
+                        });
+                    r = r.push(tile);
+                }
+                for _ in chunk.len()..3 {
+                    r = r.push(Space::new().width(Length::Fill));
+                }
+                grid = grid.push(r);
+            }
+            scrollable(grid)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::hidden(),
+                ))
+                .height(292.0)
+                .width(Length::Fill)
+                .into()
         };
-        let footer = row![
-            sekai_diamond(6.0, c.accent_mint, Color::TRANSPARENT),
-            text(status_txt).font(MED_FONT).size(10.5).color(c.ink_sub),
+
+        let cur_page = self.wallhaven.page.max(self.wallhaven_page).max(1);
+        let last_page = self.wallhaven.last_page.max(1);
+        let prev_btn = chip_toggle(
+            "← Prev",
+            false,
+            c,
+            if cur_page > 1 {
+                WallStudioMsg::WallhavenPage(cur_page - 1)
+            } else {
+                WallStudioMsg::Noop
+            },
+        );
+        let next_btn = chip_toggle(
+            "Next →",
+            false,
+            c,
+            if cur_page < last_page {
+                WallStudioMsg::WallhavenPage(cur_page + 1)
+            } else {
+                WallStudioMsg::Noop
+            },
+        );
+        let pager = row![
+            prev_btn,
+            Space::new().width(Length::Fill),
+            text(format!(
+                "Hal {cur_page} / {last_page} · {} hasil",
+                self.wallhaven.total
+            ))
+            .font(BOLD_FONT)
+            .size(10.5)
+            .color(c.ink_sub),
+            Space::new().width(Length::Fill),
+            next_btn,
+        ]
+        .align_y(Alignment::Center);
+
+        column![search_input, filter_row, grid_el, pager]
+            .spacing(8)
+            .into()
+    }
+
+    fn view_themes<'a>(&'a self, palette: &ThemePalette, c: SekaiPalette) -> Element<'a, WallStudioMsg> {
+        let mut mode_row = row![
+            text("LUMINANSI")
+                .font(BOLD_FONT)
+                .size(10.0)
+                .color(c.ink_sub),
+            Space::new().width(Length::Fill),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        for &(id, lbl) in THEME_MODES {
+            let act = self.theme_mode == id;
+            mode_row = mode_row.push(chip_toggle(
+                lbl,
+                act,
+                c,
+                WallStudioMsg::SetThemeMode(id.to_string()),
+            ));
+        }
+
+        let mode_bar = container(mode_row)
+            .width(Length::Fill)
+            .padding([8, 12])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.surface_hover)),
+                border: Border {
+                    color: Color {
+                        a: 0.35,
+                        ..c.surface_divider
+                    },
+                    width: 1.1,
+                    radius: 12.0.into(),
+                },
+                ..Default::default()
+            });
+
+        // 3x3 Theme Presets Grid (Matugen + 6 Project SEKAI Units + Monochrome + Custom)
+        let mut grid = column![].spacing(8);
+        for chunk in THEME_PRESETS.chunks(3) {
+            let mut r = row![].spacing(8).width(Length::Fill);
+            for meta in chunk {
+                let active = self.theme_preset == meta.id;
+                let dot_cols: [Color; 3] = if meta.id == "matugen" {
+                    [
+                        hex_color(&palette.primary),
+                        hex_color(&palette.light_accent),
+                        hex_color(&palette.tertiary),
+                    ]
+                } else if meta.id == "custom" && self.custom_palette.len() >= 3 {
+                    [
+                        hex_color(&self.custom_palette[0]),
+                        hex_color(&self.custom_palette[1]),
+                        hex_color(&self.custom_palette[2]),
+                    ]
+                } else {
+                    [
+                        hex_color(meta.dots[0]),
+                        hex_color(meta.dots[1]),
+                        hex_color(meta.dots[2]),
+                    ]
+                };
+
+                let mut dots = row![].spacing(4).align_y(Alignment::Center);
+                for col in dot_cols {
+                    dots = dots.push(container(Space::new().width(12.0).height(12.0)).style(
+                        move |_| container::Style {
+                            background: Some(Background::Color(col)),
+                            border: Border {
+                                color: c.ring_white,
+                                width: 1.1,
+                                radius: 6.0.into(),
+                            },
+                            ..Default::default()
+                        },
+                    ));
+                }
+
+                let top_r = row![
+                    dots,
+                    Space::new().width(Length::Fill),
+                    if active {
+                        text("\u{e5ca}")
+                            .font(MS_FONT)
+                            .size(14.0)
+                            .color(if palette.is_dark { c.accent_mint } else { c.line })
+                    } else {
+                        text("").size(10.0)
+                    }
+                ]
+                .align_y(Alignment::Center);
+
+                let card_btn = button(
+                    column![
+                        top_r,
+                        text(meta.name)
+                            .font(BOLD_FONT)
+                            .size(11.5)
+                            .color(if active {
+                                if palette.is_dark { c.accent_mint } else { c.line }
+                            } else {
+                                c.ink
+                            }),
+                        text(meta.tagline)
+                            .font(MED_FONT)
+                            .size(9.5)
+                            .color(c.ink_sub),
+                    ]
+                    .spacing(3),
+                )
+                .width(Length::Fill)
+                .padding([9, 10])
+                .on_press(WallStudioMsg::SetThemePreset(meta.id.to_string()))
+                .style(move |_, st| {
+                    let hov = matches!(st, button::Status::Hovered);
+                    button::Style {
+                        background: Some(Background::Color(if active {
+                            mix_col(c.surface_hover, c.accent_mint, 0.18)
+                        } else if hov {
+                            mix_col(c.surface_hover, c.accent_cyan, 0.18)
+                        } else {
+                            c.surface_hover
+                        })),
+                        border: Border {
+                            color: if active {
+                                c.accent_mint
+                            } else if hov {
+                                c.ring_white
+                            } else {
+                                Color {
+                                    a: 0.35,
+                                    ..c.surface_divider
+                                }
+                            },
+                            width: if active { 1.8 } else { 1.1 },
+                            radius: 13.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                });
+                r = r.push(card_btn);
+            }
+            grid = grid.push(r);
+        }
+
+        // Custom 5-Swatch Deck + Shuffle Custom + Vesktop/Apps Sync indicator
+        let labels = ["RIM", "ACC1", "ACC2", "TERT", "DEEP"];
+        let mut custom_row = row![
+            text("CUSTOM 5")
+                .font(BOLD_FONT)
+                .size(9.5)
+                .color(c.ink_sub),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center);
+        for (i, lbl) in labels.iter().enumerate() {
+            let hex = self
+                .custom_palette
+                .get(i)
+                .map(String::as_str)
+                .unwrap_or("#107c7c");
+            custom_row = custom_row.push(swatch_badge(lbl, hex_color(hex), c));
+        }
+        custom_row = custom_row
+            .push(Space::new().width(Length::Fill))
+            .push(chip_toggle(
+                "Acak Custom",
+                self.theme_preset == "custom",
+                c,
+                WallStudioMsg::ShuffleCustomPalette,
+            ));
+
+        let sync_hint = row![
+            text("\u{e86c}")
+                .font(MS_FONT)
+                .size(14.0)
+                .color(c.green),
+            text("Auto-sync aktif: Vesktop/Vencord CSS · Alacritty · Zed · Fish · Fuzzel · Niri")
+                .font(MED_FONT)
+                .size(10.0)
+                .color(c.ink_sub),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
 
-        let card = sekai_card(
-            column![header, gallery, style_deck, footer]
-                .spacing(10)
-                .into(),
-            CARD_W,
-            14,
-            c,
-        );
-
-        let dismiss_bg = mouse_area(
-            container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| {
-                container::Style {
-                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, dim_a))),
-                    ..Default::default()
-                }
-            }),
-        )
-        .on_press(WallStudioMsg::Close)
-        .on_right_press(WallStudioMsg::Close);
-
-        let fg = float(
-            container(mouse_area(card).on_press(WallStudioMsg::Noop))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .padding(Padding::from(16)),
-        )
-        .translate(move |_, _| Vector::new(0.0, y_off));
-
-        stack![dismiss_bg, fg]
+        let custom_deck = container(column![custom_row, sync_hint].spacing(7))
             .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+            .padding([9, 11])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.surface_hover)),
+                border: Border {
+                    color: Color {
+                        a: 0.35,
+                        ..c.surface_divider
+                    },
+                    width: 1.1,
+                    radius: 13.0.into(),
+                },
+                ..Default::default()
+            });
+
+        column![mode_bar, grid, custom_deck].spacing(9).into()
     }
+}
+
+fn swatch_badge<'a>(lbl: &'static str, col: Color, c: SekaiPalette) -> Element<'a, WallStudioMsg> {
+    container(
+        row![
+            container(Space::new().width(10.0).height(10.0)).style(move |_| container::Style {
+                background: Some(Background::Color(col)),
+                border: Border {
+                    color: c.ring_white,
+                    width: 1.0,
+                    radius: 5.0.into(),
+                },
+                ..Default::default()
+            }),
+            text(lbl).font(BOLD_FONT).size(8.5).color(c.ink),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .padding([3, 7])
+    .style(move |_| container::Style {
+        background: Some(Background::Color(c.surface_tile)),
+        border: Border {
+            color: c.surface_divider,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn chip_toggle<'a>(
+    label: &'a str,
+    active: bool,
+    c: SekaiPalette,
+    msg: WallStudioMsg,
+) -> Element<'a, WallStudioMsg> {
+    button(
+        text(label)
+            .font(BOLD_FONT)
+            .size(10.0)
+            .color(if active { c.on_accent } else { c.ink }),
+    )
+    .padding([5, 10])
+    .on_press(msg)
+    .style(move |_, st| {
+        let hov = matches!(st, button::Status::Hovered);
+        button::Style {
+            background: Some(Background::Color(if active {
+                c.accent_mint
+            } else if hov {
+                mix_col(c.surface_tile, c.accent_cyan, 0.24)
+            } else {
+                c.surface_tile
+            })),
+            border: Border {
+                color: if active {
+                    c.line
+                } else {
+                    c.surface_divider
+                },
+                width: if active { 1.4 } else { 1.0 },
+                radius: 9.0.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .into()
 }

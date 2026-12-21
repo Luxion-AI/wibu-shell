@@ -74,6 +74,32 @@ pub fn parse_toml_str(raw: &str) -> ShellConfig {
                 }
             }
             "rgb_sync_wallpaper" => cfg.rgb_sync_wallpaper = parse_bool(val),
+            "theme_preset" if !val.is_empty() => {
+                let p = val.to_ascii_lowercase();
+                if matches!(
+                    p.as_str(),
+                    "matugen" | "vs" | "leoneed" | "mmj" | "vbs" | "wxs" | "nightcord" | "mono" | "custom"
+                ) {
+                    cfg.theme_preset = p;
+                }
+            }
+            "theme_mode" if !val.is_empty() => {
+                let m = val.to_ascii_lowercase();
+                if matches!(m.as_str(), "dark" | "darker" | "light") {
+                    cfg.theme_mode = m;
+                }
+            }
+            "custom_palette" if !val.is_empty() => {
+                let cols: Vec<String> = val
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| s.starts_with('#') && s.len() >= 7)
+                    .take(5)
+                    .collect();
+                if cols.len() == 5 {
+                    cfg.custom_palette = cols;
+                }
+            }
             "battery_low_pct" => {
                 if let Ok(p) = val.parse::<u8>() {
                     cfg.battery_low_pct = p.clamp(5, 50);
@@ -141,7 +167,10 @@ game_hud_on_game = {}\n\n\
 [theme]\n\
 matugen_scheme = \"{}\"\n\
 matugen_contrast = {:.2}\n\
-rgb_sync_wallpaper = {}\n\n\
+rgb_sync_wallpaper = {}\n\
+theme_preset = \"{}\"\n\
+theme_mode = \"{}\"\n\
+custom_palette = \"{}\"\n\n\
 [alerts]\n\
 battery_low_pct = {}\n\
 thermal_warn_c = {}\n\
@@ -166,6 +195,9 @@ local_dir = \"{}\"\n",
         cfg.matugen_scheme,
         cfg.matugen_contrast,
         cfg.rgb_sync_wallpaper,
+        cfg.theme_preset,
+        cfg.theme_mode,
+        cfg.custom_palette.join(","),
         cfg.battery_low_pct,
         cfg.thermal_warn_c,
         cfg.bt_connect_toast,
@@ -212,6 +244,15 @@ mod tests {
             matugen_scheme: "scheme-vibrant".into(),
             matugen_contrast: 0.35,
             rgb_sync_wallpaper: true,
+            theme_preset: "nightcord".into(),
+            theme_mode: "darker".into(),
+            custom_palette: vec![
+                "#43285f".into(),
+                "#c08cf2".into(),
+                "#e2b5ff".into(),
+                "#b2c8e8".into(),
+                "#2b1a3d".into(),
+            ],
             battery_low_pct: 15,
             thermal_warn_c: 88,
             bt_connect_toast: false,
@@ -232,6 +273,9 @@ mod tests {
         assert_eq!(parsed.matugen_scheme, "scheme-vibrant");
         assert!((parsed.matugen_contrast - 0.35).abs() < 0.01);
         assert!(parsed.rgb_sync_wallpaper);
+        assert_eq!(parsed.theme_preset, "nightcord");
+        assert_eq!(parsed.theme_mode, "darker");
+        assert_eq!(parsed.custom_palette.len(), 5);
         assert_eq!(parsed.battery_low_pct, 15);
         assert_eq!(parsed.thermal_warn_c, 88);
         assert!(!parsed.bt_connect_toast);

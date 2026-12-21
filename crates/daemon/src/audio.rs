@@ -1062,6 +1062,118 @@ pub async fn run_auto_eq_watcher(
     }
 }
 
+/// Captures 7 seconds of the default PipeWire output monitor via `ffmpeg` and identifies the song
+/// via `songrec` (Shazam CLI). Copies the recognized track to clipboard and returns its label.
+pub fn recognize_playing_audio() -> Result<String> {
+    let has_songrec = Command::new("which")
+        .arg("songrec")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !has_songrec {
+        return Err(anyhow!(
+            "songrec belum terpasang (install: paru -S songrec)"
+        ));
+    }
+    let has_ffmpeg = Command::new("which")
+        .arg("ffmpeg")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !has_ffmpeg {
+        return Err(anyhow!("ffmpeg belum terpasang"));
+    }
+
+    let sink_out = Command::new("pactl")
+        .arg("get-default-sink")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    if sink_out.is_empty() {
+        return Err(anyhow!("default audio sink tidak ditemukan"));
+    }
+    let monitor = format!("{sink_out}.monitor");
+    let wav = std::env::temp_dir().join(format!("wibu-shazam-{}.wav", std::process::id()));
+
+    let rec_ok = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "pulse",
+            "-i",
+            &monitor,
+            "-t",
+            "7",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+        ])
+        .arg(&wav)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !rec_ok || !wav.is_file() {
+        let _ = std::fs::remove_file(&wav);
+        return Err(anyhow!("gagal merekam audio sistem"));
+    }
+
+    let out = Command::new("songrec")
+        .arg("recognize")
+        .arg(&wav)
+        .output()
+        .or_else(|_| {
+            Command::new("songrec")
+                .arg("audio-file-to-recognized-song")
+                .arg(&wav)
+                .output()
+        });
+    let _ = std::fs::remove_file(&wav);
+
+    let out = out.map_err(|e| anyhow!("songrec gagal dijalankan: {e}"))?;
+    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let label = parse_songrec_output(&raw).ok_or_else(|| anyhow!("Lagu tidak dikenali"))?;
+
+    if let Ok(mut ch) = Command::new("wl-copy")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        if let Some(mut stdin) = ch.stdin.take() {
+            use std::io::Write;
+            let _ = stdin.write_all(label.as_bytes());
+        }
+        let _ = ch.wait();
+    }
+    Ok(label)
+}
+
+pub fn parse_songrec_output(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('{')
+        && let Ok(v) = serde_json::from_str::<Value>(trimmed)
+    {
+        let track = v.get("track").unwrap_or(&v);
+        let title = track.get("title").and_then(|x| x.as_str()).unwrap_or("").trim();
+        let artist = track.get("subtitle").and_then(|x| x.as_str()).unwrap_or("").trim();
+        if !title.is_empty() {
+            return Some(if artist.is_empty() {
+                title.to_string()
+            } else {
+                format!("{artist} - {title}")
+            });
+        }
+    }
+    Some(trimmed.lines().next().unwrap_or(trimmed).trim().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
