@@ -1830,6 +1830,97 @@ pub mod skia {
             let tertiary = rgb(hex_rgb(&p.tertiary), 255);
             let fg = rgb(hex_rgb(&p.fg), 255);
             let white = Color::WHITE;
+            let is_mono = p.theme_preset.eq_ignore_ascii_case("mono");
+            let mode = p.theme_mode.as_str();
+
+            let (pink, yellow, green, coral, lavender) = if is_mono {
+                (
+                    Color::from_rgba8(218, 218, 218, 255),
+                    Color::from_rgba8(232, 232, 232, 255),
+                    Color::from_rgba8(192, 192, 192, 255),
+                    Color::from_rgba8(178, 178, 178, 255),
+                    Color::from_rgba8(204, 204, 204, 255),
+                )
+            } else {
+                (
+                    Color::from_rgba8(255, 146, 192, 255),
+                    Color::from_rgba8(255, 224, 102, 255),
+                    rgb(hex_rgb(&p.green), 255),
+                    Color::from_rgba8(244, 108, 138, 255),
+                    Color::from_rgba8(184, 160, 232, 255),
+                )
+            };
+
+            if mode == "light" {
+                let surface = mix(white, light_accent, 0.05);
+                let surface_hover = mix(white, col_border, 0.09);
+                let surface_tile = mix(white, light_accent, 0.14);
+                let surface_divider = mix(white, col_border, 0.24);
+                let line = mix(white, col_border, 0.72);
+                let line_shadow = Color::from_rgba(col_border.red(), col_border.green(), col_border.blue(), 0.34).unwrap_or(col_border);
+                let number_fill = mix(deep, col_border, 0.30);
+                let ink_sub = Color::from_rgba(col_border.red(), col_border.green(), col_border.blue(), 0.70).unwrap_or(col_border);
+                return Self {
+                    surface,
+                    surface_hover,
+                    surface_tile,
+                    surface_divider,
+                    line,
+                    line_shadow,
+                    ring_white: white,
+                    chip_fill: mix(deep, col_border, 0.45),
+                    accent_mint: light_accent,
+                    accent_cyan: primary,
+                    accent_alt: tertiary,
+                    pink,
+                    yellow,
+                    green,
+                    coral,
+                    lavender,
+                    ink_text: to_text(col_border),
+                    ink_sub_text: to_text(ink_sub),
+                    on_accent_text: to_text(mix(deep, col_border, 0.35)),
+                    number_fill_text: to_text(number_fill),
+                    line_text: to_text(col_border),
+                    white_text: TextColor::rgba(255, 255, 255, 255),
+                };
+            }
+
+            if mode == "darker" {
+                let surface = mix(deep, Color::BLACK, 0.40);
+                let surface_hover = mix(surface, primary_cont, 0.30);
+                let surface_tile = mix(surface, primary_cont, 0.22);
+                let surface_divider = mix(surface, light_accent, 0.24);
+                let line = mix(col_border, Color::BLACK, 0.32);
+                let line_shadow = mix(deep, Color::BLACK, 0.72);
+                let ring_white = mix(surface, white, 0.48);
+                let number_fill = mix(deep, Color::BLACK, 0.55);
+                let ink_sub = Color::from_rgba(fg.red(), fg.green(), fg.blue(), 0.66).unwrap_or(fg);
+                return Self {
+                    surface,
+                    surface_hover,
+                    surface_tile,
+                    surface_divider,
+                    line,
+                    line_shadow,
+                    ring_white,
+                    chip_fill: mix(deep, Color::BLACK, 0.50),
+                    accent_mint: light_accent,
+                    accent_cyan: primary,
+                    accent_alt: tertiary,
+                    pink,
+                    yellow,
+                    green,
+                    coral,
+                    lavender,
+                    ink_text: to_text(fg),
+                    ink_sub_text: to_text(ink_sub),
+                    on_accent_text: to_text(mix(deep, col_border, 0.30)),
+                    number_fill_text: to_text(number_fill),
+                    line_text: to_text(col_border),
+                    white_text: TextColor::rgba(255, 255, 255, 255),
+                };
+            }
 
             let surface = mix(deep, primary_cont, 0.20);
             let surface_hover = mix(surface, primary_cont, 0.42);
@@ -1853,11 +1944,11 @@ pub mod skia {
                 accent_mint: light_accent,
                 accent_cyan: primary,
                 accent_alt: tertiary,
-                pink: Color::from_rgba8(255, 146, 192, 255),
-                yellow: Color::from_rgba8(255, 224, 102, 255),
-                green: rgb(hex_rgb(&p.green), 255),
-                coral: Color::from_rgba8(244, 108, 138, 255),
-                lavender: Color::from_rgba8(184, 160, 232, 255),
+                pink,
+                yellow,
+                green,
+                coral,
+                lavender,
                 ink_text: to_text(fg),
                 ink_sub_text: to_text(Color::from_rgba(fg.red(), fg.green(), fg.blue(), 0.70).unwrap_or(fg)),
                 on_accent_text: to_text(on_accent),

@@ -19,6 +19,7 @@ pub const NOTIFY_SZ: (u32, u32) = (416, 480);
 const MAX_VISIBLE_TOASTS: usize = 4;
 const CARD_H: f32 = 96.0;
 const CARD_GAP: f32 = 10.0;
+const HIST_H: f32 = 74.0;
 const SLIDE_OFF_X: f32 = 430.0;
 const ENTER_SECS: f32 = 0.30;
 const EXIT_SECS: f32 = 0.22;
@@ -672,80 +673,295 @@ pub fn view_notify_history<'a, M: Clone + 'a>(
 
     let mut list = column![].spacing(7).width(Length::Fill);
     if snap.items.is_empty() {
+        // SekaiPop ticket-stub emblem: rounded double-ring icon chip + crisp copy.
+        let emblem = container(
+            container(
+                text("\u{e7f4}")
+                    .font(MS_FONT)
+                    .size(22.0)
+                    .color(c.accent_mint),
+            )
+            .width(58.0)
+            .height(58.0)
+            .center_x(58.0)
+            .center_y(58.0)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.surface_hover)),
+                border: Border {
+                    color: Color {
+                        a: 0.35,
+                        ..c.surface_divider
+                    },
+                    width: 1.4,
+                    radius: 17.0.into(),
+                },
+                ..Default::default()
+            }),
+        )
+        .padding(4.0)
+        .style(move |_| container::Style {
+            border: Border {
+                color: Color {
+                    a: 0.55,
+                    ..c.surface_divider
+                },
+                width: 1.4,
+                radius: 21.0.into(),
+            },
+            ..Default::default()
+        });
         list = list.push(
             container(
                 column![
-                    text("\u{e7f4}").font(MS_FONT).size(26.0).color(c.ink_sub),
-                    text("Belum ada notifikasi.")
-                        .size(12.0)
+                    emblem,
+                    text("No notifications yet")
+                        .size(13.0)
+                        .font(BOLD_FONT)
+                        .color(c.ink),
+                    text("Toast alerts & pings land here")
+                        .size(10.5)
                         .font(MED_FONT)
                         .color(c.ink_sub),
                 ]
-                .spacing(6)
+                .spacing(8)
                 .align_x(Alignment::Center),
             )
             .width(Length::Fill)
-            .padding([36, 8])
+            .padding([34, 8])
             .center_x(Length::Fill),
         );
     } else {
-        for it in snap.items.iter().take(20) {
+        for (slot, it) in snap.items.iter().take(20).enumerate() {
             let dismiss_msg = on_dismiss(it.id);
-            let dot_col = match it.urgency {
+
+            // Mini die-cut ticket, mirroring the live toast craft: tinted accent rail,
+            // white-rimmed icon stub, perforated seam and corner stamp badge.
+            let rail_col = match it.urgency {
                 2 => c.coral,
-                0 => c.accent_alt,
+                0 => c.yellow,
                 _ => c.accent_mint,
             };
-            let tile = sekai_glossy_tile(
+            let (stamp_label, stamp_ink, stamp_border) = match it.urgency {
+                2 => ("ALERT", c.coral, c.yellow),
+                1 => ("PING", c.yellow, c.coral),
+                _ => ("NEW", c.accent_mint, c.pink),
+            };
+            let (seam_dot, seam_pitch) = if slot % 2 == 0 {
+                (1.6, 9.0)
+            } else {
+                (1.35, 7.0)
+            };
+
+            let icon_el: Element<'a, M> = if it.urgency >= 2 {
+                text("\u{e002}")
+            } else {
+                text("\u{e7f4}")
+            }
+            .font(MS_FONT)
+            .size(20.0)
+            .color(rail_col)
+            .into();
+            let icon_sticker = container(icon_el)
+                .width(34.0)
+                .height(34.0)
+                .center_x(34.0)
+                .center_y(34.0)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.ring_white)),
+                    border: Border {
+                        color: c.line,
+                        width: 2.0,
+                        radius: 11.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: c.line_shadow,
+                        offset: Vector::new(0.0, 2.0),
+                        blur_radius: 0.0,
+                    },
+                    ..Default::default()
+                });
+            let icon_slot = container(icon_sticker)
+                .width(48.0)
+                .height(HIST_H)
+                .center_x(48.0)
+                .center_y(HIST_H);
+
+            let app_lbl = compact(&it.app_name, 18);
+            let app_chip = container(
                 row![
-                    column![
-                        row![
-                            sekai_diamond(6.5, dot_col, Color::TRANSPARENT),
-                            text(compact(&it.app_name, 18).to_ascii_uppercase())
-                                .size(9.5)
-                                .font(BOLD_FONT)
-                                .color(c.accent_mint),
-                        ]
-                        .spacing(5)
-                        .align_y(Alignment::Center),
-                        text(compact(&it.summary, 32))
-                            .size(12.5)
-                            .font(BOLD_FONT)
-                            .color(c.ink),
-                        if !it.body.is_empty() {
-                            text(compact(&it.body, 66)).size(11.0).color(c.ink_sub)
-                        } else {
-                            text("").size(1.0)
-                        },
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    button(text("\u{e5cd}").font(MS_FONT).size(15.0).color(c.ink_sub))
-                        .padding([4, 6])
-                        .on_press(dismiss_msg)
-                        .style(move |_, st| button::Style {
-                            background: Some(Background::Color(
-                                if matches!(st, button::Status::Hovered) {
-                                    Color::from_rgba(1.0, 1.0, 1.0, 0.14)
-                                } else {
-                                    Color::TRANSPARENT
-                                },
-                            )),
-                            border: Border {
-                                radius: 8.0.into(),
-                                ..Default::default()
-                            },
-                            text_color: c.ink,
-                            ..Default::default()
-                        }),
+                    sekai_diamond(6.0, rail_col, Color::TRANSPARENT),
+                    text(app_lbl.to_ascii_uppercase())
+                        .size(9.0)
+                        .font(BOLD_FONT)
+                        .color(c.ink),
                 ]
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .into(),
-                [8, 10],
-                c,
-            );
-            list = list.push(tile);
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([2, 7])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.surface_hover)),
+                border: Border {
+                    color: Color {
+                        a: 0.30,
+                        ..c.surface_divider
+                    },
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            });
+
+            let time_lbl = time_label(it.timestamp);
+
+            let stamp_badge = container(
+                container(text(stamp_label).size(8.0).font(BOLD_FONT).color(stamp_ink))
+                    .padding([2, 5])
+                    .style(move |_| container::Style {
+                        border: Border {
+                            color: stamp_border,
+                            width: 1.3,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+            )
+            .padding(1.5)
+            .style(move |_| container::Style {
+                border: Border {
+                    color: stamp_ink,
+                    width: 1.3,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            });
+
+            let header_row = row![
+                app_chip,
+                Space::new().width(Length::Fill),
+                stamp_badge,
+                text(time_lbl).size(9.0).font(MED_FONT).color(c.ink_sub),
+                button(text("\u{e5cd}").font(MS_FONT).size(14.0).color(c.ink_sub))
+                    .padding([3, 5])
+                    .on_press(dismiss_msg)
+                    .style(move |_, st| button::Style {
+                        background: Some(Background::Color(
+                            if matches!(st, button::Status::Hovered) {
+                                Color::from_rgba(1.0, 1.0, 1.0, 0.14)
+                            } else {
+                                Color::TRANSPARENT
+                            },
+                        )),
+                        border: Border {
+                            radius: 7.0.into(),
+                            ..Default::default()
+                        },
+                        text_color: c.ink,
+                        ..Default::default()
+                    }),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+
+            let mut text_col = column![
+                header_row,
+                text(compact(&it.summary, 34))
+                    .size(12.5)
+                    .font(BOLD_FONT)
+                    .color(c.ink),
+            ]
+            .spacing(3)
+            .width(Length::Fill);
+            if !it.body.is_empty() {
+                text_col = text_col.push(
+                    text(compact(&it.body, 60))
+                        .size(10.8)
+                        .font(MED_FONT)
+                        .color(c.ink_sub),
+                );
+            }
+
+            let right_body = container(text_col)
+                .width(Length::Fill)
+                .padding(iced::Padding {
+                    top: 7.0,
+                    right: 12.0,
+                    bottom: 8.0,
+                    left: 4.0,
+                })
+                .align_y(Alignment::Center);
+
+            // Perforated stub seam floating just right of the icon slot (like live toasts).
+            let seam = container(
+                Canvas::new(TicketPerforation {
+                    color: c.surface_divider,
+                    dot_r: seam_dot,
+                    pitch: seam_pitch,
+                })
+                .width(5.0)
+                .height(HIST_H - 22.0),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(iced::Padding {
+                top: 11.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 56.0,
+            })
+            .align_x(Alignment::Start)
+            .align_y(Alignment::Start);
+
+            // Tinted vertical accent rail isolating the stub icon from the ticket body.
+            let accent_rail = container(Space::new().width(3.0).height(HIST_H - 26.0))
+                .width(3.0)
+                .height(HIST_H - 26.0)
+                .center_y(HIST_H - 26.0)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(rail_col)),
+                    border: Border {
+                        color: Color {
+                            a: 0.35,
+                            ..rail_col
+                        },
+                        width: 1.0,
+                        radius: 2.0.into(),
+                    },
+                    ..Default::default()
+                });
+
+            let card = container(
+                stack![
+                    sekai_glossy_tile(
+                        row![accent_rail, icon_slot, right_body]
+                            .spacing(0)
+                            .align_y(Alignment::Center)
+                            .height(HIST_H)
+                            .into(),
+                        [0, 0],
+                        c,
+                    ),
+                    seam,
+                ]
+                .width(Length::Fill)
+                .height(HIST_H),
+            )
+            .width(Length::Fill)
+            .height(HIST_H)
+            .style(move |_| container::Style {
+                border: Border {
+                    radius: 14.0.into(),
+                    ..Default::default()
+                },
+                shadow: Shadow {
+                    color: c.line_shadow,
+                    offset: Vector::new(2.0, 3.0),
+                    blur_radius: 0.0,
+                },
+                ..Default::default()
+            });
+
+            list = list.push(card);
         }
     }
 
@@ -762,6 +978,17 @@ pub fn view_notify_history<'a, M: Clone + 'a>(
     .width(Length::Fill);
 
     sekai_card(body.into(), 364.0, 13, c)
+}
+
+/// Formats a unix epoch timestamp as a compact local `HH:MM` ticket header tag.
+fn time_label(ts: u64) -> String {
+    let t = ts as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: localtime_r writes local wall-clock time into our stack `tm`.
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return format!("{:02}:{:02}", (ts / 3600) % 24, (ts / 60) % 60);
+    }
+    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
 }
 
 fn compact(s: &str, max_chars: usize) -> String {

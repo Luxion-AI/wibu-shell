@@ -11,7 +11,7 @@ Keep edits minimal, compile-clean under `-D warnings`, and visually faithful to 
 - `crates/setup` (`wibu-setup`) — installer/configurator.
 
 ## Worker Rules (Critical for Speed & Reliability)
-1. **Do NOT run `cargo` when launched as a parallel worker** — the lead agent runs `cargo clippy` / `cargo test` / release builds once all edits land. Use `rustfmt --edition 2021 --check <edited-files>` if verifying syntax/style.
+1. **Do NOT run `cargo` when launched as a parallel worker** — the lead agent runs `cargo clippy` / `cargo test` / release builds once all edits land. Use `rustfmt --edition 2024 --check <edited-files>` if verifying syntax/style.
 2. **Zero `unwrap()`, `expect()`, `panic!()`, or `unreachable!()`** in production paths. Prefer `.ok()`, `.unwrap_or(...)`, `.get(...)`, `let Some(...) else { return ...; }`.
 3. **Zero clippy warnings** (`-D warnings`). Watch for `needless_character_iteration` (use `s.is_ascii()`), `unused_assignments`, and `dead_code`.
 4. **Never hardcode colors** bypassing `SekaiPalette` / `SkiaSekai` / `LockPalette` — every surface must degrade cleanly in `dark`, `darker`, `light`, and `mono` presets.

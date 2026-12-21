@@ -29,6 +29,7 @@ mod pocket_phone_render;
 mod polkit;
 mod power_screen;
 mod ptero;
+mod radial_wheel;
 mod screenshot;
 mod sekai;
 mod settings_studio;
@@ -223,6 +224,9 @@ pub fn main() -> Result<(), iced_layershell::Error> {
                 | "bar-tray"
                 | "bar-privacy"
                 | "bar-updates"
+                | "wheel"
+                | "radial"
+                | "quickwheel"
         )
     {
         let sub = std::env::args().nth(2);

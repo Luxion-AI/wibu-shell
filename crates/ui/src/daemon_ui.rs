@@ -1,4 +1,4 @@
-use crate::anim::{PopupAnim, ScrimAnim, ease_in_cubic, ease_out_back};
+use crate::anim::{PopupAnim, ScrimAnim, Spring1D};
 use crate::clipboard_studio::{
     CLIP_SEARCH_ID, ClipFilter, ClipStudioMsg, ClipboardStudioState, copy_text_to_clipboard,
     spawn_delayed_auto_paste,
@@ -55,14 +55,15 @@ use crate::wallpaper_studio::{
     WallpaperStudioState,
 };
 use crate::welcome_tour::{WelcomeMsg, WelcomeTourState};
+use crate::radial_wheel::{RadialWheelState, WheelAction, WheelMsg};
 use crate::window_switcher::{SwitcherMsg, WindowSwitcherState};
 use crate::{handle_hub_key, handle_launcher_key, handle_power_key, run_desktop_cmd, run_power_action};
 use iced::futures::SinkExt;
 use iced::keyboard;
 use iced::widget::operation::focus;
-use iced::widget::{Id as WidgetId, Space, canvas, container, mouse_area, stack};
+use iced::widget::{Id as WidgetId, Space, canvas, container, float, mouse_area, stack};
 use iced::window::Id;
-use iced::{Alignment, Background, Color, Element, Length, Padding, Subscription, Task};
+use iced::{Alignment, Background, Color, Element, Length, Padding, Subscription, Task, Vector};
 use iced_layershell::actions::ActionCallback;
 use iced_layershell::build_pattern::daemon;
 use iced_layershell::reexport::{
@@ -88,12 +89,11 @@ const HUB_SZ: (u32, u32) = (920, 560);
 const POWER_SZ: (u32, u32) = (1360, 1080);
 const OSD_SZ: (u32, u32) = (400, 176);
 const SCRIM_SZ: (u32, u32) = (1920, 1080);
-const BAR_SZ: (u32, u32) = (1920, 56);
+const BAR_SZ: (u32, u32) = (1920, 62);
 const BAR_POPUP_H: u32 = 1076;
 const BAR_ACTIVE_TOP: i32 = 4;
 const BAR_HIDDEN_TOP: i32 = -64;
-const BAR_OPEN_SECS: f32 = 0.32;
-const BAR_CLOSE_SECS: f32 = 0.22;
+const BAR_SLIDE_HIDDEN_Y: f32 = -64.0;
 
 #[to_layer_message(multi)]
 #[derive(Debug, Clone)]
@@ -122,6 +122,7 @@ enum DaemonMsg {
     Picker(PickerMsg),
     PickerCaptured(Option<FrozenCapture>),
     Switcher(SwitcherMsg),
+    Wheel(WheelMsg),
     SysMon(SysMonMsg),
     SysMonLoaded(SysMonitorSnapshot),
     SysMonTick,
@@ -220,6 +221,7 @@ struct WibuUiDaemon {
     gamepad: GamepadReader,
     color_picker: Option<ColorPickerState>,
     switcher: WindowSwitcherState,
+    wheel: RadialWheelState,
     sys_monitor: SysMonitorState,
     welcome_tour: WelcomeTourState,
     window_mru: Vec<u64>,
@@ -250,6 +252,7 @@ struct WibuUiDaemon {
     eq_pad_id: Option<Id>,
     picker_id: Option<Id>,
     switcher_id: Option<Id>,
+    wheel_id: Option<Id>,
     sysmon_id: Option<Id>,
     welcome_id: Option<Id>,
     transition_id: Option<Id>,
@@ -284,6 +287,7 @@ struct WibuUiDaemon {
     eq_pad_vis: bool,
     picker_vis: bool,
     switcher_vis: bool,
+    wheel_vis: bool,
     sysmon_vis: bool,
     welcome_vis: bool,
     transition_vis: bool,
@@ -306,8 +310,9 @@ struct WibuUiDaemon {
     weather_hourly: bool,
     cal_month_offset: i32,
     bar_margin_top: i32,
-    bar_open_started: Option<Instant>,
-    bar_close_started: Option<Instant>,
+    bar_y_spring: Spring1D,
+    bar_closing: bool,
+    bar_spring_ready: bool,
     active_icon_cache: HashMap<String, ActiveAppIcon>,
     active_icon: ActiveAppIcon,
     album_art_key: Option<String>,
@@ -620,6 +625,7 @@ impl WibuUiDaemon {
                 gamepad: GamepadReader::new(),
                 color_picker: None,
                 switcher: WindowSwitcherState::new(),
+                wheel: RadialWheelState::new(),
                 sys_monitor: SysMonitorState::new(),
                 welcome_tour: WelcomeTourState::new(),
                 window_mru: Vec::new(),
@@ -648,6 +654,7 @@ impl WibuUiDaemon {
                 eq_pad_id: None,
                 picker_id: None,
                 switcher_id: None,
+                wheel_id: None,
                 sysmon_id: None,
                 welcome_id: None,
                 transition_id: None,
@@ -682,6 +689,7 @@ impl WibuUiDaemon {
                 eq_pad_vis: false,
                 picker_vis: false,
                 switcher_vis: false,
+                wheel_vis: false,
                 sysmon_vis: false,
                 welcome_vis: false,
                 transition_vis: false,
@@ -704,8 +712,9 @@ impl WibuUiDaemon {
                 weather_hourly: false,
                 cal_month_offset: 0,
                 bar_margin_top: if auto_bar { bar_top_active } else { BAR_HIDDEN_TOP },
-                bar_open_started: None,
-                bar_close_started: None,
+                bar_y_spring: Spring1D::new(if auto_bar { 1.0 } else { 0.0 }, 290.0, 25.0),
+                bar_closing: false,
+                bar_spring_ready: auto_bar,
                 active_icon_cache: HashMap::new(),
                 active_icon: ActiveAppIcon::None,
                 album_art_key: None,
@@ -751,6 +760,7 @@ impl WibuUiDaemon {
             || (self.eq_pad_id == Some(id) && self.eq_pad_vis)
             || (self.picker_id == Some(id) && self.picker_vis)
             || (self.switcher_id == Some(id) && self.switcher_vis)
+            || (self.wheel_id == Some(id) && self.wheel_vis)
             || (self.sysmon_id == Some(id) && self.sysmon_vis)
             || (self.welcome_id == Some(id) && self.welcome_vis)
             || (self.transition_id == Some(id) && self.transition_vis)
@@ -767,8 +777,8 @@ impl WibuUiDaemon {
             || (self.mc_vis && self.mc.has_active_animation())
             || (self.osd_vis && self.osd.has_active_animation())
             || self.scrim_anim.is_animating()
-            || self.bar_open_started.is_some()
-            || self.bar_close_started.is_some()
+            || !self.bar_y_spring.is_settled()
+            || self.bar_closing
             || self.bar_popup_anim.is_animating()
             || (self.dock_vis && self.dock.has_active_animation())
             || (self.notify_vis && self.notify.has_active_animation())
@@ -780,6 +790,7 @@ impl WibuUiDaemon {
             || (self.emoji_vis && self.emoji_picker.has_active_anim())
             || (self.eq_pad_vis && self.eq_pad.has_active_anim())
             || (self.switcher_vis && self.switcher.has_active_anim())
+            || (self.wheel_vis && self.wheel.has_active_anim())
             || (self.sysmon_vis && self.sys_monitor.has_active_anim())
             || (self.welcome_vis && self.welcome_tour.has_active_anim())
             || (self.transition_vis && self.transition_fx.is_active())
@@ -810,6 +821,7 @@ impl WibuUiDaemon {
             || self.eq_pad_vis
             || self.picker_vis
             || self.switcher_vis
+            || self.wheel_vis
             || self.sysmon_vis
             || self.welcome_vis
             || (self.desktop_vis && self.desktop_widgets.edit_mode)
@@ -1174,6 +1186,9 @@ impl WibuUiDaemon {
         }
         if keep != "switcher" && self.switcher_vis && !self.switcher.is_closing() {
             self.switcher.start_close();
+        }
+        if keep != "wheel" && self.wheel_vis && !self.wheel.is_closing() {
+            self.wheel.start_close();
         }
         if keep != "monitor" && self.sysmon_vis && !self.sys_monitor.is_closing() {
             self.sys_monitor.start_close();
@@ -1787,6 +1802,32 @@ impl WibuUiDaemon {
         ])
     }
 
+    fn hide_wheel(&mut self) -> Task<DaemonMsg> {
+        self.wheel_vis = false;
+        close_overlay(&mut self.wheel_id)
+    }
+
+    fn toggle_wheel(&mut self) -> Task<DaemonMsg> {
+        if self.wheel_vis && !self.wheel.is_closing() {
+            self.wheel.start_close();
+            return Task::none();
+        }
+        let close_others = self.close_competing_overlays("wheel");
+        self.wheel_vis = true;
+        self.wheel.start_open();
+        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+        let (id, show) = spawn_overlay(
+            SCRIM_SZ,
+            full_anchor,
+            (0, 0, 0, 0),
+            Layer::Overlay,
+            KeyboardInteractivity::Exclusive,
+            false,
+        );
+        self.wheel_id = Some(id);
+        Task::batch([close_others, show])
+    }
+
     fn hide_switcher(&mut self) -> Task<DaemonMsg> {
         self.switcher_vis = false;
         close_overlay(&mut self.switcher_id)
@@ -2287,8 +2328,9 @@ impl WibuUiDaemon {
     fn hide_bar(&mut self) -> Task<DaemonMsg> {
         self.bar_vis = false;
         self.bar_popup_anim.close_instant();
-        self.bar_open_started = None;
-        self.bar_close_started = None;
+        self.bar_closing = false;
+        self.bar_spring_ready = false;
+        self.bar_y_spring.snap(0.0);
         self.bar_margin_top = BAR_HIDDEN_TOP;
         Task::batch([
             close_overlay(&mut self.bar_popup_id),
@@ -2479,6 +2521,10 @@ impl WibuUiDaemon {
         if now.saturating_duration_since(self.last_frame_step) < Duration::from_millis(3) {
             return Task::none();
         }
+        let dt = now
+            .saturating_duration_since(self.last_frame_step)
+            .as_secs_f32()
+            .clamp(0.001, 0.05);
         self.last_frame_step = now;
 
         let mut tasks = Vec::new();
@@ -2569,38 +2615,15 @@ impl WibuUiDaemon {
         if self.scrim_anim.is_animating() {
             let _ = self.scrim_anim.tick(now);
         }
-        if let Some(t0) = self.bar_open_started {
-            let t = (now.saturating_duration_since(t0).as_secs_f32() / BAR_OPEN_SECS).clamp(0.0, 1.0);
-            let k = ease_out_back(t, 0.95);
-            let top = (BAR_HIDDEN_TOP as f32 + k * ((BAR_ACTIVE_TOP - BAR_HIDDEN_TOP) as f32)).round() as i32;
-            if top != self.bar_margin_top {
-                self.bar_margin_top = top;
-                tasks.push(Task::done(DaemonMsg::MarginChange {
-                    id: self.bar_id,
-                    margin: (top, 0, 0, 0),
-                }));
-            }
-            if t >= 1.0 {
-                self.bar_open_started = None;
-                self.bar_margin_top = BAR_ACTIVE_TOP;
-                tasks.push(Task::done(DaemonMsg::MarginChange {
-                    id: self.bar_id,
-                    margin: (BAR_ACTIVE_TOP, 0, 0, 0),
-                }));
-            }
-        } else if let Some(t0) = self.bar_close_started {
-            let t = (now.saturating_duration_since(t0).as_secs_f32() / BAR_CLOSE_SECS).clamp(0.0, 1.0);
-            let k = ease_in_cubic(t);
-            let top = (BAR_ACTIVE_TOP as f32 + k * ((BAR_HIDDEN_TOP - BAR_ACTIVE_TOP) as f32)).round() as i32;
-            if top != self.bar_margin_top {
-                self.bar_margin_top = top;
-                tasks.push(Task::done(DaemonMsg::MarginChange {
-                    id: self.bar_id,
-                    margin: (top, 0, 0, 0),
-                }));
-            }
-            if t >= 1.0 {
-                tasks.push(self.hide_bar());
+        if self.bar_vis && (!self.bar_y_spring.is_settled() || self.bar_closing) {
+            if self.bar_spring_ready {
+                let moving = self.bar_y_spring.step(dt);
+                if self.bar_closing && (!moving || self.bar_y_spring.pos <= 0.015) {
+                    tasks.push(self.hide_bar());
+                }
+            } else {
+                // Wait one painted frame so the surface is actually mapped before dropping in.
+                self.bar_spring_ready = true;
             }
         }
         if self.bar_popup_anim.is_animating() {
@@ -2679,6 +2702,9 @@ impl WibuUiDaemon {
             && self.switcher.step_anim(now)
         {
             tasks.push(self.hide_switcher());
+        }
+        if self.wheel_vis && self.wheel.has_active_anim() && self.wheel.step_anim(now) {
+            tasks.push(self.hide_wheel());
         }
         if self.sysmon_vis
             && self.sys_monitor.has_active_anim()
@@ -2768,6 +2794,10 @@ impl WibuUiDaemon {
                 }
                 if self.switcher_id == Some(id) && self.switcher_vis {
                     self.switcher.notify_surface_ready(now);
+                    return Task::none();
+                }
+                if self.wheel_id == Some(id) && self.wheel_vis {
+                    self.wheel.notify_surface_ready(now);
                     return Task::none();
                 }
                 if self.sysmon_id == Some(id) && self.sysmon_vis {
@@ -3184,6 +3214,7 @@ impl WibuUiDaemon {
                         let prev = matches!(title.as_deref(), Some("prev" | "back" | "shift"));
                         self.toggle_switcher(prev)
                     }
+                    "wheel" | "radial" | "quickwheel" => self.toggle_wheel(),
                     "monitor" | "sysmon" | "task-manager" | "tasks" => self.toggle_sysmon(),
                     "welcome" | "tour" | "onboarding" => self.toggle_welcome(),
                     "transition" => self.trigger_transition(title.as_deref()),
@@ -3264,10 +3295,14 @@ impl WibuUiDaemon {
                         };
                         let mut tasks = Vec::new();
                         if !self.bar_vis {
+                            let top = self.bar_active_top();
                             self.bar_vis = true;
-                            self.bar_close_started = None;
-                            self.bar_open_started = None;
-                            self.bar_margin_top = BAR_ACTIVE_TOP;
+                            self.bar_closing = false;
+                            self.bar_spring_ready = true;
+                            self.bar_y_spring.stiffness = 290.0;
+                            self.bar_y_spring.damping = 25.0;
+                            self.bar_y_spring.snap(1.0);
+                            self.bar_margin_top = top;
                             self.refresh_active_icon();
                             tasks.push(show_surface(
                                 self.bar_id,
@@ -3275,7 +3310,7 @@ impl WibuUiDaemon {
                                 KeyboardInteractivity::None,
                                 BAR_SZ,
                                 52,
-                                (BAR_ACTIVE_TOP, 0, 0, 0),
+                                (top, 0, 0, 0),
                                 true,
                             ));
                         }
@@ -3283,15 +3318,31 @@ impl WibuUiDaemon {
                         Task::batch(tasks)
                     }
                     "bar" => {
-                        if self.bar_vis && self.bar_close_started.is_none() {
-                            self.bar_open_started = None;
-                            self.bar_close_started = Some(Instant::now());
+                        if self.bar_vis && !self.bar_closing {
+                            self.bar_closing = true;
+                            self.bar_spring_ready = true;
+                            self.bar_y_spring.stiffness = 380.0;
+                            self.bar_y_spring.damping = 38.0;
+                            self.bar_y_spring.set_target(0.0);
+                            self.bar_popup_anim.close_instant();
+                            return close_overlay(&mut self.bar_popup_id);
+                        }
+                        let was_vis = self.bar_vis;
+                        let top = self.bar_active_top();
+                        self.bar_vis = true;
+                        self.bar_closing = false;
+                        self.bar_y_spring.stiffness = 290.0;
+                        self.bar_y_spring.damping = 25.0;
+                        if was_vis {
+                            // Mid-flight reversal: preserve current velocity & position!
+                            self.bar_spring_ready = true;
+                            self.bar_y_spring.set_target(1.0);
                             return Task::none();
                         }
-                        self.bar_vis = true;
-                        self.bar_close_started = None;
-                        self.bar_open_started = Some(Instant::now());
-                        self.bar_margin_top = BAR_HIDDEN_TOP;
+                        self.bar_spring_ready = false;
+                        self.bar_y_spring.snap(0.0);
+                        self.bar_y_spring.set_target(1.0);
+                        self.bar_margin_top = top;
                         self.refresh_active_icon();
                         let show = show_surface(
                             self.bar_id,
@@ -3299,7 +3350,7 @@ impl WibuUiDaemon {
                             KeyboardInteractivity::None,
                             BAR_SZ,
                             52,
-                            (BAR_HIDDEN_TOP, 0, 0, 0),
+                            (top, 0, 0, 0),
                             true,
                         );
                         Task::batch([show, fetch_all_task(), self.refresh_extras_task()])
@@ -3357,6 +3408,7 @@ impl WibuUiDaemon {
                             if self.eq_pad_vis { tasks.push(self.hide_eq_pad()); }
                             if self.picker_vis { tasks.push(self.hide_picker()); }
                             if self.switcher_vis { tasks.push(self.hide_switcher()); }
+                            if self.wheel_vis { tasks.push(self.hide_wheel()); }
                             if self.sysmon_vis { tasks.push(self.hide_sysmon()); }
                             if self.welcome_vis { tasks.push(self.hide_welcome()); }
                             if self.osd_vis { tasks.push(self.hide_osd()); }
@@ -3389,6 +3441,9 @@ impl WibuUiDaemon {
                         Some("eqpad" | "eq-pad") if self.eq_pad_vis => tasks.push(self.hide_eq_pad()),
                         Some("picker" | "color-picker") if self.picker_vis => tasks.push(self.hide_picker()),
                         Some("switcher" | "alt-tab") if self.switcher_vis => tasks.push(self.hide_switcher()),
+                        Some("wheel" | "radial" | "quickwheel") if self.wheel_vis => {
+                            tasks.push(self.hide_wheel())
+                        }
                         Some("monitor" | "sysmon") if self.sysmon_vis => tasks.push(self.hide_sysmon()),
                         Some("welcome" | "tour") if self.welcome_vis => tasks.push(self.hide_welcome()),
                         Some("hud") if self.hud_vis => tasks.push(self.set_hud_visible(false)),
@@ -3468,6 +3523,9 @@ impl WibuUiDaemon {
                 }
                 if self.switcher_vis && !self.switcher.is_closing() {
                     self.switcher.start_close();
+                }
+                if self.wheel_vis && !self.wheel.is_closing() {
+                    self.wheel.start_close();
                 }
                 if self.sysmon_vis && !self.sys_monitor.is_closing() {
                     self.sys_monitor.start_close();
@@ -3813,6 +3871,49 @@ impl WibuUiDaemon {
                     self.hide_picker()
                 }
                 PickerMsg::Cancel => self.hide_picker(),
+            },
+            DaemonMsg::Wheel(msg) => match msg {
+                WheelMsg::Hover(idx) => {
+                    if let Some(i) = idx {
+                        self.wheel.select_index(i);
+                    }
+                    Task::none()
+                }
+                WheelMsg::Cancel => {
+                    self.wheel.start_close();
+                    Task::none()
+                }
+                WheelMsg::Activate(action) => {
+                    let close = self.hide_wheel();
+                    let run = match action {
+                        WheelAction::Snip => self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                            panel: "screenshot".into(),
+                            title: None,
+                            value: None,
+                        })),
+                        WheelAction::Ocr => self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                            panel: "screenshot".into(),
+                            title: Some("ocr".into()),
+                            value: None,
+                        })),
+                        WheelAction::Picker => self.open_picker(),
+                        WheelAction::Wallpapers => self.toggle_wallpapers(),
+                        WheelAction::ControlHub => {
+                            self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                                panel: "control".into(),
+                                title: None,
+                                value: None,
+                            }))
+                        }
+                        WheelAction::EqPad => self.toggle_eq_pad(),
+                        WheelAction::Clipboard => self.toggle_clipboard_studio(),
+                        WheelAction::Lock => {
+                            run_power_action(crate::PowerAction::Lock);
+                            Task::none()
+                        }
+                    };
+                    Task::batch([close, run])
+                }
             },
             DaemonMsg::Switcher(msg) => match msg {
                 SwitcherMsg::Noop => Task::none(),
@@ -4459,7 +4560,7 @@ impl WibuUiDaemon {
                     let label = match style.as_str() {
                         "capsule" => "Capsule",
                         "straight" => "Straight",
-                        "transparent" => "Transparan",
+                        "transparent" => "Glass",
                         _ => "Float",
                     };
                     self.settings_studio
@@ -5709,6 +5810,7 @@ impl WibuUiDaemon {
                     self.launcher.set_apps(apps, &self.palette);
                     self.active_icon_cache.clear();
                     self.dock.clear_icon_cache();
+                    self.switcher.clear_icon_cache();
                     self.refresh_active_icon();
                     self.dock.rebuild_items(&self.launcher.apps, &self.niri);
                 }
@@ -6162,6 +6264,37 @@ impl WibuUiDaemon {
                             }
                             keyboard::Key::Named(keyboard::key::Named::Enter) => {
                                 return self.update(DaemonMsg::Picker(PickerMsg::Pick));
+                            }
+                            _ => {}
+                        }
+                        return Task::none();
+                    }
+                    if self.wheel_vis {
+                        match key.as_ref() {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                self.wheel.start_close();
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Enter)
+                            | keyboard::Key::Named(keyboard::key::Named::Space) => {
+                                if let Some(action) = self.wheel.selected_action() {
+                                    return self.update(DaemonMsg::Wheel(WheelMsg::Activate(action)));
+                                }
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowRight)
+                            | keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
+                                self.wheel.step_sel(1);
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowLeft)
+                            | keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
+                                self.wheel.step_sel(-1);
+                            }
+                            keyboard::Key::Character(ch) => {
+                                if let Some(d) = ch.chars().next().and_then(|c| c.to_digit(10))
+                                    && (1..=8).contains(&d)
+                                {
+                                    let action = WheelAction::ALL[(d - 1) as usize];
+                                    return self.update(DaemonMsg::Wheel(WheelMsg::Activate(action)));
+                                }
                             }
                             _ => {}
                         }
@@ -7881,6 +8014,8 @@ impl WibuUiDaemon {
             }
         } else if self.switcher_id == Some(id) && self.switcher_vis {
             self.switcher.view(&self.palette).map(DaemonMsg::Switcher)
+        } else if self.wheel_id == Some(id) && self.wheel_vis {
+            self.wheel.view(&self.palette).map(DaemonMsg::Wheel)
         } else if self.sysmon_id == Some(id) && self.sysmon_vis {
             self.sys_monitor.view(&self.palette).map(DaemonMsg::SysMon)
         } else if self.welcome_id == Some(id) && self.welcome_vis {
@@ -7973,7 +8108,7 @@ impl WibuUiDaemon {
             )
         } else if id == self.bar_id && self.bar_vis {
             let pop_hi = self.bar_popup_anim.highlighted().unwrap_or(BarPopup::None);
-            view_bar(
+            let bar_el = view_bar(
                 BarViewArgs {
                     palette: &self.palette,
                     laptop: &self.laptop,
@@ -8020,7 +8155,13 @@ impl WibuUiDaemon {
                     shazam_busy: self.shazam_busy,
                 },
                 DaemonMsg::Action,
-            )
+            );
+            let dy = (1.0 - self.bar_y_spring.pos) * BAR_SLIDE_HIDDEN_Y;
+            if dy.abs() < 0.05 {
+                bar_el
+            } else {
+                float(bar_el).translate(move |_, _| Vector::new(0.0, dy)).into()
+            }
         } else {
             Space::new().into()
         }

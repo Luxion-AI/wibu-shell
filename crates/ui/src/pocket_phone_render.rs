@@ -360,7 +360,7 @@ fn draw_status_bar_and_island(
         &mut st.swash_cache,
         pm,
         clock_hm,
-        38.0,
+        44.0,
         24.0,
         88.0,
         28.0,
@@ -381,7 +381,7 @@ fn draw_status_bar_and_island(
         &mut st.swash_cache,
         pm,
         &carrier_lbl,
-        122.0,
+        128.0,
         27.0,
         170.0,
         22.0,
@@ -802,14 +802,16 @@ fn draw_home_screen(
     let track = if clean_title.is_empty() {
         "Tidak Ada Lagu".to_string()
     } else {
-        trim_chars(&clean_title, 22)
+        // Single-line: keep titles short enough to fit the 270px slot at 19px
+        // instead of wrapping onto the artist row below.
+        trim_chars(&clean_title, 17)
     };
     let artist = if clean_artist.is_empty() {
         "Sync MPRIS Desktop".to_string()
     } else {
         trim_chars(&clean_artist, 24)
     };
-    draw_text(
+    draw_text_nowrap(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
@@ -2740,7 +2742,29 @@ fn draw_text(
     let attrs = Attrs::new()
         .family(Family::Name("Google Sans Flex"))
         .weight(if bold { Weight::BOLD } else { Weight::MEDIUM });
-    draw_text_with_attrs(fs, sc, pm, txt, x, y, w, h, size, attrs, align, col);
+    draw_text_with_attrs(fs, sc, pm, txt, x, y, w, h, size, attrs, align, col, Wrap::Word);
+}
+
+/// Single-line variant: long titles truncate/clip instead of wrapping into the row below.
+#[allow(clippy::too_many_arguments)]
+fn draw_text_nowrap(
+    fs: &mut FontSystem,
+    sc: &mut SwashCache,
+    pm: &mut Pixmap,
+    txt: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    size: f32,
+    bold: bool,
+    align: Align,
+    col: Color,
+) {
+    let attrs = Attrs::new()
+        .family(Family::Name("Google Sans Flex"))
+        .weight(if bold { Weight::BOLD } else { Weight::MEDIUM });
+    draw_text_with_attrs(fs, sc, pm, txt, x, y, w, h, size, attrs, align, col, Wrap::None);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2759,7 +2783,7 @@ fn draw_icon(
     let attrs = Attrs::new()
         .family(Family::Name("Material Symbols Rounded"))
         .weight(Weight::NORMAL);
-    draw_text_with_attrs(fs, sc, pm, cp, x, y, w, h, size, attrs, Align::Center, col);
+    draw_text_with_attrs(fs, sc, pm, cp, x, y, w, h, size, attrs, Align::Center, col, Wrap::None);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2776,12 +2800,13 @@ fn draw_text_with_attrs(
     attrs: Attrs<'_>,
     align: Align,
     col: Color,
+    wrap: Wrap,
 ) {
     if txt.is_empty() || w <= 2.0 || h <= 2.0 {
         return;
     }
     let mut buf = Buffer::new(fs, Metrics::new(size, size * 1.24));
-    buf.set_wrap(fs, Wrap::Word);
+    buf.set_wrap(fs, wrap);
     buf.set_size(fs, Some(w), Some(h));
     buf.set_text(fs, txt, &attrs, Shaping::Advanced, Some(align));
     buf.shape_until_scroll(fs, false);

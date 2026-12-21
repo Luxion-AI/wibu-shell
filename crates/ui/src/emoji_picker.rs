@@ -4,11 +4,12 @@
 
 use crate::anim::{ease_in_cubic, ease_out_back};
 use crate::sekai::{
-    BOLD_FONT, MED_FONT, MS_FONT, SekaiPalette, mix_col, sekai_card, sekai_diamond,
-    sekai_pill_btn, sekai_plate, sticker_text,
+    BOLD_FONT, MED_FONT, MS_FONT, SekaiPalette, mix_col, sekai_card, sekai_diamond, sekai_pill_btn,
+    sekai_plate, sticker_text,
 };
 use iced::widget::{
-    Space, button, column, container, float, mouse_area, row, scrollable, stack, text, text_input,
+    Column, Space, button, column, container, float, mouse_area, row, scrollable, stack, text,
+    text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Vector};
 use std::path::PathBuf;
@@ -65,165 +66,935 @@ pub struct EmojiEntry {
 
 const ENTRIES: &[EmojiEntry] = &[
     // Smileys
-    EmojiEntry { glyph: "😀", name: "Grinning", tags: "happy smile senyum senang", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😁", name: "Beaming", tags: "grin happy cengir", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😂", name: "Joy Tears", tags: "laugh lol ngakak wkwk ketawa", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "🤣", name: "ROFL", tags: "laugh lol ngakak guling", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "🥹", name: "Holding Back Tears", tags: "touched terharu cute uwu", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😊", name: "Blush Smile", tags: "warm happy malu", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😍", name: "Heart Eyes", tags: "love suka cinta jatuh", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "🤩", name: "Star Struck", tags: "wow keren hype amazing", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😎", name: "Cool Sunglasses", tags: "keren mantap santai", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "🥳", name: "Party Face", tags: "celebrate ultah pesta hore", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😏", name: "Smirk", tags: "sly smug hehe", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "🤔", name: "Thinking", tags: "hmm pikir mikir tanya", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "🤨", name: "Raised Eyebrow", tags: "sus curiga wait", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😐", name: "Neutral", tags: "datar meh poker", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😑", name: "Expressionless", tags: "capek datar sigh", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "🙄", name: "Eye Roll", tags: "malas hadeh whatever", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😮", name: "Surprised", tags: "kaget wow gasp", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😱", name: "Scream", tags: "shock panik takut", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😭", name: "Loud Cry", tags: "sad nangis sedih sob", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😤", name: "Triumph", tags: "kesel hmph proud", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😡", name: "Angry", tags: "marah rage mad", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "🤯", name: "Mind Blown", tags: "kaget insane gila", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😴", name: "Sleeping", tags: "ngantuk tidur zzz", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "🫠", name: "Melting", tags: "leleh malu capek", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "🫡", name: "Salute", tags: "siap hormat o7 bos", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "😈", name: "Smiling Imp", tags: "devil evil nakal", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "🤡", name: "Clown", tags: "badut kocak", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "💀", name: "Skull", tags: "dead mati bruhh", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "👻", name: "Ghost", tags: "hantu boo spooky", cat: EmojiCat::Smileys },
-    EmojiEntry { glyph: "🤖", name: "Robot", tags: "ai bot tech", cat: EmojiCat::Smileys },
+    EmojiEntry {
+        glyph: "😀",
+        name: "Grinning",
+        tags: "happy smile senyum senang",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😁",
+        name: "Beaming",
+        tags: "grin happy cengir",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😂",
+        name: "Joy Tears",
+        tags: "laugh lol ngakak wkwk ketawa",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "🤣",
+        name: "ROFL",
+        tags: "laugh lol ngakak guling",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "🥹",
+        name: "Holding Back Tears",
+        tags: "touched terharu cute uwu",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😊",
+        name: "Blush Smile",
+        tags: "warm happy malu",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😍",
+        name: "Heart Eyes",
+        tags: "love suka cinta jatuh",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "🤩",
+        name: "Star Struck",
+        tags: "wow keren hype amazing",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😎",
+        name: "Cool Sunglasses",
+        tags: "keren mantap santai",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "🥳",
+        name: "Party Face",
+        tags: "celebrate ultah pesta hore",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😏",
+        name: "Smirk",
+        tags: "sly smug hehe",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "🤔",
+        name: "Thinking",
+        tags: "hmm pikir mikir tanya",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "🤨",
+        name: "Raised Eyebrow",
+        tags: "sus curiga wait",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😐",
+        name: "Neutral",
+        tags: "datar meh poker",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😑",
+        name: "Expressionless",
+        tags: "capek datar sigh",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "🙄",
+        name: "Eye Roll",
+        tags: "malas hadeh whatever",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😮",
+        name: "Surprised",
+        tags: "kaget wow gasp",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😱",
+        name: "Scream",
+        tags: "shock panik takut",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😭",
+        name: "Loud Cry",
+        tags: "sad nangis sedih sob",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😤",
+        name: "Triumph",
+        tags: "kesel hmph proud",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😡",
+        name: "Angry",
+        tags: "marah rage mad",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "🤯",
+        name: "Mind Blown",
+        tags: "kaget insane gila",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😴",
+        name: "Sleeping",
+        tags: "ngantuk tidur zzz",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "🫠",
+        name: "Melting",
+        tags: "leleh malu capek",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "🫡",
+        name: "Salute",
+        tags: "siap hormat o7 bos",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "😈",
+        name: "Smiling Imp",
+        tags: "devil evil nakal",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "🤡",
+        name: "Clown",
+        tags: "badut kocak",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "💀",
+        name: "Skull",
+        tags: "dead mati bruhh",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "👻",
+        name: "Ghost",
+        tags: "hantu boo spooky",
+        cat: EmojiCat::Smileys,
+    },
+    EmojiEntry {
+        glyph: "🤖",
+        name: "Robot",
+        tags: "ai bot tech",
+        cat: EmojiCat::Smileys,
+    },
     // Hands & Hearts
-    EmojiEntry { glyph: "👍", name: "Thumbs Up", tags: "ok sip bagus yes mantap", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "👎", name: "Thumbs Down", tags: "no jelek bad", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "👏", name: "Clap", tags: "tepuk bravo mantap", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "🙌", name: "Raising Hands", tags: "hore yay mantap", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "🤝", name: "Handshake", tags: "deal sepakat collab", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "🙏", name: "Folded Hands", tags: "please makasih terima kasih tolong", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "✌️", name: "Peace", tags: "damai victory", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "🫰", name: "Finger Heart", tags: "love korea cute", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "🫶", name: "Heart Hands", tags: "love sayang appreciation", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "💪", name: "Flex Muscle", tags: "kuat semangat gas", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "👋", name: "Wave", tags: "halo hai bye dadah", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "👀", name: "Eyes", tags: "lihat intip curiga look", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "❤️", name: "Red Heart", tags: "love cinta hati merah", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "🩷", name: "Pink Heart", tags: "love pink kawaii", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "🩵", name: "Light Blue Heart", tags: "miku cyan mint love", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "💜", name: "Purple Heart", tags: "nightcord ungu violet", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "🖤", name: "Black Heart", tags: "dark mono hitam", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "💔", name: "Broken Heart", tags: "galau sedih patah", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "🔥", name: "Fire", tags: "lit keren panas gacor gas", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "💯", name: "100", tags: "perfect sempurna mantap", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "⚡", name: "Lightning", tags: "cepat fast petir turbo", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "✨", name: "Sparkles", tags: "kilau magic cantik shiny", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "💥", name: "Boom", tags: "ledak impact boom", cat: EmojiCat::Hands },
-    EmojiEntry { glyph: "💢", name: "Anger", tags: "anime kesal urat", cat: EmojiCat::Hands },
+    EmojiEntry {
+        glyph: "👍",
+        name: "Thumbs Up",
+        tags: "ok sip bagus yes mantap",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "👎",
+        name: "Thumbs Down",
+        tags: "no jelek bad",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "👏",
+        name: "Clap",
+        tags: "tepuk bravo mantap",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "🙌",
+        name: "Raising Hands",
+        tags: "hore yay mantap",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "🤝",
+        name: "Handshake",
+        tags: "deal sepakat collab",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "🙏",
+        name: "Folded Hands",
+        tags: "please makasih terima kasih tolong",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "✌️",
+        name: "Peace",
+        tags: "damai victory",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "🫰",
+        name: "Finger Heart",
+        tags: "love korea cute",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "🫶",
+        name: "Heart Hands",
+        tags: "love sayang appreciation",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "💪",
+        name: "Flex Muscle",
+        tags: "kuat semangat gas",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "👋",
+        name: "Wave",
+        tags: "halo hai bye dadah",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "👀",
+        name: "Eyes",
+        tags: "lihat intip curiga look",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "❤️",
+        name: "Red Heart",
+        tags: "love cinta hati merah",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "🩷",
+        name: "Pink Heart",
+        tags: "love pink kawaii",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "🩵",
+        name: "Light Blue Heart",
+        tags: "miku cyan mint love",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "💜",
+        name: "Purple Heart",
+        tags: "nightcord ungu violet",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "🖤",
+        name: "Black Heart",
+        tags: "dark mono hitam",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "💔",
+        name: "Broken Heart",
+        tags: "galau sedih patah",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "🔥",
+        name: "Fire",
+        tags: "lit keren panas gacor gas",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "💯",
+        name: "100",
+        tags: "perfect sempurna mantap",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "⚡",
+        name: "Lightning",
+        tags: "cepat fast petir turbo",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "✨",
+        name: "Sparkles",
+        tags: "kilau magic cantik shiny",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "💥",
+        name: "Boom",
+        tags: "ledak impact boom",
+        cat: EmojiCat::Hands,
+    },
+    EmojiEntry {
+        glyph: "💢",
+        name: "Anger",
+        tags: "anime kesal urat",
+        cat: EmojiCat::Hands,
+    },
     // Anime, Music & Cozy
-    EmojiEntry { glyph: "🌸", name: "Sakura", tags: "anime bunga jepang pink", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🎀", name: "Ribbon", tags: "pita cute kawaii", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "⭐", name: "Star", tags: "bintang rate fav", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🌟", name: "Glowing Star", tags: "sekai bintang bersinar", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🌙", name: "Crescent Moon", tags: "malam nightcord bulan", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🌈", name: "Rainbow", tags: "pelangi warna", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🎧", name: "Headphones", tags: "audiophile iem musik audio", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🎵", name: "Musical Note", tags: "lagu musik lirik", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🎶", name: "Musical Notes", tags: "musik lagu nyanyi", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🎤", name: "Microphone", tags: "karaoke vocaloid nyanyi", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🎸", name: "Guitar", tags: "leoneed band rock", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🎹", name: "Piano", tags: "synth keyboard musik", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🎮", name: "Game Controller", tags: "game gaming main", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🕹️", name: "Joystick", tags: "arcade retro game", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "☕", name: "Coffee", tags: "kopi ngopi begadang", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🍵", name: "Matcha Tea", tags: "teh hijau santai", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🧋", name: "Bubble Tea", tags: "boba minum manis", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🍜", name: "Ramen", tags: "mie makan lapar", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🍣", name: "Sushi", tags: "jepang makan", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🍡", name: "Dango", tags: "jepang manis snack", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🍰", name: "Shortcake", tags: "kue ultah manis", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🐱", name: "Cat", tags: "kucing neko meow", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🦊", name: "Fox", tags: "rubah kitsune", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🐧", name: "Penguin", tags: "linux arch tux", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🦋", name: "Butterfly", tags: "kupu cantik", cat: EmojiCat::Anime },
-    EmojiEntry { glyph: "🌌", name: "Milky Way", tags: "galaxy angkasa malam", cat: EmojiCat::Anime },
+    EmojiEntry {
+        glyph: "🌸",
+        name: "Sakura",
+        tags: "anime bunga jepang pink",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🎀",
+        name: "Ribbon",
+        tags: "pita cute kawaii",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "⭐",
+        name: "Star",
+        tags: "bintang rate fav",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🌟",
+        name: "Glowing Star",
+        tags: "sekai bintang bersinar",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🌙",
+        name: "Crescent Moon",
+        tags: "malam nightcord bulan",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🌈",
+        name: "Rainbow",
+        tags: "pelangi warna",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🎧",
+        name: "Headphones",
+        tags: "audiophile iem musik audio",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🎵",
+        name: "Musical Note",
+        tags: "lagu musik lirik",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🎶",
+        name: "Musical Notes",
+        tags: "musik lagu nyanyi",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🎤",
+        name: "Microphone",
+        tags: "karaoke vocaloid nyanyi",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🎸",
+        name: "Guitar",
+        tags: "leoneed band rock",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🎹",
+        name: "Piano",
+        tags: "synth keyboard musik",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🎮",
+        name: "Game Controller",
+        tags: "game gaming main",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🕹️",
+        name: "Joystick",
+        tags: "arcade retro game",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "☕",
+        name: "Coffee",
+        tags: "kopi ngopi begadang",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🍵",
+        name: "Matcha Tea",
+        tags: "teh hijau santai",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🧋",
+        name: "Bubble Tea",
+        tags: "boba minum manis",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🍜",
+        name: "Ramen",
+        tags: "mie makan lapar",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🍣",
+        name: "Sushi",
+        tags: "jepang makan",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🍡",
+        name: "Dango",
+        tags: "jepang manis snack",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🍰",
+        name: "Shortcake",
+        tags: "kue ultah manis",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🐱",
+        name: "Cat",
+        tags: "kucing neko meow",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🦊",
+        name: "Fox",
+        tags: "rubah kitsune",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🐧",
+        name: "Penguin",
+        tags: "linux arch tux",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🦋",
+        name: "Butterfly",
+        tags: "kupu cantik",
+        cat: EmojiCat::Anime,
+    },
+    EmojiEntry {
+        glyph: "🌌",
+        name: "Milky Way",
+        tags: "galaxy angkasa malam",
+        cat: EmojiCat::Anime,
+    },
     // Tech & Objects
-    EmojiEntry { glyph: "💻", name: "Laptop", tags: "coding dev kerja pc", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "🖥️", name: "Desktop", tags: "monitor layar", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "📱", name: "Phone", tags: "hp mobile wibuphone", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "⌨️", name: "Keyboard", tags: "ketik rgb keybind", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "🦀", name: "Rust Crab", tags: "rust cargo ferris", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "🚀", name: "Rocket", tags: "launch gas deploy cepat", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "📦", name: "Package", tags: "paket arch aur build", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "🛠️", name: "Tools", tags: "fix config oprek", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "⚙️", name: "Gear", tags: "settings pengaturan", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "🐛", name: "Bug", tags: "error debug issue", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "🧪", name: "Test Tube", tags: "test eksperimen lab", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "🔒", name: "Locked", tags: "kunci aman security", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "🔑", name: "Key", tags: "kunci token password", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "📌", name: "Pin", tags: "tempel penting note", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "📝", name: "Memo", tags: "catatan tulis todo", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "📁", name: "Folder", tags: "file direktori", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "🔍", name: "Search", tags: "cari find", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "📷", name: "Camera", tags: "screenshot foto", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "🎨", name: "Palette", tags: "tema warna desain", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "🎯", name: "Target", tags: "goal fokus tepat", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "🏆", name: "Trophy", tags: "menang juara win", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "🎉", name: "Party Popper", tags: "selamat rilis sukses", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "✅", name: "Check Mark", tags: "ok done selesai lulus", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "❌", name: "Cross Mark", tags: "salah gagal no cancel", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "⚠️", name: "Warning", tags: "hati awas alert", cat: EmojiCat::Objects },
-    EmojiEntry { glyph: "💡", name: "Light Bulb", tags: "ide tips pintar", cat: EmojiCat::Objects },
+    EmojiEntry {
+        glyph: "💻",
+        name: "Laptop",
+        tags: "coding dev kerja pc",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "🖥️",
+        name: "Desktop",
+        tags: "monitor layar",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "📱",
+        name: "Phone",
+        tags: "hp mobile wibuphone",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "⌨️",
+        name: "Keyboard",
+        tags: "ketik rgb keybind",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "🦀",
+        name: "Rust Crab",
+        tags: "rust cargo ferris",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "🚀",
+        name: "Rocket",
+        tags: "launch gas deploy cepat",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "📦",
+        name: "Package",
+        tags: "paket arch aur build",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "🛠️",
+        name: "Tools",
+        tags: "fix config oprek",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "⚙️",
+        name: "Gear",
+        tags: "settings pengaturan",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "🐛",
+        name: "Bug",
+        tags: "error debug issue",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "🧪",
+        name: "Test Tube",
+        tags: "test eksperimen lab",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "🔒",
+        name: "Locked",
+        tags: "kunci aman security",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "🔑",
+        name: "Key",
+        tags: "kunci token password",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "📌",
+        name: "Pin",
+        tags: "tempel penting note",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "📝",
+        name: "Memo",
+        tags: "catatan tulis todo",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "📁",
+        name: "Folder",
+        tags: "file direktori",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "🔍",
+        name: "Search",
+        tags: "cari find",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "📷",
+        name: "Camera",
+        tags: "screenshot foto",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "🎨",
+        name: "Palette",
+        tags: "tema warna desain",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "🎯",
+        name: "Target",
+        tags: "goal fokus tepat",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "🏆",
+        name: "Trophy",
+        tags: "menang juara win",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "🎉",
+        name: "Party Popper",
+        tags: "selamat rilis sukses",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "✅",
+        name: "Check Mark",
+        tags: "ok done selesai lulus",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "❌",
+        name: "Cross Mark",
+        tags: "salah gagal no cancel",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "⚠️",
+        name: "Warning",
+        tags: "hati awas alert",
+        cat: EmojiCat::Objects,
+    },
+    EmojiEntry {
+        glyph: "💡",
+        name: "Light Bulb",
+        tags: "ide tips pintar",
+        cat: EmojiCat::Objects,
+    },
     // Kaomoji
-    EmojiEntry { glyph: "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧", name: "Sparkle Joy", tags: "happy excited magic kawaii", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "¯\\_(ツ)_/¯", name: "Shrug", tags: "dunno terserah entah", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "(´• ω •`)", name: "Cute UwU", tags: "kawaii soft imut", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "(╯°□°）╯︵ ┻━┻", name: "Table Flip", tags: "marah rage kesel", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "┬─┬ノ( º _ ºノ)", name: "Put Table Back", tags: "sabar tenang calm", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "(づ｡◕‿‿◕｡)づ", name: "Big Hug", tags: "peluk love comfort", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "ヾ(•ω•`)o", name: "Wave Hi", tags: "halo dadah sapa", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "(⌐■_■)", name: "Deal With It", tags: "cool keren sunglasses", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "(⁄ ⁄•⁄ω⁄•⁄ ⁄)", name: "Shy Blush", tags: "malu blush cute", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "(╥﹏╥)", name: "Crying", tags: "sedih nangis sad", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "( ͡° ͜ʖ ͡°)", name: "Lenny Face", tags: "smirk hehe sus", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "ʕ•ᴥ•ʔ", name: "Kuma Bear", tags: "beruang cute", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "(=^･ω･^=)", name: "Neko Cat", tags: "kucing nya meow", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "♪(´▽｀)", name: "Happy Music", tags: "lagu nyanyi musik", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "(ง'̀-'́)ง", name: "Fight Spirit", tags: "semangat gas lawan", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "(☞ﾟヮﾟ)☞", name: "Finger Guns", tags: "mantap ayo bro", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "(*≧ω≦*)", name: "Super Happy", tags: "senang banget kawaii", cat: EmojiCat::Kaomoji },
-    EmojiEntry { glyph: "(｡•̀ᴗ-)✧", name: "Wink Star", tags: "kedip keren oke", cat: EmojiCat::Kaomoji },
+    EmojiEntry {
+        glyph: "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧",
+        name: "Sparkle Joy",
+        tags: "happy excited magic kawaii",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "¯\\_(ツ)_/¯",
+        name: "Shrug",
+        tags: "dunno terserah entah",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "(´• ω •`)",
+        name: "Cute UwU",
+        tags: "kawaii soft imut",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "(╯°□°）╯︵ ┻━┻",
+        name: "Table Flip",
+        tags: "marah rage kesel",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "┬─┬ノ( º _ ºノ)",
+        name: "Put Table Back",
+        tags: "sabar tenang calm",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "(づ｡◕‿‿◕｡)づ",
+        name: "Big Hug",
+        tags: "peluk love comfort",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "ヾ(•ω•`)o",
+        name: "Wave Hi",
+        tags: "halo dadah sapa",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "(⌐■_■)",
+        name: "Deal With It",
+        tags: "cool keren sunglasses",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "(⁄ ⁄•⁄ω⁄•⁄ ⁄)",
+        name: "Shy Blush",
+        tags: "malu blush cute",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "(╥﹏╥)",
+        name: "Crying",
+        tags: "sedih nangis sad",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "( ͡° ͜ʖ ͡°)",
+        name: "Lenny Face",
+        tags: "smirk hehe sus",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "ʕ•ᴥ•ʔ",
+        name: "Kuma Bear",
+        tags: "beruang cute",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "(=^･ω･^=)",
+        name: "Neko Cat",
+        tags: "kucing nya meow",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "♪(´▽｀)",
+        name: "Happy Music",
+        tags: "lagu nyanyi musik",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "(ง'̀-'́)ง",
+        name: "Fight Spirit",
+        tags: "semangat gas lawan",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "(☞ﾟヮﾟ)☞",
+        name: "Finger Guns",
+        tags: "mantap ayo bro",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "(*≧ω≦*)",
+        name: "Super Happy",
+        tags: "senang banget kawaii",
+        cat: EmojiCat::Kaomoji,
+    },
+    EmojiEntry {
+        glyph: "(｡•̀ᴗ-)✧",
+        name: "Wink Star",
+        tags: "kedip keren oke",
+        cat: EmojiCat::Kaomoji,
+    },
     // Symbols
-    EmojiEntry { glyph: "→", name: "Right Arrow", tags: "arrow kanan next", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "←", name: "Left Arrow", tags: "arrow kiri back", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "↑", name: "Up Arrow", tags: "arrow atas", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "↓", name: "Down Arrow", tags: "arrow bawah", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "⇒", name: "Double Arrow", tags: "implies hasil", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "⇔", name: "Bidirectional", tags: "iff bolak balik", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "✓", name: "Check", tags: "ok centang benar", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "✗", name: "Cross", tags: "silang salah", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "★", name: "Black Star", tags: "bintang penuh", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "☆", name: "White Star", tags: "bintang kosong", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "◆", name: "Diamond", tags: "sekai wajik", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "◇", name: "Hollow Diamond", tags: "sekai outline", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "•", name: "Bullet", tags: "titik list", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "·", name: "Middle Dot", tags: "pemisah sep", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "—", name: "Em Dash", tags: "garis strip", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "…", name: "Ellipsis", tags: "titik tiga", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "°", name: "Degree", tags: "derajat suhu", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "±", name: "Plus Minus", tags: "math tambah kurang", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "×", name: "Multiply", tags: "kali math", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "÷", name: "Divide", tags: "bagi math", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "∞", name: "Infinity", tags: "tak hingga math", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "≠", name: "Not Equal", tags: "tidak sama math", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "≈", name: "Approx", tags: "kira-kira math", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "≤", name: "Less Equal", tags: "math", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "≥", name: "Greater Equal", tags: "math", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "λ", name: "Lambda", tags: "greek functional", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "π", name: "Pi", tags: "greek math", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "Ω", name: "Omega", tags: "ohm greek", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "⌘", name: "Command", tags: "mod key", cat: EmojiCat::Symbols },
-    EmojiEntry { glyph: "©", name: "Copyright", tags: "hak cipta", cat: EmojiCat::Symbols },
+    EmojiEntry {
+        glyph: "→",
+        name: "Right Arrow",
+        tags: "arrow kanan next",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "←",
+        name: "Left Arrow",
+        tags: "arrow kiri back",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "↑",
+        name: "Up Arrow",
+        tags: "arrow atas",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "↓",
+        name: "Down Arrow",
+        tags: "arrow bawah",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "⇒",
+        name: "Double Arrow",
+        tags: "implies hasil",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "⇔",
+        name: "Bidirectional",
+        tags: "iff bolak balik",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "✓",
+        name: "Check",
+        tags: "ok centang benar",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "✗",
+        name: "Cross",
+        tags: "silang salah",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "★",
+        name: "Black Star",
+        tags: "bintang penuh",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "☆",
+        name: "White Star",
+        tags: "bintang kosong",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "◆",
+        name: "Diamond",
+        tags: "sekai wajik",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "◇",
+        name: "Hollow Diamond",
+        tags: "sekai outline",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "•",
+        name: "Bullet",
+        tags: "titik list",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "·",
+        name: "Middle Dot",
+        tags: "pemisah sep",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "—",
+        name: "Em Dash",
+        tags: "garis strip",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "…",
+        name: "Ellipsis",
+        tags: "titik tiga",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "°",
+        name: "Degree",
+        tags: "derajat suhu",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "±",
+        name: "Plus Minus",
+        tags: "math tambah kurang",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "×",
+        name: "Multiply",
+        tags: "kali math",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "÷",
+        name: "Divide",
+        tags: "bagi math",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "∞",
+        name: "Infinity",
+        tags: "tak hingga math",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "≠",
+        name: "Not Equal",
+        tags: "tidak sama math",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "≈",
+        name: "Approx",
+        tags: "kira-kira math",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "≤",
+        name: "Less Equal",
+        tags: "math",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "≥",
+        name: "Greater Equal",
+        tags: "math",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "λ",
+        name: "Lambda",
+        tags: "greek functional",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "π",
+        name: "Pi",
+        tags: "greek math",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "Ω",
+        name: "Omega",
+        tags: "ohm greek",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "⌘",
+        name: "Command",
+        tags: "mod key",
+        cat: EmojiCat::Symbols,
+    },
+    EmojiEntry {
+        glyph: "©",
+        name: "Copyright",
+        tags: "hak cipta",
+        cat: EmojiCat::Symbols,
+    },
 ];
 
 #[derive(Debug, Clone)]
@@ -313,7 +1084,9 @@ impl EmojiPickerState {
     }
 
     pub fn notify_surface_ready(&mut self, now: Instant) {
-        if self.open_started.is_some() && self.close_started.is_none() {
+        // Only the first (or re-armed) ready event restarts the open anim; a
+        // late/duplicate ready event must not snap-reset an in-flight progress.
+        if self.open_started.is_some() && self.close_started.is_none() && self.progress == 0.0 {
             self.open_started = Some(now);
             self.progress = 0.0;
         }
@@ -366,7 +1139,13 @@ impl EmojiPickerState {
                         || e.name.to_ascii_lowercase().contains(&q)
                         || e.tags.to_ascii_lowercase().contains(&q)
                 })
-                .map(|e| (e.glyph.to_string(), e.name.to_string(), e.cat == EmojiCat::Kaomoji))
+                .map(|e| {
+                    (
+                        e.glyph.to_string(),
+                        e.name.to_string(),
+                        e.cat == EmojiCat::Kaomoji,
+                    )
+                })
                 .collect();
         }
         if self.cat == EmojiCat::Recent {
@@ -397,7 +1176,13 @@ impl EmojiPickerState {
         ENTRIES
             .iter()
             .filter(|e| e.cat == self.cat)
-            .map(|e| (e.glyph.to_string(), e.name.to_string(), e.cat == EmojiCat::Kaomoji))
+            .map(|e| {
+                (
+                    e.glyph.to_string(),
+                    e.name.to_string(),
+                    e.cat == EmojiCat::Kaomoji,
+                )
+            })
             .collect()
     }
 
@@ -414,7 +1199,11 @@ impl EmojiPickerState {
                 text("\u{e14d}")
                     .font(MS_FONT)
                     .size(13.5)
-                    .color(if self.auto_paste { c.on_accent } else { c.ring_white }),
+                    .color(if self.auto_paste {
+                        c.on_accent
+                    } else {
+                        c.ring_white
+                    }),
                 text(if self.auto_paste {
                     "AUTO-PASTE"
                 } else {
@@ -422,7 +1211,11 @@ impl EmojiPickerState {
                 })
                 .font(BOLD_FONT)
                 .size(9.5)
-                .color(if self.auto_paste { c.on_accent } else { c.ring_white })
+                .color(if self.auto_paste {
+                    c.on_accent
+                } else {
+                    c.ring_white
+                })
                 .wrapping(text::Wrapping::None),
             ]
             .spacing(4)
@@ -522,12 +1315,11 @@ impl EmojiPickerState {
             let act = self.query.trim().is_empty() && self.cat == cat;
             cats = cats.push(
                 button(
-                    container(
-                        text(cat.label())
-                            .font(BOLD_FONT)
-                            .size(9.8)
-                            .color(if act { c.on_accent } else { c.ink }),
-                    )
+                    container(text(cat.label()).font(BOLD_FONT).size(9.8).color(if act {
+                        c.on_accent
+                    } else {
+                        c.ink
+                    }))
                     .width(Length::Fill)
                     .center_x(Length::Fill),
                 )
@@ -568,76 +1360,134 @@ impl EmojiPickerState {
             .center_y(280.0)
             .into()
         } else {
-            let is_wide_mode = items.iter().any(|(_, _, is_k)| *is_k);
-            let cols = if is_wide_mode { 3 } else { 8 };
+            // Tile builder shared by both layout modes.
+            let tile_of = |glyph: String, name: String, is_k: bool| -> Element<'a, EmojiMsg> {
+                let inner: Element<'a, EmojiMsg> = if is_k {
+                    column![
+                        text(glyph.clone()).font(BOLD_FONT).size(13.0).color(c.ink),
+                        text(name).font(MED_FONT).size(9.0).color(c.ink_sub),
+                    ]
+                    .spacing(2)
+                    .align_x(Alignment::Center)
+                    .into()
+                } else {
+                    text(glyph.clone())
+                        .size(24.0)
+                        .color(c.ink)
+                        .align_x(iced::alignment::Horizontal::Center)
+                        .align_y(iced::alignment::Vertical::Center)
+                        .into()
+                };
+                button(
+                    container(inner)
+                        .width(Length::Fill)
+                        .height(if is_k { 52.0 } else { 50.0 })
+                        .center_x(Length::Fill)
+                        .center_y(if is_k { 52.0 } else { 50.0 }),
+                )
+                .width(Length::Fill)
+                .padding(2)
+                .on_press(EmojiMsg::Pick(glyph))
+                .style(move |_, st| {
+                    let hov = matches!(st, button::Status::Hovered);
+                    button::Style {
+                        background: Some(Background::Color(if hov {
+                            mix_col(c.surface_hover, c.accent_mint, 0.28)
+                        } else {
+                            c.surface_hover
+                        })),
+                        border: Border {
+                            color: if hov {
+                                c.accent_mint
+                            } else {
+                                Color {
+                                    a: 0.30,
+                                    ..c.surface_divider
+                                }
+                            },
+                            width: if hov { 1.4 } else { 1.0 },
+                            radius: 11.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                })
+                .into()
+            };
+
+            let emoji_items: Vec<&(String, String, bool)> =
+                items.iter().filter(|(_, _, is_k)| !*is_k).collect();
+            let kaomoji_items: Vec<&(String, String, bool)> =
+                items.iter().filter(|(_, _, is_k)| *is_k).collect();
+
+            // Short categories (e.g. Smileys ~30) leave dead space under the
+            // grid — a slightly taller tile row + count pill balances the card.
+            let tile_h = if items.len() < 48 { 62.0 } else { 50.0 };
             let mut col = column![].spacing(6).width(Length::Fill);
-            for chunk in items.chunks(cols) {
+            let push_row = |col: Column<'a, EmojiMsg>,
+                            chunk: &[&(String, String, bool)],
+                            cols: usize,
+                            tile_h: f32|
+             -> Column<'a, EmojiMsg> {
                 let mut r = row![].spacing(6).width(Length::Fill);
                 for (glyph, name, is_k) in chunk {
-                    let pick_g = glyph.clone();
-                    let inner: Element<'a, EmojiMsg> = if *is_k {
-                        column![
-                            text(glyph.clone())
-                                .font(BOLD_FONT)
-                                .size(13.0)
-                                .color(c.ink),
-                            text(name.clone())
-                                .font(MED_FONT)
-                                .size(9.0)
-                                .color(c.ink_sub),
-                        ]
-                        .spacing(2)
-                        .align_x(Alignment::Center)
-                        .into()
-                    } else {
-                        text(glyph.clone())
-                            .size(24.0)
-                            .color(c.ink)
-                            .align_x(iced::alignment::Horizontal::Center)
-                            .align_y(iced::alignment::Vertical::Center)
-                            .into()
-                    };
-
-                    let tile = button(
-                        container(inner)
+                    let glyph = glyph.clone();
+                    let name = name.clone();
+                    r = r.push(
+                        container(tile_of(glyph, name, *is_k))
                             .width(Length::Fill)
-                            .height(if *is_k { 52.0 } else { 50.0 })
-                            .center_x(Length::Fill)
-                            .center_y(if *is_k { 52.0 } else { 50.0 }),
-                    )
-                    .width(Length::Fill)
-                    .padding(2)
-                    .on_press(EmojiMsg::Pick(pick_g))
-                    .style(move |_, st| {
-                        let hov = matches!(st, button::Status::Hovered);
-                        button::Style {
-                            background: Some(Background::Color(if hov {
-                                mix_col(c.surface_hover, c.accent_mint, 0.28)
-                            } else {
-                                c.surface_hover
-                            })),
-                            border: Border {
-                                color: if hov {
-                                    c.accent_mint
-                                } else {
-                                    Color {
-                                        a: 0.30,
-                                        ..c.surface_divider
-                                    }
-                                },
-                                width: if hov { 1.4 } else { 1.0 },
-                                radius: 11.0.into(),
-                            },
-                            ..Default::default()
-                        }
-                    });
-                    r = r.push(tile);
+                            .height(tile_h)
+                            .center_y(tile_h),
+                    );
                 }
                 for _ in chunk.len()..cols {
                     r = r.push(Space::new().width(Length::Fill));
                 }
-                col = col.push(r);
+                col.push(r)
+            };
+
+            let mut col = if kaomoji_items.is_empty() || emoji_items.is_empty() {
+                // Pure-emoji or pure-kaomoji sets keep the classic single grid.
+                let cols = if kaomoji_items.is_empty() { 8 } else { 3 };
+                for chunk in items.chunks(cols) {
+                    let refs: Vec<&(String, String, bool)> = chunk.iter().collect();
+                    col = push_row(col, &refs, cols, tile_h);
+                }
+                col
+            } else {
+                // Mixed recents: emoji keep the dense 8-col grid, kaomoji get a
+                // wide 3-col strip beneath so a single kaomoji does not
+                // collapse the whole grid to 3 columns.
+                for chunk in emoji_items.chunks(8) {
+                    col = push_row(col, chunk, 8, tile_h);
+                }
+                for chunk in kaomoji_items.chunks(3) {
+                    col = push_row(col, chunk, 3, 52.0);
+                }
+                col
+            };
+
+            // Compact footer pill inside the scroll area balances short lists.
+            if items.len() < 48 {
+                let pill = container(
+                    text(format!("{} items · click to insert", items.len()))
+                        .font(MED_FONT)
+                        .size(9.5)
+                        .color(c.ink_sub),
+                )
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.surface_tile)),
+                    border: Border {
+                        color: c.surface_divider,
+                        width: 1.0,
+                        radius: 10.0.into(),
+                    },
+                    ..Default::default()
+                });
+                col = col
+                    .push(Space::new().width(Length::Fill).height(2))
+                    .push(container(pill).width(Length::Shrink).center_x(Length::Fill));
             }
+
             scrollable(col)
                 .direction(scrollable::Direction::Vertical(
                     scrollable::Scrollbar::hidden(),

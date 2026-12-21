@@ -5,8 +5,8 @@
 
 use crate::anim::{ease_in_cubic, ease_out_back};
 use crate::sekai::{
-    BOLD_FONT, MED_FONT, MS_FONT, SekaiPalette, mix_col, sekai_card, sekai_diamond,
-    sekai_pill_btn, sekai_plate, sticker_text,
+    BOLD_FONT, MED_FONT, MS_FONT, SekaiPalette, mix_col, sekai_card, sekai_diamond, sekai_pill_btn,
+    sekai_plate, sticker_text,
 };
 use iced::widget::{
     Space, button, column, container, float, mouse_area, row, scrollable, stack, text, text_input,
@@ -247,11 +247,28 @@ pub fn parse_niri_keybinds_kdl(raw: &str) -> Vec<KeybindEntry> {
         // Extract optional hotkey-overlay-title="..."
         let title = if let Some(idx) = lhs.find("hotkey-overlay-title=\"") {
             let rest = &lhs[idx + "hotkey-overlay-title=\"".len()..];
-            rest.split('"')
-                .next()
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .map(String::from)
+            // Split at the terminating quote only — a backslash escapes the next
+            // char so `\"` inside the string must not end the title.
+            let mut escaped = false;
+            let mut title = String::new();
+            for ch in rest.chars() {
+                if escaped {
+                    escaped = false;
+                    title.push(ch);
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    break;
+                } else {
+                    title.push(ch);
+                }
+            }
+            let trimmed = title.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
         } else {
             None
         };
@@ -426,11 +443,7 @@ impl KeybindsStudioState {
 
         let icon_btn = |cp: &'static str, msg: KeybindsMsg| {
             container(sekai_pill_btn(
-                text(cp)
-                    .font(MS_FONT)
-                    .size(16.0)
-                    .color(c.ring_white)
-                    .into(),
+                text(cp).font(MS_FONT).size(16.0).color(c.ring_white).into(),
                 Background::Color(c.chip_fill),
                 11.0,
                 [4, 4],
@@ -442,12 +455,11 @@ impl KeybindsStudioState {
 
         let mode_btn = |lbl: &'static str, mode: KeybindsViewMode| {
             let act = self.view_mode == mode;
-            button(
-                text(lbl)
-                    .font(BOLD_FONT)
-                    .size(9.8)
-                    .color(if act { c.on_accent } else { c.ring_white }),
-            )
+            button(text(lbl).font(BOLD_FONT).size(9.8).color(if act {
+                c.on_accent
+            } else {
+                c.ring_white
+            }))
             .padding([5, 11])
             .on_press(KeybindsMsg::SetViewMode(mode))
             .style(move |_, _| button::Style {
@@ -534,12 +546,11 @@ impl KeybindsStudioState {
         for f in ModFilter::ALL {
             let act = self.filter == f;
             filters = filters.push(
-                button(
-                    text(f.label())
-                        .font(BOLD_FONT)
-                        .size(10.0)
-                        .color(if act { c.on_accent } else { c.ink }),
-                )
+                button(text(f.label()).font(BOLD_FONT).size(10.0).color(if act {
+                    c.on_accent
+                } else {
+                    c.ink
+                }))
                 .padding([5, 10])
                 .on_press(KeybindsMsg::SetFilter(f))
                 .style(move |_, st| {
@@ -600,7 +611,11 @@ impl KeybindsStudioState {
                         text(cat.to_ascii_uppercase())
                             .font(BOLD_FONT)
                             .size(10.0)
-                            .color(if palette.is_dark { c.accent_mint } else { c.line }),
+                            .color(if palette.is_dark {
+                                c.accent_mint
+                            } else {
+                                c.line
+                            }),
                         text(format!("({})", cat_indices.len()))
                             .font(MED_FONT)
                             .size(9.5)
@@ -617,20 +632,18 @@ impl KeybindsStudioState {
                         let mut caps = row![].spacing(3).align_y(Alignment::Center);
                         for (ki, k) in e.keys.iter().enumerate() {
                             if ki > 0 {
-                                caps = caps.push(
-                                    text("+").font(BOLD_FONT).size(9.0).color(c.ink_sub),
-                                );
+                                caps =
+                                    caps.push(text("+").font(BOLD_FONT).size(9.0).color(c.ink_sub));
                             }
-                            let is_mod = matches!(
-                                k.as_str(),
-                                "Mod" | "Ctrl" | "Alt" | "Shift" | "Super"
-                            );
+                            let is_mod =
+                                matches!(k.as_str(), "Mod" | "Ctrl" | "Alt" | "Shift" | "Super");
                             caps = caps.push(
                                 container(
-                                    text(k.as_str())
-                                        .font(BOLD_FONT)
-                                        .size(9.2)
-                                        .color(if is_mod { c.on_accent } else { c.ink }),
+                                    text(k.as_str()).font(BOLD_FONT).size(9.2).color(if is_mod {
+                                        c.on_accent
+                                    } else {
+                                        c.ink
+                                    }),
                                 )
                                 .padding([2, 6])
                                 .style(move |_| container::Style {
@@ -649,22 +662,15 @@ impl KeybindsStudioState {
                             );
                         }
 
-                        let short_title: String =
-                            truncate_chars(&e.title, 34, "…");
+                        let short_title: String = truncate_chars(&e.title, 34, "…");
                         let short_act: String = truncate_chars(&e.raw_action, 40, "…");
 
                         let item_btn = button(
                             row![
                                 column![
                                     caps,
-                                    text(short_title)
-                                        .font(BOLD_FONT)
-                                        .size(11.0)
-                                        .color(c.ink),
-                                    text(short_act)
-                                        .font(MED_FONT)
-                                        .size(9.2)
-                                        .color(c.ink_sub),
+                                    text(short_title).font(BOLD_FONT).size(11.0).color(c.ink),
+                                    text(short_act).font(MED_FONT).size(9.2).color(c.ink_sub),
                                 ]
                                 .spacing(3)
                                 .width(Length::Fill),
@@ -776,7 +782,11 @@ impl KeybindsStudioState {
             .into()
     }
 
-    fn view_visual_keyboard<'a>(&'a self, filtered: &[usize], c: SekaiPalette) -> Element<'a, KeybindsMsg> {
+    fn view_visual_keyboard<'a>(
+        &'a self,
+        filtered: &[usize],
+        c: SekaiPalette,
+    ) -> Element<'a, KeybindsMsg> {
         let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for &idx in filtered {
             if let Some(e) = self.entries.get(idx) {
@@ -789,32 +799,75 @@ impl KeybindsStudioState {
 
         let rows_spec: [&[(&str, &str, f32)]; 5] = [
             &[
-                ("ESC", "Esc", 1.15), ("1", "1", 1.0), ("2", "2", 1.0), ("3", "3", 1.0),
-                ("4", "4", 1.0), ("5", "5", 1.0), ("6", "6", 1.0), ("7", "7", 1.0),
-                ("8", "8", 1.0), ("9", "9", 1.0), ("0", "0", 1.0), ("-", "-", 1.0),
-                ("=", "=", 1.0), ("BKSP", "Bksp", 1.75),
+                ("ESC", "Esc", 1.15),
+                ("1", "1", 1.0),
+                ("2", "2", 1.0),
+                ("3", "3", 1.0),
+                ("4", "4", 1.0),
+                ("5", "5", 1.0),
+                ("6", "6", 1.0),
+                ("7", "7", 1.0),
+                ("8", "8", 1.0),
+                ("9", "9", 1.0),
+                ("0", "0", 1.0),
+                ("-", "-", 1.0),
+                ("=", "=", 1.0),
+                ("BKSP", "Bksp", 1.75),
             ],
             &[
-                ("TAB", "Tab", 1.45), ("Q", "Q", 1.0), ("W", "W", 1.0), ("E", "E", 1.0),
-                ("R", "R", 1.0), ("T", "T", 1.0), ("Y", "Y", 1.0), ("U", "U", 1.0),
-                ("I", "I", 1.0), ("O", "O", 1.0), ("P", "P", 1.0), ("[", "[", 1.0),
-                ("]", "]", 1.0), ("PRTSC", "Prt", 1.45),
+                ("TAB", "Tab", 1.45),
+                ("Q", "Q", 1.0),
+                ("W", "W", 1.0),
+                ("E", "E", 1.0),
+                ("R", "R", 1.0),
+                ("T", "T", 1.0),
+                ("Y", "Y", 1.0),
+                ("U", "U", 1.0),
+                ("I", "I", 1.0),
+                ("O", "O", 1.0),
+                ("P", "P", 1.0),
+                ("[", "[", 1.0),
+                ("]", "]", 1.0),
+                ("PRTSC", "Prt", 1.45),
             ],
             &[
-                ("CAPS", "Caps", 1.70), ("A", "A", 1.0), ("S", "S", 1.0), ("D", "D", 1.0),
-                ("F", "F", 1.0), ("G", "G", 1.0), ("H", "H", 1.0), ("J", "J", 1.0),
-                ("K", "K", 1.0), ("L", "L", 1.0), (";", ";", 1.0), ("'", "'", 1.0),
+                ("CAPS", "Caps", 1.70),
+                ("A", "A", 1.0),
+                ("S", "S", 1.0),
+                ("D", "D", 1.0),
+                ("F", "F", 1.0),
+                ("G", "G", 1.0),
+                ("H", "H", 1.0),
+                ("J", "J", 1.0),
+                ("K", "K", 1.0),
+                ("L", "L", 1.0),
+                (";", ";", 1.0),
+                ("'", "'", 1.0),
                 ("ENTER", "Enter", 2.20),
             ],
             &[
-                ("SHIFT", "Shift", 2.15), ("Z", "Z", 1.0), ("X", "X", 1.0), ("C", "C", 1.0),
-                ("V", "V", 1.0), ("B", "B", 1.0), ("N", "N", 1.0), ("M", "M", 1.0),
-                (",", ",", 1.0), (".", ".", 1.0), ("/", "/", 1.0), ("UP", "↑", 1.15),
+                ("SHIFT", "Shift", 2.15),
+                ("Z", "Z", 1.0),
+                ("X", "X", 1.0),
+                ("C", "C", 1.0),
+                ("V", "V", 1.0),
+                ("B", "B", 1.0),
+                ("N", "N", 1.0),
+                ("M", "M", 1.0),
+                (",", ",", 1.0),
+                (".", ".", 1.0),
+                ("/", "/", 1.0),
+                ("UP", "↑", 1.15),
                 ("DEL", "Del", 1.60),
             ],
             &[
-                ("CTRL", "Ctrl", 1.4), ("MOD", "Mod", 1.5), ("ALT", "Alt", 1.4),
-                ("SPACE", "Space", 5.6), ("LEFT", "←", 1.3), ("DOWN", "↓", 1.3), ("RIGHT", "→", 1.3),
+                ("CTRL", "Ctrl", 1.4),
+                ("MOD", "Mod", 1.5),
+                ("ALT", "Alt", 1.4),
+                ("SPACE", "Space", 5.6),
+                ("LEFT", "←", 1.3),
+                ("DOWN", "↓", 1.3),
+                ("RIGHT", "→", 1.3),
             ],
         ];
 
@@ -825,17 +878,17 @@ impl KeybindsStudioState {
                 let cnt = counts.get(tok).copied().unwrap_or(0);
                 let is_sel = self.selected_key.as_deref() == Some(tok);
                 let is_bound = cnt > 0;
-                let next_sel = if is_sel {
-                    None
-                } else {
-                    Some(tok.to_string())
-                };
+                let next_sel = if is_sel { None } else { Some(tok.to_string()) };
                 let portion = (weight * 10.0).round() as u16;
                 let cap_col = column![
                     text(label)
                         .font(BOLD_FONT)
                         .size(10.0)
-                        .color(if is_sel || is_bound { c.on_accent } else { c.ink_sub }),
+                        .color(if is_sel || is_bound {
+                            c.on_accent
+                        } else {
+                            c.ink_sub
+                        }),
                     text(if is_bound {
                         format!("{cnt}")
                     } else {
@@ -843,7 +896,11 @@ impl KeybindsStudioState {
                     })
                     .font(BOLD_FONT)
                     .size(7.6)
-                    .color(if is_sel || is_bound { c.on_accent } else { c.ink_sub }),
+                    .color(if is_sel || is_bound {
+                        c.on_accent
+                    } else {
+                        c.ink_sub
+                    }),
                 ]
                 .spacing(0)
                 .align_x(Alignment::Center);
@@ -920,7 +977,10 @@ impl KeybindsStudioState {
             sekai_diamond(6.0, c.accent_mint, Color::TRANSPARENT),
             text(match &self.selected_key {
                 Some(k) => format!("Binding untuk tombol [{k}] ({})", sel_indices.len()),
-                None => format!("Klik tombol mana saja di keyboard untuk memfilter ({} aktif)", filtered.len()),
+                None => format!(
+                    "Klik tombol mana saja di keyboard untuk memfilter ({} aktif)",
+                    filtered.len()
+                ),
             })
             .font(BOLD_FONT)
             .size(10.5)
@@ -956,12 +1016,21 @@ impl KeybindsStudioState {
                 let btn = button(
                     row![
                         column![
-                            text(e.combo.as_str()).font(BOLD_FONT).size(10.0).color(c.accent_mint),
-                            text(e.title.as_str()).font(MED_FONT).size(10.5).color(c.ink),
+                            text(e.combo.as_str())
+                                .font(BOLD_FONT)
+                                .size(10.0)
+                                .color(c.accent_mint),
+                            text(e.title.as_str())
+                                .font(MED_FONT)
+                                .size(10.5)
+                                .color(c.ink),
                         ]
                         .spacing(1)
                         .width(Length::Fill),
-                        text("\u{e037}").font(MS_FONT).size(15.0).color(c.accent_cyan),
+                        text("\u{e037}")
+                            .font(MS_FONT)
+                            .size(15.0)
+                            .color(c.accent_cyan),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -978,7 +1047,11 @@ impl KeybindsStudioState {
                             c.surface_hover
                         })),
                         border: Border {
-                            color: if hov { c.accent_mint } else { c.surface_divider },
+                            color: if hov {
+                                c.accent_mint
+                            } else {
+                                c.surface_divider
+                            },
                             width: 1.0,
                             radius: 9.0.into(),
                         },

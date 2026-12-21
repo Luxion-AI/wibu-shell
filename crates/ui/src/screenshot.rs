@@ -559,7 +559,7 @@ impl ScreenshotState {
             let hint_pill = sekai_chip_pill(
                 row![
                     sekai_diamond(7.5, c.accent_mint, c.ring_white),
-                    text("Drag pilih area  •  Klik kanan+drag Annotate  •  F Fullscreen  •  Esc batal")
+                    text("Drag area · Right-drag Annotate · F Fullscreen · Esc cancel")
                         .size(12.0)
                         .font(BOLD_FONT)
                         .color(c.ink),
@@ -708,7 +708,8 @@ impl ScreenshotState {
             );
 
             // Smart toolbar placement: below selection -> inside bottom edge -> above selection
-            let approx_w = 640.0_f32;
+            // Generous width estimate: every action pill plus Fullscreen, Cancel, and gaps.
+            let approx_w = (ShotAction::ALL.len() as f32 * 84.0 + 180.0).min(bw - 24.0);
             let bar_h = 44.0_f32;
             let sel_bot = self.sel_y + self.sel_h;
             let bar_x = (self.sel_x + self.sel_w * 0.5 - approx_w * 0.5)
@@ -1128,9 +1129,9 @@ impl ShotPreviewState {
         let status_row = row![
             sekai_diamond(7.5, if self.saved { c.green } else { c.accent_mint }, c.ring_white),
             text(if self.saved {
-                "Tersimpan & disalin"
+                "Saved & copied"
             } else {
-                "Disalin ke clipboard"
+                "Copied to clipboard"
             })
             .size(11.8)
             .font(BOLD_FONT)
@@ -1431,7 +1432,7 @@ pub fn execute_shot_action(
 pub fn reuse_preview_copy(path: &FsPath) {
     if let Ok(bytes) = std::fs::read(path) {
         copy_png_to_clipboard(&bytes);
-        send_toast("Disalin ke clipboard", "Screenshot region");
+        send_toast("Copied to clipboard", "Screenshot region");
     }
 }
 

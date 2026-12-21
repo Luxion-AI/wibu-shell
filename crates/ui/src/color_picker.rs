@@ -132,13 +132,9 @@ impl ColorPickerState {
             .height(Length::Fill)
             .content_fit(ContentFit::Fill);
 
-        let overlay = Canvas::new(LoupeProgram {
-            state: self,
-            c,
-            is_dark: palette.is_dark,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill);
+        let overlay = Canvas::new(LoupeProgram { state: self, c })
+            .width(Length::Fill)
+            .height(Length::Fill);
 
         stack![bg, overlay]
             .width(Length::Fill)
@@ -159,7 +155,6 @@ pub fn copy_text_to_clipboard(text: &str) {
 struct LoupeProgram<'a> {
     state: &'a ColorPickerState,
     c: SekaiPalette,
-    is_dark: bool,
 }
 
 impl<'a> canvas::Program<PickerMsg> for LoupeProgram<'a> {
@@ -252,28 +247,21 @@ impl<'a> canvas::Program<PickerMsg> for LoupeProgram<'a> {
         }
 
         // Outer SekaiPop dark-enamel shell with hard offset shadow
-        let bg_fill = if self.is_dark {
-            c.surface
-        } else {
-            Color::from_rgb8(16, 22, 28)
-        };
         frame.fill(
             &Path::rounded_rectangle(
                 Point::new(hx + 3.0, hy + 5.0),
                 Size::new(card_w, card_h),
                 18.0.into(),
             ),
-            Color::from_rgba(0.0, 0.0, 0.0, 0.42),
+            c.line_shadow,
         );
         frame.fill(
             &Path::rounded_rectangle(Point::new(hx, hy), Size::new(card_w, card_h), 18.0.into()),
-            bg_fill,
+            c.surface,
         );
         frame.stroke(
             &Path::rounded_rectangle(Point::new(hx, hy), Size::new(card_w, card_h), 18.0.into()),
-            Stroke::default()
-                .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.85))
-                .with_width(1.8),
+            Stroke::default().with_color(c.ring_white).with_width(1.8),
         );
 
         // 3. Magnified 11×11 pixel mosaic inside loupe frame
@@ -345,9 +333,7 @@ impl<'a> canvas::Program<PickerMsg> for LoupeProgram<'a> {
         );
         frame.stroke(
             &Path::rounded_rectangle(Point::new(hx + 10.0, info_y), Size::new(34.0, 34.0), 9.0.into()),
-            Stroke::default()
-                .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.85))
-                .with_width(1.5),
+            Stroke::default().with_color(c.ring_white).with_width(1.5),
         );
 
         // Primary formatted value
@@ -355,7 +341,7 @@ impl<'a> canvas::Program<PickerMsg> for LoupeProgram<'a> {
         frame.fill_text(canvas::Text {
             content: primary,
             position: Point::new(hx + 52.0, info_y + 9.0),
-            color: Color::from_rgb8(242, 248, 252),
+            color: c.ink,
             size: 13.0.into(),
             font: BOLD_FONT,
             align_y: iced::alignment::Vertical::Center,
@@ -384,7 +370,7 @@ impl<'a> canvas::Program<PickerMsg> for LoupeProgram<'a> {
                 "RGB {r},{g},{b}  ·  HSL {h:.0}° {s:.0}% {l:.0}%"
             ),
             position: Point::new(hx + 10.0, info_y + 50.0),
-            color: Color::from_rgb8(178, 194, 206),
+            color: c.ink_sub,
             size: 9.2.into(),
             font: MED_FONT,
             align_y: iced::alignment::Vertical::Center,
@@ -395,7 +381,7 @@ impl<'a> canvas::Program<PickerMsg> for LoupeProgram<'a> {
         frame.fill_text(canvas::Text {
             content: "Klik: Salin · Klik Kanan/Tab: Format · Esc: Batal".to_string(),
             position: Point::new(hx + card_w * 0.5, hy + card_h - 14.0),
-            color: Color::from_rgb8(142, 160, 174),
+            color: c.ink_sub,
             size: 8.6.into(),
             font: MED_FONT,
             align_x: iced::alignment::Horizontal::Center.into(),

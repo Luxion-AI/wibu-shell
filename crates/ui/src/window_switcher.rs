@@ -106,6 +106,12 @@ impl WindowSwitcherState {
         }
     }
 
+    /// Drops the cached app-icon handles (mirrors the Dock API) so the daemon
+    /// can force a fresh icon resolution after an app-list refresh.
+    pub fn clear_icon_cache(&mut self) {
+        self.icons.clear();
+    }
+
     pub fn start_open(&mut self) {
         self.close_started = None;
         self.open_started = Some(Instant::now());
@@ -191,7 +197,7 @@ impl WindowSwitcherState {
         .width(32.0);
 
         let count_pill = sekai_chip_pill(
-            text(format!("{} JENDELA", self.entries.len()))
+            text(format!("{} WINDOWS", self.entries.len()))
                 .font(BOLD_FONT)
                 .size(9.5)
                 .color(c.ring_white)
@@ -284,7 +290,11 @@ impl WindowSwitcherState {
                         )
                         .font(BOLD_FONT)
                         .size(19.0)
-                        .color(if sel { c.on_accent } else { c.accent_mint }),
+                        .color(if sel {
+                            c.on_accent
+                        } else {
+                            c.accent_mint
+                        }),
                     )
                     .width(42.0)
                     .height(42.0)
@@ -332,63 +342,59 @@ impl WindowSwitcherState {
 
                 if item.is_urgent {
                     badge_row = badge_row.push(
-                        container(
-                            text("!").font(BOLD_FONT).size(8.6).color(c.ring_white),
-                        )
-                        .padding([2, 5])
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(c.coral)),
-                            border: Border {
-                                radius: 6.0.into(),
+                        // `on_accent` keeps crisp contrast on coral in mono theme.
+                        container(text("!").font(BOLD_FONT).size(8.6).color(c.on_accent))
+                            .padding([2, 5])
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(c.coral)),
+                                border: Border {
+                                    radius: 6.0.into(),
+                                    ..Default::default()
+                                },
                                 ..Default::default()
-                            },
-                            ..Default::default()
-                        }),
+                            }),
                     );
                 } else if item.is_focused {
                     badge_row = badge_row.push(
-                        container(
-                            text("NOW").font(BOLD_FONT).size(8.0).color(c.on_accent),
-                        )
-                        .padding([2, 5])
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(c.green)),
-                            border: Border {
-                                radius: 6.0.into(),
+                        container(text("ACTIVE").font(BOLD_FONT).size(8.0).color(c.on_accent))
+                            .padding([2, 5])
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(c.green)),
+                                border: Border {
+                                    radius: 6.0.into(),
+                                    ..Default::default()
+                                },
                                 ..Default::default()
-                            },
-                            ..Default::default()
-                        }),
+                            }),
                     );
                 } else if item.is_floating {
                     badge_row = badge_row.push(
-                        text("\u{e2c0}").font(MS_FONT).size(12.0).color(c.accent_cyan),
+                        text("\u{e2c0}")
+                            .font(MS_FONT)
+                            .size(12.0)
+                            .color(c.accent_cyan),
                     );
                 }
 
-                let close_win_btn = button(
-                    text("\u{e5cd}")
-                        .font(MS_FONT)
-                        .size(12.0)
-                        .color(c.ink_sub),
-                )
-                .padding([2, 4])
-                .on_press(SwitcherMsg::CloseWindow(item.id))
-                .style(move |_, st| {
-                    let hov = matches!(st, button::Status::Hovered);
-                    button::Style {
-                        background: Some(Background::Color(if hov {
-                            mix_col(c.surface_tile, c.coral, 0.28)
-                        } else {
-                            Color::TRANSPARENT
-                        })),
-                        border: Border {
-                            radius: 6.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }
-                });
+                let close_win_btn =
+                    button(text("\u{e5cd}").font(MS_FONT).size(12.0).color(c.ink_sub))
+                        .padding([2, 4])
+                        .on_press(SwitcherMsg::CloseWindow(item.id))
+                        .style(move |_, st| {
+                            let hov = matches!(st, button::Status::Hovered);
+                            button::Style {
+                                background: Some(Background::Color(if hov {
+                                    mix_col(c.surface_tile, c.coral, 0.28)
+                                } else {
+                                    Color::TRANSPARENT
+                                })),
+                                border: Border {
+                                    radius: 6.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }
+                        });
 
                 let top_meta = row![badge_row, Space::new().width(Length::Fill), close_win_btn]
                     .align_y(Alignment::Center);
@@ -408,10 +414,7 @@ impl WindowSwitcherState {
                             .font(BOLD_FONT)
                             .size(11.2)
                             .color(c.ink),
-                        text(title_short)
-                            .font(MED_FONT)
-                            .size(9.5)
-                            .color(c.ink_sub),
+                        text(title_short).font(MED_FONT).size(9.5).color(c.ink_sub),
                     ]
                     .spacing(3)
                     .align_x(Alignment::Center),
@@ -471,12 +474,9 @@ impl WindowSwitcherState {
 
         let footer = row![
             sekai_diamond(6.0, c.accent_mint, Color::TRANSPARENT),
-            text(active_caption)
-                .font(BOLD_FONT)
-                .size(10.5)
-                .color(c.ink),
+            text(active_caption).font(BOLD_FONT).size(10.5).color(c.ink),
             Space::new().width(Length::Fill),
-            text("Tab/←→ Pilih · Enter Fokus · Del Tutup · Esc Batal")
+            text("Tab/←→ Select · Enter Focus · Del Close · Esc Cancel")
                 .font(MED_FONT)
                 .size(9.6)
                 .color(c.ink_sub),
@@ -532,7 +532,12 @@ pub fn build_mru_entries(niri: &NiriSnapshot, mru: &[u64]) -> Vec<SwitcherEntry>
     let mut wins: Vec<&NiriWindowInfo> = niri.windows.iter().collect();
     wins.sort_by_key(|w| {
         let mru_rank = mru.iter().position(|&id| id == w.id).unwrap_or(usize::MAX);
-        (!w.is_focused, mru_rank, w.workspace_id.unwrap_or(u64::MAX), w.id)
+        (
+            !w.is_focused,
+            mru_rank,
+            w.workspace_id.unwrap_or(u64::MAX),
+            w.id,
+        )
     });
 
     wins.into_iter()
@@ -562,13 +567,15 @@ pub fn build_mru_entries(niri: &NiriSnapshot, mru: &[u64]) -> Vec<SwitcherEntry>
 
 fn nice_app_name(app_id: &str, title: &str) -> String {
     let low = app_id.trim().to_ascii_lowercase();
-    if (low.starts_with("chrome-")
-        || low.starts_with("brave-")
-        || low.starts_with("msedge-")
-        || low.starts_with("chromium-"))
+    // Browser-PWA app IDs are raw hash namespaces (chrome-<hash>, brave-*,
+    // vivaldi-*, chromium-*): collapse them to a clean "Web App" label —
+    // the window title carries identity.
+    if ["chrome-", "brave-", "vivaldi-", "chromium-"]
+        .iter()
+        .any(|p| low.starts_with(p))
         && !title.trim().is_empty()
     {
-        return title.trim().to_string();
+        return "Web App".to_string();
     }
     let raw = app_id.rsplit('.').next().unwrap_or(app_id).trim();
     if raw.is_empty() {
@@ -640,7 +647,10 @@ mod tests {
         };
         let mut st = WindowSwitcherState::new();
         st.sync_windows(&snap, &[20, 30, 10], &[], true);
-        assert_eq!(st.entries.iter().map(|e| e.id).collect::<Vec<_>>(), vec![20, 30, 10]);
+        assert_eq!(
+            st.entries.iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![20, 30, 10]
+        );
         assert_eq!(st.selected, 1);
         assert_eq!(st.selected_window_id(), Some(30));
         st.step(1);

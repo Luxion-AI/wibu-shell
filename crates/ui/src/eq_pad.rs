@@ -441,10 +441,11 @@ fn build_oled_screen<'a>(
         ee.active_preset.as_str()
     };
     let khz = (ee.sample_rate.max(44100) as f32) / 1000.0;
-    let fmt = if ee.sample_format.is_empty() {
-        "32f"
-    } else {
-        ee.sample_format.as_str()
+    let fmt = match ee.sample_format.as_str() {
+        "" | "32f" | "F32LE" => "32-bit",
+        "16" | "S16LE" => "16-bit",
+        "24" | "S24LE" => "24-bit",
+        other => other,
     };
 
     // OLED Top Status Bar

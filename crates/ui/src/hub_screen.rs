@@ -1258,7 +1258,13 @@ impl HubPhoneState {
 
         let dsp_on = ee.running && !ee.bypassed;
         self.draw_pill(pm, 834.0, 136.0, 146.0, 54.0, if dsp_on { "DSP ON" } else { "BYPASSED" }, dsp_on, self.hover_hit == HubHit::ToggleDspBypass, c.accent_mint, c);
-        let spec = format!("{}kHz · {} · {}q", ee.sample_rate / 1000, if ee.sample_format.is_empty() { "32f" } else { &ee.sample_format }, ee.quantum.max(256));
+        let fmt = match ee.sample_format.as_str() {
+            "" | "32f" | "F32LE" => "32-bit",
+            "16" | "S16LE" => "16-bit",
+            "24" | "S24LE" => "24-bit",
+            other => other,
+        };
+        let spec = format!("{}kHz · {} · {}q", ee.sample_rate / 1000, fmt, ee.quantum.max(256));
         fill_rounded_rect(pm, 990.0, 136.0, 168.0, 54.0, 16.0, c.chip_fill);
         stroke_rounded_rect(pm, 990.0, 136.0, 168.0, 54.0, 16.0, 1.4, c.surface_divider);
         draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &spec, 996.0, 144.0, 156.0, 18.0, 12.2, 16.0, true, Align::Center, c.accent_mint_text(c));
@@ -1773,8 +1779,8 @@ impl HubPhoneState {
             pose: self.render_pose,
             x_shift: self.x_shift,
             y_lift: self.y_lift,
-            peek_fraction: 0.90,
-            center_vertical: false,
+            peek_fraction: 1.0,
+            center_vertical: true,
             moving: self.has_active_animation(),
             palette,
             cache,
@@ -1787,8 +1793,8 @@ impl HubPhoneState {
             pose: self.render_pose,
             x_shift: self.x_shift,
             y_lift: self.y_lift,
-            peek_fraction: 0.90,
-            center_vertical: false,
+            peek_fraction: 1.0,
+            center_vertical: true,
             tex_gen: self.tex_gen,
             pixels: Arc::clone(&self.frame_pixels),
         })

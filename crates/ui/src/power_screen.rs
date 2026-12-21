@@ -8,10 +8,10 @@ use crate::phone_screen::{
 };
 use crate::sekai::skia::{
     SkiaSekai, draw_diamond, draw_sekai_bg, draw_sekai_card, draw_sekai_pill, draw_sekai_plate,
-    draw_sticker_text, mix as skia_mix,
+    draw_sticker_text, mix as skia_mix, to_text,
 };
 use crate::sticker_ui::PowerAction;
-use cosmic_text::{Align, Color as TextColor, FontSystem, SwashCache};
+use cosmic_text::{Align, FontSystem, SwashCache};
 use iced::widget::canvas::{self, Canvas};
 use iced::widget::{Shader, stack};
 use iced::{Element, Length};
@@ -35,18 +35,45 @@ struct PowerDef {
     glyph: &'static str,
     action: PowerAction,
     confirm: bool,
-    rgb: (u8, u8, u8),
+    tone: PowerTone,
+}
+
+/// Semantic power-deck accent tones resolved through the active `SkiaSekai` palette
+/// so mono/light themes desaturate every card cleanly.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PowerTone {
+    Coral,
+    Yellow,
+    Mint,
+    Alt,
+    Cyan,
+    Green,
+    Pink,
+}
+
+impl PowerTone {
+    fn color(self, c: &SkiaSekai) -> Color {
+        match self {
+            PowerTone::Coral => c.coral,
+            PowerTone::Yellow => c.yellow,
+            PowerTone::Mint => c.accent_mint,
+            PowerTone::Alt => c.accent_alt,
+            PowerTone::Cyan => c.accent_cyan,
+            PowerTone::Green => c.green,
+            PowerTone::Pink => c.pink,
+        }
+    }
 }
 
 const POWER_DEFS: [PowerDef; 8] = [
-    PowerDef { key: "1", title: "Shut down", sub: "Matikan laptop", glyph: "\u{e8ac}", action: PowerAction::Shutdown, confirm: true, rgb: (255, 111, 145) },
-    PowerDef { key: "2", title: "Reboot", sub: "Mulai ulang sistem", glyph: "\u{f053}", action: PowerAction::Reboot, confirm: true, rgb: (255, 186, 82) },
-    PowerDef { key: "3", title: "Sleep", sub: "Suspend + Kunci", glyph: "\u{ef44}", action: PowerAction::Sleep, confirm: false, rgb: (128, 213, 211) },
-    PowerDef { key: "4", title: "Hibernate", sub: "Simpan RAM ke disk", glyph: "\u{e53a}", action: PowerAction::Hibernate, confirm: false, rgb: (178, 200, 232) },
-    PowerDef { key: "5", title: "UEFI / BIOS", sub: "Setup firmware", glyph: "\u{e322}", action: PowerAction::Firmware, confirm: true, rgb: (110, 230, 227) },
-    PowerDef { key: "6", title: "Lock Screen", sub: "Kunci layar", glyph: "\u{e897}", action: PowerAction::Lock, confirm: false, rgb: (94, 234, 212) },
-    PowerDef { key: "7", title: "Log out", sub: "Keluar sesi Niri", glyph: "\u{e9ba}", action: PowerAction::Logout, confirm: true, rgb: (255, 143, 179) },
-    PowerDef { key: "8", title: "Sys Monitor", sub: "Buka btop terminal", glyph: "\u{eaa2}", action: PowerAction::Monitor, confirm: false, rgb: (151, 244, 240) },
+    PowerDef { key: "1", title: "Shut down", sub: "Power off system", glyph: "\u{e8ac}", action: PowerAction::Shutdown, confirm: true, tone: PowerTone::Coral },
+    PowerDef { key: "2", title: "Reboot", sub: "Restart system", glyph: "\u{f053}", action: PowerAction::Reboot, confirm: true, tone: PowerTone::Yellow },
+    PowerDef { key: "3", title: "Sleep", sub: "Suspend & lock", glyph: "\u{ef44}", action: PowerAction::Sleep, confirm: false, tone: PowerTone::Cyan },
+    PowerDef { key: "4", title: "Hibernate", sub: "Save RAM to disk", glyph: "\u{e53a}", action: PowerAction::Hibernate, confirm: false, tone: PowerTone::Alt },
+    PowerDef { key: "5", title: "UEFI / BIOS", sub: "Firmware setup", glyph: "\u{e322}", action: PowerAction::Firmware, confirm: true, tone: PowerTone::Mint },
+    PowerDef { key: "6", title: "Lock Screen", sub: "Lock session", glyph: "\u{e897}", action: PowerAction::Lock, confirm: false, tone: PowerTone::Green },
+    PowerDef { key: "7", title: "Log out", sub: "Exit Niri session", glyph: "\u{e9ba}", action: PowerAction::Logout, confirm: true, tone: PowerTone::Pink },
+    PowerDef { key: "8", title: "Sys Monitor", sub: "Open system monitor", glyph: "\u{eaa2}", action: PowerAction::Monitor, confirm: false, tone: PowerTone::Cyan },
 ];
 
 pub struct PowerPhoneState {
@@ -269,7 +296,9 @@ impl PowerPhoneState {
     }
 
     pub fn redraw(&mut self, palette: &ThemePalette, laptop: &LaptopStatus) {
-        let mut pm = Pixmap::new(LAND_W, LAND_H).expect("1214x654 pixmap");
+        let Some(mut pm) = Pixmap::new(LAND_W, LAND_H) else {
+            return;
+        };
         let c = SkiaSekai::from_theme(palette);
 
         // Rich SekaiPop dark-enamel background + subtle halftone dot field
@@ -329,11 +358,11 @@ impl PowerPhoneState {
 
             let armed = self.armed_idx == Some(i);
             let lit = self.hover_idx == Some(i) || self.selected_idx == i;
-            let accent = Color::from_rgba8(def.rgb.0, def.rgb.1, def.rgb.2, 255);
+            let accent = def.tone.color(&c);
             let lift_y = if armed { -5.0 } else if lit { -3.0 } else { 0.0 };
 
             if armed || lit {
-                let top = skia_mix(accent, Color::WHITE, if armed { 0.14 } else { 0.28 });
+                let top = skia_mix(accent, c.ring_white, if armed { 0.14 } else { 0.28 });
                 draw_sekai_plate(&mut pm, x, y + lift_y, w, h, 26.0, top, accent, c);
             } else {
                 draw_sekai_card(&mut pm, x, y + lift_y, w, h, 26.0, c);
@@ -342,7 +371,7 @@ impl PowerPhoneState {
             // Double-outlined icon keycap badge with crisp Material Symbols Rounded glyph
             let ix = x + 22.0;
             let iy = y + lift_y + 22.0;
-            let accent_text = TextColor::rgba(def.rgb.0, def.rgb.1, def.rgb.2, 255);
+            let accent_text = to_text(accent);
             if lit || armed {
                 draw_sekai_pill(&mut pm, ix, iy, 68.0, 68.0, 20.0, false, false, c.chip_fill, c);
                 draw_icon_into(
@@ -400,7 +429,7 @@ impl PowerPhoneState {
                 draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, def.title, x + 22.0, y + lift_y + 114.0, w - 44.0, 32.0, 23.5, 28.0, true, Align::Left, c.ink_text);
             }
             let sub = if armed {
-                "KLIK LAGI / ENTER!"
+                "Press again or Enter!"
             } else {
                 def.sub
             };
@@ -409,7 +438,7 @@ impl PowerPhoneState {
 
             if armed {
                 draw_sekai_pill(&mut pm, x + w - 134.0, y + lift_y + 22.0, 74.0, 34.0, 14.0, false, false, c.chip_fill, c);
-                draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "YAKIN?", x + w - 134.0, y + lift_y + 31.0, 74.0, 20.0, 12.5, 16.0, true, Align::Center, c.white_text);
+                draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "SURE?", x + w - 134.0, y + lift_y + 31.0, 74.0, 20.0, 12.5, 16.0, true, Align::Center, c.white_text);
             }
         }
 
@@ -419,7 +448,7 @@ impl PowerPhoneState {
             &mut self.font_system,
             &mut self.swash_cache,
             &mut pm,
-            "1–8 pilih  •  ←→↑↓ navigasi  •  Enter eksekusi  •  Alt+Arrows tilt  •  Esc batal",
+            "1–8 select  •  ←→↑↓ navigate  •  Enter to execute  •  Alt+Arrows tilt  •  Esc cancel",
             284.0,
             589.0,
             646.0,

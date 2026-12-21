@@ -1513,18 +1513,38 @@ fn build_bar_popup<'a, M: Clone + 'a>(
             // Expandable Audiophile EQ & EasyEffects Preset Studio
             if args.media_eq_open {
                 let preset_count_lbl = if ee.presets.is_empty() {
-                    "Presets".to_string()
+                    "no presets"
                 } else {
-                    format!("Presets ({})", ee.presets.len())
+                    "saved"
                 };
-                // Keep static-str labels for sekai_segment_switch while showing count neatly
-                let eq_tabs = sekai_segment_switch(
-                    vec![
-                        ("10-Band EQ", args.media_eq_tab == 0, map_msg(ViewAction::MediaSetEqTab(0))),
-                        ("EasyEffects Presets", args.media_eq_tab == 1, map_msg(ViewAction::MediaSetEqTab(1))),
-                    ],
-                    c,
-                );
+                // Count rides in its own subtle chip pill; tabs keep static-str labels
+                let eq_tabs = row![
+                    sekai_segment_switch(
+                        vec![
+                            ("10-Band EQ", args.media_eq_tab == 0, map_msg(ViewAction::MediaSetEqTab(0))),
+                            ("EasyEffects Presets", args.media_eq_tab == 1, map_msg(ViewAction::MediaSetEqTab(1))),
+                        ],
+                        c,
+                    ),
+                    Space::new().width(Length::Fill),
+                    sekai_chip_pill(
+                        text(format!(
+                            "{} · {}",
+                            ee.presets.len(),
+                            preset_count_lbl
+                        ))
+                        .font(BOLD_FONT)
+                        .size(9.5)
+                        .color(c.ink_sub)
+                        .into(),
+                        Background::Color(c.chip_fill),
+                        11.0,
+                        [4, 8],
+                        c,
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
 
                 let studio_body: Element<'a, M> = if args.media_eq_tab == 0 {
                     let bands = if ee.bands.len() >= 10 {
@@ -2920,20 +2940,33 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                             ..Default::default()
                         });
 
-                        let span_frac = ((d.high - min_lo) as f32 / (max_hi - min_lo) as f32).clamp(0.25, 1.0);
-                        let bar_w = (54.0 * span_frac).max(16.0);
-                        let range_bar = container(
-                            container(Space::new().width(bar_w).height(5.0)).style(move |_| {
-                                container::Style {
+                        // True offset pill: low..high spans the week's [min_lo, max_hi] range
+                        let span = (max_hi - min_lo).max(1) as f32;
+                        let left_p = (((d.low - min_lo) as f32 / span).clamp(0.0, 0.85) * 100.0)
+                            .round() as u16;
+                        let right_p = (((max_hi - d.high) as f32 / span).clamp(0.0, 0.85) * 100.0)
+                            .round() as u16;
+                        let mid_p = 100u16.saturating_sub(left_p).saturating_sub(right_p).max(12);
+                        let mut range_row = row![].spacing(0).width(Length::Fill);
+                        if left_p > 0 {
+                            range_row = range_row.push(Space::new().width(Length::FillPortion(left_p)));
+                        }
+                        range_row = range_row.push(
+                            container(Space::new().height(5.0))
+                                .width(Length::FillPortion(mid_p))
+                                .style(move |_| container::Style {
                                     background: Some(Background::Color(c.accent_mint)),
                                     border: Border {
                                         radius: 3.0.into(),
                                         ..Default::default()
                                     },
                                     ..Default::default()
-                                }
-                            }),
-                        )
+                                }),
+                        );
+                        if right_p > 0 {
+                            range_row = range_row.push(Space::new().width(Length::FillPortion(right_p)));
+                        }
+                        let range_bar = container(range_row)
                         .width(58)
                         .height(6)
                         .align_y(Alignment::Center)
@@ -3137,7 +3170,7 @@ fn build_bar_popup<'a, M: Clone + 'a>(
             let btop_btn = sekai_pill_btn(
                 row![
                     ms_icon_box("\u{E868}", 16.0, c.on_accent, 18.0, 18.0),
-                    text("Buka btop Monitor")
+                    text("Open System Monitor")
                         .font(BOLD_FONT)
                         .size(12.5)
                         .color(c.on_accent),
@@ -3464,24 +3497,64 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                     .name
                     .clone()
                     .unwrap_or_else(|| format!("Workspace {}", ws.idx));
+                let ws_urgent = ws_wins.iter().any(|w| w.is_urgent);
+                let win_count = ws_wins.len();
+                let coin_fill = if ws_active {
+                    c.accent_mint
+                } else if ws_urgent {
+                    c.coral
+                } else if win_count > 0 {
+                    c.accent_cyan
+                } else {
+                    c.surface
+                };
+                // Left color rail: mint when active, quiet divider otherwise
+                let rail_col = if ws_active {
+                    c.accent_mint
+                } else {
+                    c.surface_divider
+                };
                 let ws_hdr = button(
                     row![
-                        sekai_diamond(
-                            7.0,
-                            if ws_active { c.accent_mint } else { c.ink_sub },
-                            Color::TRANSPARENT,
-                        ),
+                        container(Space::new().width(3.0).height(24.0)).style(move |_| {
+                            container::Style {
+                                background: Some(Background::Color(rail_col)),
+                                border: Border {
+                                    radius: 2.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }
+                        }),
+                        sekai_ws_token(WsTokenArgs {
+                            label: ws.idx.to_string(),
+                            active: ws_active,
+                            occupied: win_count > 0,
+                            urgent: ws_urgent,
+                            other_display: false,
+                            window_count: win_count,
+                            fill: coin_fill,
+                            size: 28.0,
+                            c,
+                        }),
                         text(ws_lbl)
                             .font(BOLD_FONT)
-                            .size(11.0)
+                            .size(11.5)
                             .color(if ws_active { c.accent_mint } else { c.ink }),
                         Space::new().width(Length::Fill),
-                        text(format!("{} win", ws_wins.len()))
-                            .font(BOLD_FONT)
-                            .size(9.5)
-                            .color(c.ink_sub),
+                        sekai_chip_pill(
+                            text(format!("{} win", win_count))
+                                .font(BOLD_FONT)
+                                .size(9.0)
+                                .color(c.ink_sub)
+                                .into(),
+                            Background::Color(c.chip_fill),
+                            10.0,
+                            [3, 7],
+                            c,
+                        ),
                     ]
-                    .spacing(6)
+                    .spacing(7)
                     .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
@@ -3499,22 +3572,62 @@ fn build_bar_popup<'a, M: Clone + 'a>(
 
                 let mut group = column![ws_hdr].spacing(4);
                 if ws_wins.is_empty() {
-                    group = group.push(
-                        text("  (kosong)")
-                            .size(10.5)
+                    let empty_slot = row![
+                        sekai_diamond(5.0, c.surface_divider, Color::TRANSPARENT),
+                        text("Empty workspace")
+                            .font(BOLD_FONT)
+                            .size(10.0)
                             .color(c.ink_sub),
+                        Space::new().width(Length::Fill),
+                        text("0 wins")
+                            .font(BOLD_FONT)
+                            .size(9.0)
+                            .color(c.ink_sub),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center);
+                    group = group.push(
+                        container(empty_slot)
+                            .width(Length::Fill)
+                            .padding([6, 10])
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(Color {
+                                    a: 0.45,
+                                    ..c.surface_divider
+                                })),
+                                border: Border {
+                                    color: c.surface_divider,
+                                    width: 1.0,
+                                    radius: 9.0.into(),
+                                },
+                                ..Default::default()
+                            }),
                     );
                 } else {
                     for win in ws_wins {
-                        let app = win.app_id.as_deref().unwrap_or("App");
-                        let title = win.title.as_deref().unwrap_or(app);
+                        let app_raw = win.app_id.as_deref().unwrap_or("App");
+                        let title = win.title.as_deref().unwrap_or("");
+                        // Browser-PWA app IDs (chrome-<hash>, brave-*, vivaldi-*, chromium-*)
+                        // collapse to a clean "Web App" label — the window title carries identity.
+                        let app = window_app_label(app_raw, title);
                         let is_foc = win.is_focused;
                         let is_urg = win.is_urgent;
                         let is_fs = win.is_fullscreen;
                         let wid = win.id;
 
+                        let state_tag = if is_foc {
+                            ("LIVE", c.accent_mint)
+                        } else if is_urg {
+                            ("URG", c.coral)
+                        } else if is_fs {
+                            ("FS", c.yellow)
+                        } else {
+                            ("", c.ink_sub)
+                        };
+                        let has_stamp = !state_tag.0.is_empty();
+
                         let mut tag_row = row![
-                            text(truncate_chars(app, 18))
+                            text(truncate_chars(&app, 18))
                                 .font(BOLD_FONT)
                                 .size(9.5)
                                 .color(if is_urg { c.coral } else { c.accent_mint }),
@@ -3529,23 +3642,47 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                                     .color(c.yellow),
                             );
                         }
-                        if is_urg {
-                            tag_row = tag_row.push(
-                                text("URGENT")
-                                    .font(BOLD_FONT)
-                                    .size(8.5)
-                                    .color(c.coral),
-                            );
-                        }
 
                         let focus_btn = button(
-                            column![
-                                tag_row,
-                                text(truncate_chars(title, 38))
-                                    .size(11.5)
-                                    .color(c.ink),
+                            row![
+                                column![
+                                    tag_row,
+                                    text(truncate_chars(title, 38))
+                                        .size(11.5)
+                                        .color(c.ink),
+                                ]
+                                .spacing(2)
+                                .width(Length::Fill),
+                                Space::new().width(Length::Fill),
+                                if has_stamp {
+                                    // Double-bordered arcade status stamp (outer ring + inner face)
+                                    Element::from(
+                                        container(
+                                            text(state_tag.0)
+                                                .font(BOLD_FONT)
+                                                .size(8.5)
+                                                .color(c.on_accent),
+                                        )
+                                        .width(38.0)
+                                        .height(22.0)
+                                        .center_x(38.0)
+                                        .center_y(22.0)
+                                        .style(move |_| container::Style {
+                                            background: Some(Background::Color(state_tag.1)),
+                                            border: Border {
+                                                color: c.ring_white,
+                                                width: 1.6,
+                                                radius: 7.0.into(),
+                                            },
+                                            ..Default::default()
+                                        }),
+                                    )
+                                } else {
+                                    Element::from(Space::new().width(0).height(0))
+                                },
                             ]
-                            .spacing(2),
+                            .spacing(6)
+                            .align_y(Alignment::Center),
                         )
                         .width(Length::Fill)
                         .padding([6, 9])
@@ -3604,10 +3741,32 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                             }
                         });
 
+                        // Crisp left accent rail: mint when focused, coral when urgent
+                        let rail_col = if is_foc {
+                            c.accent_mint
+                        } else if is_urg {
+                            c.coral
+                        } else {
+                            c.surface_divider
+                        };
                         group = group.push(
-                            row![focus_btn, close_w]
-                                .spacing(5)
-                                .align_y(Alignment::Center),
+                            row![
+                                container(Space::new().width(3.0)).style(move |_| {
+                                    container::Style {
+                                        background: Some(Background::Color(rail_col)),
+                                        border: Border {
+                                            radius: 2.0.into(),
+                                            ..Default::default()
+                                        },
+                                        ..Default::default()
+                                    }
+                                })
+                                .height(Length::Fill),
+                                focus_btn,
+                                close_w,
+                            ]
+                            .spacing(5)
+                            .align_y(Alignment::Center),
                         );
                     }
                 }
@@ -4511,6 +4670,22 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                     .into(),
             )
         }
+    }
+}
+
+/// Case-insensitive prefix match against ugly raw browser PWA app-id namespaces.
+fn is_pwa_app_id(app: &str) -> bool {
+    let lower = app.to_ascii_lowercase();
+    ["chrome-", "brave-", "vivaldi-", "chromium-"].iter().any(|p| lower.starts_with(p))
+}
+
+/// Display label for a window row: browser-PWA app IDs (raw hash namespaces)
+/// collapse to a clean "Web App" chip — the window title carries identity.
+fn window_app_label(app: &str, _title: &str) -> String {
+    if is_pwa_app_id(app) {
+        "Web App".to_string()
+    } else {
+        app.to_string()
     }
 }
 

@@ -139,7 +139,7 @@ pub fn view_lyrics_hud<'a, M: 'a>(
                 .font(BOLD_FONT)
                 .size(14.5)
                 .color(c.ink),
-            text("Tip: matikan overlay via Media Popup → Float atau `wibu-ctl ui lyrics`")
+            text("Tip: matikan overlay via Media Popup → Float atau wibu-ctl ui lyrics")
                 .font(MED_FONT)
                 .size(11.0)
                 .color(c.ink_sub),
@@ -192,12 +192,18 @@ pub fn view_lyrics_hud<'a, M: 'a>(
                     .color(Color { a: 0.56, ..c.ink_sub }),
             );
         }
+        // Light themes need dark ink on the active line for strong contrast.
+        let active_color = if palette.is_dark {
+            c.accent_mint
+        } else {
+            c.ink
+        };
         lines_col = lines_col.push(match cur.and_then(|i| lyrics.lines.get(i)) {
             Some(line) if !line.words.is_empty() => karaoke_line_widget(line, pos_ms, 19.0, c),
             _ => text(active_txt)
                 .font(BOLD_FONT)
                 .size(19.0)
-                .color(c.accent_mint)
+                .color(active_color)
                 .into(),
         });
         if !next_txt.is_empty() {

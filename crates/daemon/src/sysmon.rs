@@ -208,19 +208,14 @@ fn poll_gpu_info() -> CachedGpu {
     for card in ["card0", "card1", "card2"] {
         let base = Path::new("/sys/class/drm").join(card);
         let freq_p = base.join("gt_cur_freq_mhz");
-        let max_p = base.join("gt_max_freq_mhz");
         if let Ok(cur_s) = fs::read_to_string(&freq_p)
             && let Ok(cur) = cur_s.trim().parse::<u32>()
         {
-            let max_f = fs::read_to_string(&max_p)
-                .ok()
-                .and_then(|s| s.trim().parse::<u32>().ok())
-                .unwrap_or(1400)
-                .max(1);
-            let approx_util = ((cur as f32 / max_f as f32) * 100.0).clamp(0.0, 100.0) as u8;
+            // Never fabricate a fake load% from clock ratio — an idling iGPU would
+            // otherwise show a scary "100%". Report the real MHz and leave util unknown.
             return CachedGpu {
-                name: "Intel iGPU (dGPU Sleep)".to_string(),
-                util_pct: Some(approx_util),
+                name: "Intel iGPU (Sleep)".to_string(),
+                util_pct: None,
                 temp_c: None,
                 vram_used_mb: None,
                 vram_total_mb: None,
@@ -248,8 +243,12 @@ fn read_proc_entry(
     let stat = fs::read_to_string(format!("{base}/stat")).ok()?;
     let rparen = stat.rfind(')')?;
     let lparen = stat.find('(')?;
-    let comm = stat[lparen + 1..rparen].to_string();
-    let fields: Vec<&str> = stat[rparen + 2..].split_whitespace().collect();
+    // Malformed /proc/<pid>/stat must never panic — clamp slices with bounds-checked get().
+    if lparen >= rparen {
+        return None;
+    }
+    let comm = stat.get(lparen + 1..rparen)?.to_string();
+    let fields: Vec<&str> = stat.get(rparen + 2..)?.split_whitespace().collect();
     if fields.len() < 15 {
         return None;
     }
@@ -302,7 +301,18 @@ fn read_proc_entry(
 }
 
 pub fn gather_snapshot(store: &mut SysMonStore) -> SysMonitorSnapshot {
-    let stat_raw = fs::read_to_string("/proc/stat").unwrap_or_default();
+    // First poll ever: seed the baseline from /proc/stat, pause briefly, then re-read
+    // once so the opening System Monitor snapshot shows real CPU% instead of 0.0%.
+    let stat_raw = if store.prev_total.0 == 0 {
+        let seed_raw = fs::read_to_string("/proc/stat").unwrap_or_default();
+        let (seed_total, seed_cores) = parse_proc_stat(&seed_raw);
+        std::thread::sleep(Duration::from_millis(60));
+        store.prev_total = seed_total;
+        store.prev_cores = seed_cores;
+        fs::read_to_string("/proc/stat").unwrap_or_default()
+    } else {
+        fs::read_to_string("/proc/stat").unwrap_or_default()
+    };
     let (cur_total, cur_cores) = parse_proc_stat(&stat_raw);
     let dt_total = cur_total.0.saturating_sub(store.prev_total.0);
 

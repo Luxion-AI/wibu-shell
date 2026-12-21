@@ -1,4 +1,4 @@
-use crate::anim::PopupAnim;
+use crate::anim::{PopupAnim, Spring1D};
 use crate::config::{ActiveAppIcon, load_app_icon_handle, match_app_icon_path};
 use crate::desktop_info::DesktopExtras;
 use crate::sekai::{
@@ -35,6 +35,12 @@ pub const DOCK_SIDE_EXCLUSIVE_W: i32 = 88;
 pub const DOCK_BOTTOM_EXCLUSIVE_H: i32 = 82;
 const DOCK_HIDDEN_Y: f32 = 104.0;
 const AUTO_HIDE_GRACE: Duration = Duration::from_millis(950);
+/// Dock pill reveal/hide spring: snappy critical-damped glide (zero teleport on repeated hover).
+const DOCK_Y_STIFFNESS: f32 = 290.0;
+const DOCK_Y_DAMPING: f32 = 30.0;
+/// Icon wave hover-lift spring per dock slot.
+const DOCK_LIFT_STIFFNESS: f32 = 380.0;
+const DOCK_LIFT_DAMPING: f32 = 28.0;
 
 const BASE_KEY: f32 = 44.0;
 const SLOT_W: f32 = 54.0;
@@ -393,7 +399,7 @@ pub struct DockState {
     pub hovered_key: Option<String>,
     pub hidden: bool,
     pub y_offset: f32,
-    target_y: f32,
+    y_spring: Spring1D,
     pub eq_phase: f32,
     pub popup_anim: PopupAnim<DockPopup>,
     pub clip_entries: Vec<ClipEntry>,
@@ -404,7 +410,7 @@ pub struct DockState {
     pub quick_files: Vec<QuickFileEntry>,
     pub shelf_items: Vec<ShelfItem>,
     shelf_next_id: u64,
-    lifts: HashMap<String, f32>,
+    lift_springs: HashMap<String, Spring1D>,
     leave_at: Option<Instant>,
     last_tick: Instant,
     icon_cache: HashMap<String, ActiveAppIcon>,
@@ -426,7 +432,7 @@ impl DockState {
             hovered_key: None,
             hidden: true,
             y_offset: DOCK_HIDDEN_Y,
-            target_y: DOCK_HIDDEN_Y,
+            y_spring: Spring1D::new(DOCK_HIDDEN_Y, DOCK_Y_STIFFNESS, DOCK_Y_DAMPING),
             eq_phase: 0.0,
             popup_anim: PopupAnim::new(0.30, 0.20, 0.14, 1.02),
             clip_entries: Vec::new(),
@@ -437,7 +443,7 @@ impl DockState {
             quick_files: Vec::new(),
             shelf_items: load_shelf_items(),
             shelf_next_id: 1,
-            lifts: HashMap::new(),
+            lift_springs: HashMap::new(),
             leave_at: None,
             last_tick: Instant::now(),
             icon_cache: HashMap::new(),
@@ -463,7 +469,7 @@ impl DockState {
         }
         self.position = pos;
         self.hovered_key = None;
-        self.lifts.clear();
+        self.lift_springs.clear();
         true
     }
 
@@ -594,36 +600,21 @@ impl DockState {
     }
 
     pub fn has_active_animation(&self) -> bool {
-        if (self.y_offset - self.target_y).abs() > 0.25
+        !self.y_spring.is_settled()
+            || self.lift_springs.values().any(|s| !s.is_settled())
             || self.popup_anim.is_animating()
             || (!self.pinned
                 && !self.popup_anim.is_active()
                 && !self.hovering
                 && self.leave_at.is_some()
                 && !self.hidden)
-        {
-            return true;
-        }
-        let keys = self.ordered_keys();
-        let target_idx = self
-            .hovered_key
-            .as_deref()
-            .and_then(|hk| keys.iter().position(|k| k == hk));
-        for (i, k) in keys.iter().enumerate() {
-            let cur = self.lifts.get(k).copied().unwrap_or(0.0);
-            let tgt = wave_target(i, target_idx);
-            if (tgt - cur).abs() > 0.01 {
-                return true;
-            }
-        }
-        false
     }
 
     pub fn start_reveal(&mut self) {
         self.hidden = false;
         self.leave_at = None;
-        if self.target_y > 0.1 {
-            self.target_y = 0.0;
+        if self.y_spring.target > 0.1 {
+            self.y_spring.set_target(0.0);
             self.last_tick = Instant::now();
         }
     }
@@ -632,8 +623,8 @@ impl DockState {
         if self.pinned || self.popup_anim.is_active() {
             return;
         }
-        if (self.target_y - DOCK_HIDDEN_Y).abs() > 0.1 {
-            self.target_y = DOCK_HIDDEN_Y;
+        if (self.y_spring.target - DOCK_HIDDEN_Y).abs() > 0.1 {
+            self.y_spring.set_target(DOCK_HIDDEN_Y);
             self.last_tick = Instant::now();
         }
     }
@@ -690,20 +681,20 @@ impl DockState {
             .hovered_key
             .as_deref()
             .and_then(|hk| keys.iter().position(|k| k == hk));
-        let alpha = 1.0 - (-dt * 18.0).exp();
         for (i, k) in keys.into_iter().enumerate() {
             let tgt = wave_target(i, target_idx);
-            let cur = self.lifts.get(&k).copied().unwrap_or(0.0);
-            let next = cur + (tgt - cur) * alpha;
-            if (tgt - next).abs() < 0.008 {
-                if tgt == 0.0 {
-                    self.lifts.remove(&k);
-                } else {
-                    self.lifts.insert(k, tgt);
-                }
-            } else {
-                self.lifts.insert(k, next);
+            let spring = self
+                .lift_springs
+                .get(&k)
+                .copied()
+                .unwrap_or_else(|| Spring1D::new(tgt, DOCK_LIFT_STIFFNESS, DOCK_LIFT_DAMPING));
+            let mut spring = spring;
+            spring.set_target(tgt);
+            if !spring.step(dt) && tgt == 0.0 {
+                self.lift_springs.remove(&k);
+                continue;
             }
+            self.lift_springs.insert(k, spring);
         }
 
         let pop_res = self.popup_anim.tick(now);
@@ -723,18 +714,16 @@ impl DockState {
         }
 
         let mut sank_to_hidden = false;
-        // Smooth, unbreakable continuous chase toward target_y (ZERO jump/teleport on repeated hover!)
-        let diff = self.target_y - self.y_offset;
-        if diff.abs() > 0.25 {
-            let rate = if self.target_y < self.y_offset { 15.0 } else { 11.5 };
-            let y_alpha = 1.0 - (-dt * rate).exp();
-            self.y_offset += diff * y_alpha;
-        } else {
-            self.y_offset = self.target_y;
-            if self.target_y >= DOCK_HIDDEN_Y - 0.5 && !self.hidden {
-                self.hidden = true;
-                sank_to_hidden = true;
-            }
+        // Velocity-preserving spring glide toward the reveal/hide target
+        // (zero jump/teleport on repeated hover!)
+        self.y_spring.step(dt);
+        self.y_offset = self.y_spring.pos;
+        if self.y_spring.is_settled()
+            && self.y_spring.target >= DOCK_HIDDEN_Y - 0.5
+            && !self.hidden
+        {
+            self.hidden = true;
+            sank_to_hidden = true;
         }
 
         DockTickOutcome {
@@ -1031,7 +1020,7 @@ impl DockState {
 
         for item in self.items.iter().take(SIDE_MAX_APPS) {
             let hovered = self.hovered_key.as_deref() == Some(item.key.as_str());
-            let lift = self.lifts.get(&item.key).copied().unwrap_or(0.0);
+            let lift = self.lift_springs.get(&item.key).map_or(0.0, |s| s.pos);
             let running = !item.window_ids.is_empty();
             let count = item.window_ids.len();
             let key_clone = item.key.clone();
@@ -1373,7 +1362,7 @@ impl DockState {
     ) -> Element<'a, DockMsg> {
         let is_left = self.position == DockPosition::Left;
         let hovered = self.hovered_key.as_deref() == Some(id);
-        let lift = self.lifts.get(id).copied().unwrap_or(0.0);
+        let lift = self.lift_springs.get(id).map_or(0.0, |s| s.pos);
         let key_sz = SIDE_BASE_KEY + lift * 2.5;
         let lit = active || hovered;
 
@@ -1720,7 +1709,7 @@ impl DockState {
 
         for item in &self.items {
             let hovered = self.hovered_key.as_deref() == Some(item.key.as_str());
-            let lift = self.lifts.get(&item.key).copied().unwrap_or(0.0);
+            let lift = self.lift_springs.get(&item.key).map_or(0.0, |s| s.pos);
             let running = !item.window_ids.is_empty();
             let count = item.window_ids.len();
             let key_clone = item.key.clone();
@@ -2035,7 +2024,7 @@ impl DockState {
         msg: DockMsg,
     ) -> Element<'a, DockMsg> {
         let hovered = self.hovered_key.as_deref() == Some(id);
-        let lift = self.lifts.get(id).copied().unwrap_or(0.0);
+        let lift = self.lift_springs.get(id).map_or(0.0, |s| s.pos);
         let key_sz = BASE_KEY + lift * 3.0;
         let lit = active || hovered;
 
