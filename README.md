@@ -131,7 +131,7 @@ wibu-setup update --sync         # git pull, rebuild all binaries, restart servi
 | `Mod+Alt+P` | Native Wayland Color Picker (`#HEX` to clipboard) |
 | `Mod+Alt+R` | Toggle Region Screen Recorder (`wf-recorder`) |
 | `Mod+Shift+L` | Native Wayland PAM Lock Screen (`wibu-lock`) |
-| `XF86PowerOff` | 2.5D Power Deck (Lock / Sleep / Reboot / Shutdown / Logout) |
+| `XF86PowerOff` / `Mod+Shift+P` | 2.5D Power Deck (Lock / Sleep / Reboot / Shutdown / Logout) |
 | `Mod+Alt+B` / `Mod+Alt+D` | Toggle Top Bar / Floating Dock |
 | `XF86Audio*` / `XF86MonBrightness*` | Hardware Volume / Mic / Brightness with Native Animated OSD |
 

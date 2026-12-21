@@ -533,6 +533,66 @@ pub async fn set_brightness(percent: u8) -> Result<LaptopStatus> {
     Ok(gather_status().await)
 }
 
+/// Holds a `systemd-logind` `handle-power-key` block inhibitor over System D-Bus
+/// for the lifetime of `wibud`.
+///
+/// With Niri's `disable-power-key-handling` enabled (so Niri forwards `XF86PowerOff`
+/// to the Wibu Power Deck keybind instead of auto-suspending), `systemd-logind` would
+/// otherwise power off the machine immediately on a short press of the physical power
+/// button. Keeping the returned pipe FD open suppresses logind's short-press poweroff
+/// while preserving hardware long-press and automatically releasing if `wibud` exits.
+pub async fn run_power_key_inhibitor() {
+    use std::time::Duration;
+    use zbus::OwnedFd;
+    use zbus::names::BusName;
+
+    let mut held_fd: Option<OwnedFd> = None;
+    let mut held_owner: Option<String> = None;
+
+    loop {
+        if let Ok(conn) = Connection::system().await {
+            let cur_owner = if let Ok(proxy) = zbus::fdo::DBusProxy::new(&conn).await
+                && let Ok(bn) = BusName::try_from("org.freedesktop.login1")
+            {
+                proxy.get_name_owner(bn).await.ok().map(|o| o.to_string())
+            } else {
+                None
+            };
+
+            let need_acquire = held_fd.is_none()
+                || (cur_owner.is_some() && cur_owner != held_owner);
+
+            if need_acquire
+                && let Ok(reply) = conn
+                    .call_method(
+                        Some("org.freedesktop.login1"),
+                        "/org/freedesktop/login1",
+                        Some("org.freedesktop.login1.Manager"),
+                        "Inhibit",
+                        &(
+                            "handle-power-key",
+                            "Wibu-Shell",
+                            "Power key opens Wibu Power Deck",
+                            "block",
+                        ),
+                    )
+                    .await
+                && let Ok(fd) = reply.body().deserialize::<OwnedFd>()
+            {
+                held_fd = Some(fd);
+                held_owner = cur_owner;
+            }
+        }
+
+        let wait = if held_fd.is_some() {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(3)
+        };
+        tokio::time::sleep(wait).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

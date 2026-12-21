@@ -80,6 +80,7 @@ async fn main() -> Result<()> {
         started: Instant::now(),
     };
     tokio::spawn(niri::run_event_loop(ctx.niri.clone()));
+    tokio::spawn(hardware::run_power_key_inhibitor());
     tokio::spawn(notifications::run_dbus_service(ctx.notifs.clone()));
     tokio::spawn(polkit::run_polkit_agent(ctx.polkit.clone()));
     tokio::spawn(tray::run_tray_watcher(ctx.tray.clone()));

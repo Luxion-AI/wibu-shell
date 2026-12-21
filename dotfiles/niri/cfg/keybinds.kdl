@@ -161,6 +161,7 @@ binds {
 
     // ─── Emergency & Power ───
     XF86PowerOff                        allow-when-locked=true repeat=false hotkey-overlay-title="Wibu Power Menu" { spawn "wibu-ctl" "ui" "powermenu"; }
+    Mod+Shift+P                         repeat=false hotkey-overlay-title="Wibu Power Menu (Keyboard)" { spawn "wibu-ctl" "ui" "powermenu"; }
     Mod+Escape                          allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
     Mod+Ctrl+P                          { power-off-monitors; }
     Ctrl+Alt+Delete                     { quit; }
