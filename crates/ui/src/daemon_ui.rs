@@ -3324,6 +3324,8 @@ impl WibuUiDaemon {
                         .get(idx)
                         .map(|b| b.gain)
                         .unwrap_or(0.0);
+                    self.eq_pad
+                        .kick_left_stick(0.0, if delta > 0.0 { -0.85 } else { 0.85 });
                     self.handle_view_action(ViewAction::MediaSetBand(idx, cur + delta, true))
                 }
                 EqPadMsg::ResetSelectedBand => {
@@ -3337,11 +3339,19 @@ impl WibuUiDaemon {
                 EqPadMsg::SetPreamp(db, commit) => {
                     self.handle_view_action(ViewAction::MediaSetPreamp(db, commit))
                 }
+                EqPadMsg::NudgePreamp(delta) => {
+                    let next = (self.audio.easyeffects.input_gain + delta).clamp(-6.0, 6.0);
+                    self.eq_pad
+                        .kick_right_stick(0.0, if delta > 0.0 { -0.85 } else { 0.85 });
+                    self.handle_view_action(ViewAction::MediaSetPreamp(next, true))
+                }
                 EqPadMsg::ToggleBypass => self.handle_view_action(ViewAction::MediaToggleBypass),
                 EqPadMsg::ApplyCurve(curve) => {
                     self.handle_view_action(ViewAction::MediaApplyCurve(curve))
                 }
                 EqPadMsg::CyclePreset(delta) => {
+                    self.eq_pad
+                        .kick_right_stick(if delta > 0 { 0.85 } else { -0.85 }, 0.0);
                     let list = &self.audio.easyeffects.presets;
                     if list.is_empty() {
                         return Task::none();
@@ -3355,7 +3365,21 @@ impl WibuUiDaemon {
                     let target = list[next].clone();
                     self.handle_view_action(ViewAction::MediaLoadPreset(target))
                 }
+                EqPadMsg::LoadPreset(name) => {
+                    self.handle_view_action(ViewAction::MediaLoadPreset(name))
+                }
                 EqPadMsg::ToggleAutoEq => self.handle_view_action(ViewAction::MediaToggleAutoEq),
+                EqPadMsg::BindAutoEq => {
+                    self.handle_view_action(ViewAction::MediaBindAutoEqCurrent)
+                }
+                EqPadMsg::ToggleScreenTab => {
+                    self.eq_pad.toggle_screen_tab();
+                    Task::none()
+                }
+                EqPadMsg::SetScreenTab(tab) => {
+                    self.eq_pad.screen_tab = tab;
+                    Task::none()
+                }
                 EqPadMsg::RecognizeSong => self.handle_view_action(ViewAction::MediaRecognizeSong),
                 EqPadMsg::OpenEasyEffects => {
                     let _ = Command::new("easyeffects").spawn();
@@ -5377,6 +5401,21 @@ impl WibuUiDaemon {
                             }
                             keyboard::Key::Named(keyboard::key::Named::Space) => {
                                 return self.update(DaemonMsg::EqPad(EqPadMsg::ToggleBypass));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Tab) => {
+                                return self.update(DaemonMsg::EqPad(EqPadMsg::ToggleScreenTab));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Backspace) => {
+                                return self.update(DaemonMsg::EqPad(EqPadMsg::ResetSelectedBand));
+                            }
+                            keyboard::Key::Character("[") => {
+                                return self.update(DaemonMsg::EqPad(EqPadMsg::CyclePreset(-1)));
+                            }
+                            keyboard::Key::Character("]") => {
+                                return self.update(DaemonMsg::EqPad(EqPadMsg::CyclePreset(1)));
+                            }
+                            keyboard::Key::Character("0") => {
+                                return self.update(DaemonMsg::EqPad(EqPadMsg::ResetSelectedBand));
                             }
                             _ => {}
                         }

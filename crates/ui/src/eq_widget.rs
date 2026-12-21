@@ -857,6 +857,18 @@ pub fn eq_graph_widget<'a, M: Clone + 'a>(
     c: SekaiPalette,
     on_band: impl Fn(usize, f32, bool) -> M + 'a,
 ) -> Element<'a, M> {
+    eq_graph_widget_sized(bands, bypassed, spectrum, spectrum_peaks, c, 144.0, on_band)
+}
+
+pub fn eq_graph_widget_sized<'a, M: Clone + 'a>(
+    bands: Vec<EqBand>,
+    bypassed: bool,
+    spectrum: [f32; NUM_BARS],
+    spectrum_peaks: [f32; NUM_BARS],
+    c: SekaiPalette,
+    height: f32,
+    on_band: impl Fn(usize, f32, bool) -> M + 'a,
+) -> Element<'a, M> {
     Canvas::new(EqGraphProgram {
         bands,
         bypassed,
@@ -866,7 +878,7 @@ pub fn eq_graph_widget<'a, M: Clone + 'a>(
         on_band: Box::new(on_band),
     })
     .width(Length::Fill)
-    .height(Length::Fixed(144.0))
+    .height(Length::Fixed(height))
     .into()
 }
 
