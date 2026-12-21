@@ -1,4 +1,4 @@
-use crate::config::{ActiveAppIcon, local_calendar_info_offset, local_hm_and_date};
+use crate::config::{ActiveAppIcon, local_calendar_info_offset, local_clock_formatted};
 use crate::desktop_info::DesktopExtras;
 use crate::eq_widget::{
     EqCurvePreset, PresetCategory, eq_graph_widget, interactive_seek_slider, preamp_slider,
@@ -21,7 +21,8 @@ use iced::{
 };
 use std::time::Instant;
 use wibu_proto::{
-    AudioSnapshot, LaptopStatus, NiriSnapshot, NotificationSnapshot, ThemePalette,
+    AudioSnapshot, LaptopStatus, NiriSnapshot, NotificationSnapshot, SmartModeSnapshot,
+    ThemePalette,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +46,7 @@ pub enum BarPopup {
     Resources,
     Battery,
     Notifications,
+    Workspaces,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +60,7 @@ pub enum ViewAction {
     SetCharge(u8, u8),
     FocusWorkspace(u64),
     FocusWindow(u64),
+    CloseWindow(u64),
     Power(PowerAction),
     MediaToggle,
     MediaPrev,
@@ -84,6 +87,8 @@ pub enum ViewAction {
     OpenLauncher,
     OpenHub,
     OpenHubNet,
+    OpenWallpaperStudio,
+    OpenSettings,
     OpenPowerMenu,
     AdjustVolume(i8),
     ToggleSpeakerMute,
@@ -875,6 +880,9 @@ pub struct BarViewArgs<'a> {
     pub spectrum_peaks: &'a [f32; crate::spectrum::NUM_BARS],
     pub caffeine_on: bool,
     pub night_light_on: bool,
+    pub modes: &'a SmartModeSnapshot,
+    pub clock_24h: bool,
+    pub clock_seconds: bool,
     pub media_eq_open: bool,
     pub media_eq_tab: u8,
     pub media_preset_query: &'a str,
@@ -3041,6 +3049,237 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                     .into(),
             )
         }
+        BarPopup::Workspaces => {
+            let header = sekai_hero_plate(
+                row![
+                    column![
+                        row![
+                            sekai_diamond(8.0, c.on_accent, Color::TRANSPARENT),
+                            text("WORKSPACE OVERVIEW")
+                                .font(BOLD_FONT)
+                                .size(10.0)
+                                .color(c.on_accent),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                        sticker_text(
+                            format!("{} windows", args.niri.windows.len()),
+                            21.0,
+                            170.0,
+                            30.0,
+                            c.number_fill,
+                            c.ring_white,
+                            c.line,
+                            iced::alignment::Horizontal::Left,
+                        ),
+                    ]
+                    .spacing(1),
+                    Space::new().width(Length::Fill),
+                    sekai_pill_btn(
+                        text("\u{e5cd}").font(MS_FONT).size(15.0).color(c.ring_white).into(),
+                        Background::Color(c.chip_fill),
+                        10.0,
+                        [4, 8],
+                        c,
+                        map_msg(ViewAction::CloseBarPopup),
+                    ),
+                ]
+                .spacing(8)
+                .padding([8, 12])
+                .align_y(Alignment::Center)
+                .into(),
+                66.0,
+                c.accent_mint,
+                c.accent_cyan,
+                16.0,
+                c,
+            );
+
+            let mut ws_col = column![].spacing(8);
+            for ws in &args.niri.workspaces {
+                let ws_wins: Vec<_> = args
+                    .niri
+                    .windows
+                    .iter()
+                    .filter(|w| w.workspace_id == Some(ws.id))
+                    .collect();
+                let ws_active = ws.is_focused || ws.is_active;
+                let ws_lbl = ws
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("Workspace {}", ws.idx));
+                let ws_hdr = button(
+                    row![
+                        sekai_diamond(
+                            7.0,
+                            if ws_active { c.accent_mint } else { c.ink_sub },
+                            Color::TRANSPARENT,
+                        ),
+                        text(ws_lbl)
+                            .font(BOLD_FONT)
+                            .size(11.0)
+                            .color(if ws_active { c.accent_mint } else { c.ink }),
+                        Space::new().width(Length::Fill),
+                        text(format!("{} win", ws_wins.len()))
+                            .font(BOLD_FONT)
+                            .size(9.5)
+                            .color(c.ink_sub),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .on_press(map_msg(ViewAction::FocusWorkspace(ws.id)))
+                .style(move |_, _| button::Style {
+                    background: Some(Background::Color(c.chip_fill)),
+                    border: Border {
+                        color: if ws_active { c.accent_mint } else { c.surface_divider },
+                        width: 1.0,
+                        radius: 9.0.into(),
+                    },
+                    ..Default::default()
+                });
+
+                let mut group = column![ws_hdr].spacing(4);
+                if ws_wins.is_empty() {
+                    group = group.push(
+                        text("  (kosong)")
+                            .size(10.5)
+                            .color(c.ink_sub),
+                    );
+                } else {
+                    for win in ws_wins {
+                        let app = win.app_id.as_deref().unwrap_or("App");
+                        let title = win.title.as_deref().unwrap_or(app);
+                        let is_foc = win.is_focused;
+                        let is_urg = win.is_urgent;
+                        let is_fs = win.is_fullscreen;
+                        let wid = win.id;
+
+                        let mut tag_row = row![
+                            text(truncate_chars(app, 18))
+                                .font(BOLD_FONT)
+                                .size(9.5)
+                                .color(if is_urg { c.coral } else { c.accent_mint }),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center);
+                        if is_fs {
+                            tag_row = tag_row.push(
+                                text("FULLSCREEN")
+                                    .font(BOLD_FONT)
+                                    .size(8.5)
+                                    .color(c.yellow),
+                            );
+                        }
+                        if is_urg {
+                            tag_row = tag_row.push(
+                                text("URGENT")
+                                    .font(BOLD_FONT)
+                                    .size(8.5)
+                                    .color(c.coral),
+                            );
+                        }
+
+                        let focus_btn = button(
+                            column![
+                                tag_row,
+                                text(truncate_chars(title, 38))
+                                    .size(11.5)
+                                    .color(c.ink),
+                            ]
+                            .spacing(2),
+                        )
+                        .width(Length::Fill)
+                        .padding([6, 9])
+                        .on_press(map_msg(ViewAction::FocusWindow(wid)))
+                        .style(move |_, st| {
+                            let hov = matches!(st, button::Status::Hovered);
+                            button::Style {
+                                background: Some(Background::Color(if is_foc || hov {
+                                    mix_col(c.surface_hover, c.accent_cyan, 0.24)
+                                } else {
+                                    c.surface_hover
+                                })),
+                                border: Border {
+                                    color: if is_urg {
+                                        c.coral
+                                    } else if is_foc {
+                                        c.accent_mint
+                                    } else {
+                                        c.surface_divider
+                                    },
+                                    width: if is_foc || is_urg { 1.4 } else { 1.0 },
+                                    radius: 10.0.into(),
+                                },
+                                ..Default::default()
+                            }
+                        });
+
+                        let close_w = button(
+                            container(
+                                text("\u{e5cd}")
+                                    .font(MS_FONT)
+                                    .size(14.0)
+                                    .color(c.coral),
+                            )
+                            .width(26.0)
+                            .height(28.0)
+                            .center_x(26.0)
+                            .center_y(28.0),
+                        )
+                        .padding(0)
+                        .on_press(map_msg(ViewAction::CloseWindow(wid)))
+                        .style(move |_, st| {
+                            let hov = matches!(st, button::Status::Hovered);
+                            button::Style {
+                                background: Some(Background::Color(if hov {
+                                    Color { a: 0.25, ..c.coral }
+                                } else {
+                                    c.chip_fill
+                                })),
+                                border: Border {
+                                    color: c.surface_divider,
+                                    width: 1.0,
+                                    radius: 8.0.into(),
+                                },
+                                ..Default::default()
+                            }
+                        });
+
+                        group = group.push(
+                            row![focus_btn, close_w]
+                                .spacing(5)
+                                .align_y(Alignment::Center),
+                        );
+                    }
+                }
+                ws_col = ws_col.push(group);
+            }
+
+            let list = scrollable(ws_col)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::hidden(),
+                ))
+                .height(Length::Fixed(310.0))
+                .width(Length::Fill);
+
+            let card = mouse_area(sekai_card(
+                column![header, list].spacing(9).into(),
+                404.0,
+                12,
+                c,
+            ))
+            .on_press(map_msg(ViewAction::Noop));
+
+            Some(
+                container(card)
+                    .width(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .into(),
+            )
+        }
     }
 }
 
@@ -3088,6 +3327,9 @@ where
         popup_progress,
         caffeine_on,
         night_light_on,
+        modes,
+        clock_24h,
+        clock_seconds,
         ..
     } = &args;
     let dark = hex_color(&palette.sticker_border);
@@ -3132,7 +3374,7 @@ where
         radius: 15.0,
     };
 
-    let (clock_hm, date_str) = local_hm_and_date();
+    let (clock_hm, date_str) = local_clock_formatted(*clock_24h, *clock_seconds);
 
     // ---------------- LEFT: ActiveWindowKey + MediaPill (SekaiPop clean mint->cyan!) ----------------
     let focused_win = niri.windows.iter().find(|w| w.is_focused);
@@ -3363,6 +3605,11 @@ where
     if *caffeine_on {
         status_icons = status_icons.push(ms_icon("\u{E541}", 16.0, mint));
     }
+    if modes.game_active {
+        status_icons = status_icons.push(ms_icon("\u{EA0B}", 16.0, coral));
+    } else if modes.cinema_active {
+        status_icons = status_icons.push(ms_icon("\u{E02C}", 16.0, amber));
+    }
 
     let status_pill = mouse_area(sekai_pill(
         status_icons.into(),
@@ -3406,8 +3653,14 @@ where
         let label = ws.name.clone().unwrap_or_else(|| format!("{}", ws.idx));
         let active = ws.is_focused || ws.is_active;
         let occupied = niri.windows.iter().any(|w| w.workspace_id == Some(ws.id));
+        let urgent = niri
+            .windows
+            .iter()
+            .any(|w| w.workspace_id == Some(ws.id) && w.is_urgent);
         let sz = if active { 42.0 } else { 36.0 };
-        let fill = if active {
+        let fill = if urgent {
+            coral
+        } else if active {
             ws_colors[i % ws_colors.len()]
         } else if occupied {
             mint
@@ -3419,7 +3672,7 @@ where
                 text(label)
                     .font(BOLD_FONT)
                     .size(if active { 15.0 } else { 13.0 })
-                    .color(dark)
+                    .color(if urgent { white } else { dark })
                     .line_height(1.0)
                     .align_x(iced::alignment::Horizontal::Center)
                     .align_y(iced::alignment::Vertical::Center),
@@ -3431,7 +3684,7 @@ where
             .style(move |_| container::Style {
                 background: Some(v_grad(mix_col(fill, white, 0.32), fill)),
                 border: Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, if active { 0.65 } else { 0.3 }),
+                    color: Color::from_rgba(1.0, 1.0, 1.0, if active || urgent { 0.72 } else { 0.3 }),
                     width: 1.0,
                     radius: 999.0.into(),
                 },
@@ -3444,13 +3697,15 @@ where
         .style(move |_, status| {
             let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
-                background: Some(Background::Color(if hov {
+                background: Some(Background::Color(if urgent {
+                    mix_col(coral, white, 0.35)
+                } else if hov {
                     ring_hover
                 } else {
                     white
                 })),
                 border: Border {
-                    color: dark,
+                    color: if urgent { coral } else { dark },
                     width: if active { 3.0 } else { 2.6 },
                     radius: 999.0.into(),
                 },
@@ -3463,7 +3718,9 @@ where
             }
         })
         .on_press(map_msg(ViewAction::FocusWorkspace(ws.id)));
-        ws_row = ws_row.push(ws_btn);
+        let ws_wrapped = mouse_area(ws_btn)
+            .on_right_press(map_msg(ViewAction::ToggleBarPopup(BarPopup::Workspaces)));
+        ws_row = ws_row.push(ws_wrapped);
     }
     let ws_strip = mouse_area(ws_row).on_scroll(move |delta| {
         let y = match delta {
@@ -3577,6 +3834,24 @@ where
         )
     };
 
+    let wall_btn = mouse_area(util_key(
+        "\u{E1BC}",
+        white,
+        None,
+        tool_hover,
+        map_msg(ViewAction::OpenWallpaperStudio),
+    ))
+    .on_right_press(map_msg(ViewAction::RunCommand("wallpapers")));
+
+    let hub_btn = mouse_area(util_key(
+        "\u{E429}",
+        mint,
+        None,
+        tool_hover,
+        map_msg(ViewAction::OpenHub),
+    ))
+    .on_right_press(map_msg(ViewAction::OpenSettings));
+
     let utils_pill = sekai_pill(
         row![
             util_key("\u{F7D2}", white, None, tool_hover, map_msg(ViewAction::RunCommand("screenshot"))),
@@ -3584,11 +3859,11 @@ where
             util_key(mic_cp, if extras.mic_muted { rose } else { white }, mic_lit, tool_hover, map_msg(ViewAction::ToggleMic)),
             util_key(profile_cp, if laptop.mode == "performance" { rose } else { mint }, profile_lit, tool_hover, map_msg(ViewAction::CyclePowerMode)),
             util_key(rec_cp, if extras.recording { coral } else { white }, rec_lit, tool_hover, map_msg(ViewAction::RunCommand("record"))),
-            util_key("\u{E1BC}", white, None, tool_hover, map_msg(ViewAction::RunCommand("wallpapers"))),
+            wall_btn,
             util_key("\u{E9B0}", white, None, tool_hover, map_msg(ViewAction::RunCommand("overview"))),
             notif_btn,
             util_key("\u{E5C3}", mint, None, tool_hover, map_msg(ViewAction::OpenLauncher)),
-            util_key("\u{E429}", mint, None, tool_hover, map_msg(ViewAction::OpenHub)),
+            hub_btn,
             util_key("\u{F8C7}", rose, None, Color::from_rgba(rose.r, rose.g, rose.b, 0.22), map_msg(ViewAction::OpenPowerMenu)),
         ]
         .spacing(1)

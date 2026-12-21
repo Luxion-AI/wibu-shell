@@ -721,6 +721,286 @@ pub fn sync_apps() -> Result<ThemePalette> {
     Ok(p)
 }
 
+// ---------------------------------------------------------------------------
+// Native Wallpaper & Matugen Scheme Studio Backend
+// ---------------------------------------------------------------------------
+
+pub fn detect_current_wallpaper() -> String {
+    let skwd = cache_dir().join("skwd-wall-v2/last-wallpaper.json");
+    if let Ok(raw) = fs::read_to_string(&skwd)
+        && let Ok(v) = serde_json::from_str::<Value>(&raw)
+        && let Some(p) = v.get("path").and_then(|x| x.as_str())
+        && Path::new(p).is_file()
+    {
+        return p.to_string();
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    for cand in [
+        home.join("Pictures/Wallpapers/ibuki.jpg"),
+        home.join("Pictures/Wallpapers/wallpaper.jpg"),
+    ] {
+        if cand.is_file() {
+            return cand.to_string_lossy().to_string();
+        }
+    }
+    String::new()
+}
+
+fn fnv_hex(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+fn is_video_ext(path: &str) -> bool {
+    let low = path.to_ascii_lowercase();
+    [".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".gif"]
+        .iter()
+        .any(|ext| low.ends_with(ext))
+}
+
+fn is_image_ext(path: &str) -> bool {
+    let low = path.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".webp", ".bmp"]
+        .iter()
+        .any(|ext| low.ends_with(ext))
+}
+
+fn ensure_wall_thumb(src: &str) -> Option<String> {
+    let p = Path::new(src);
+    if !p.is_file() {
+        return None;
+    }
+    let dir = cache_dir().join("wibu-shell/wall-thumbs");
+    let _ = fs::create_dir_all(&dir);
+    let dest = dir.join(format!("{}.png", fnv_hex(src)));
+    if dest.is_file() && dest.metadata().map(|m| m.len() > 256).unwrap_or(false) {
+        return Some(dest.to_string_lossy().to_string());
+    }
+    // Generate crisp small 320px-wide PNG thumbnail once via ffmpeg (handles jpg/png/webp/mp4/gif!)
+    let mut args: Vec<&str> = vec!["-y", "-loglevel", "error"];
+    if is_video_ext(src) {
+        args.extend(["-ss", "00:00:01"]);
+    }
+    args.extend([
+        "-i",
+        src,
+        "-vf",
+        "scale=320:-1:force_original_aspect_ratio=decrease",
+        "-frames:v",
+        "1",
+    ]);
+    let ok = std::process::Command::new("ffmpeg")
+        .args(&args)
+        .arg(&dest)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok && dest.is_file() {
+        return Some(dest.to_string_lossy().to_string());
+    }
+    if src.to_ascii_lowercase().ends_with(".png") {
+        return Some(src.to_string());
+    }
+    None
+}
+
+pub fn list_wallpapers(cfg: &wibu_proto::ShellConfig) -> wibu_proto::WallpaperStudioSnapshot {
+    let current = detect_current_wallpaper();
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::new();
+
+    // 1. Query skwd-helm library if available
+    if let Ok(out) = std::process::Command::new("skwd-helm")
+        .args(["list", "--json"])
+        .output()
+        && out.status.success()
+        && let Ok(val) = serde_json::from_slice::<Value>(&out.stdout)
+        && let Some(arr) = val
+            .as_array()
+            .or_else(|| val.get("items").and_then(|v| v.as_array()))
+    {
+        for ent in arr.iter().take(48) {
+            let path = ent
+                .get("path")
+                .or_else(|| ent.get("file"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if path.is_empty() || !Path::new(&path).is_file() || !seen.insert(path.clone()) {
+                continue;
+            }
+            let name = ent
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .unwrap_or_else(|| {
+                    Path::new(&path)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "Wallpaper".into())
+                });
+            let kind = if is_video_ext(&path) { "video" } else { "static" }.to_string();
+            let thumb_path = ent
+                .get("thumb")
+                .and_then(|v| v.as_str())
+                .filter(|t| t.to_ascii_lowercase().ends_with(".png") && Path::new(t).is_file())
+                .map(String::from)
+                .or_else(|| ensure_wall_thumb(&path));
+            items.push(wibu_proto::WallpaperEntry {
+                active: path == current,
+                path,
+                name,
+                kind,
+                thumb_path,
+            });
+        }
+    }
+
+    // 2. Scan ~/Pictures/Wallpapers directly
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let wdir = home.join("Pictures/Wallpapers");
+    if let Ok(rd) = fs::read_dir(&wdir) {
+        let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for p in paths {
+            if !p.is_file() {
+                continue;
+            }
+            let ps = p.to_string_lossy().to_string();
+            if !(is_image_ext(&ps) || is_video_ext(&ps)) || !seen.insert(ps.clone()) {
+                continue;
+            }
+            let name = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Wallpaper".into());
+            let kind = if is_video_ext(&ps) { "video" } else { "static" }.to_string();
+            let thumb_path = ensure_wall_thumb(&ps);
+            items.push(wibu_proto::WallpaperEntry {
+                active: ps == current,
+                path: ps,
+                name,
+                kind,
+                thumb_path,
+            });
+        }
+    }
+
+    wibu_proto::WallpaperStudioSnapshot {
+        items,
+        current_path: current,
+        scheme: cfg.matugen_scheme.clone(),
+        contrast: cfg.matugen_contrast,
+        rgb_sync_wallpaper: cfg.rgb_sync_wallpaper,
+    }
+}
+
+pub fn run_matugen_on(src: &str, scheme: &str, contrast: f32) -> Result<ThemePalette> {
+    if src.is_empty() || !Path::new(src).is_file() {
+        return sync_apps();
+    }
+    let cache = cache_dir().join("wibu-shell");
+    let matugen_dir = cache.join("matugen");
+    fs::create_dir_all(&matugen_dir)?;
+
+    let img_path = if is_video_ext(src) {
+        let frame = cache.join("video-frame.png");
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-ss", "00:00:01", "-i", src, "-frames:v", "1"])
+            .arg(&frame)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok && frame.is_file() {
+            frame
+        } else {
+            PathBuf::from(src)
+        }
+    } else {
+        PathBuf::from(src)
+    };
+
+    let c_str = format!("{:.2}", contrast.clamp(-1.0, 1.0));
+    let out = std::process::Command::new("matugen")
+        .args([
+            "image",
+            &img_path.to_string_lossy(),
+            "--mode",
+            "dark",
+            "--type",
+            scheme,
+            "--contrast",
+            &c_str,
+            "--source-color-index",
+            "0",
+            "--json",
+            "hex",
+        ])
+        .output()?;
+    if out.status.success() && !out.stdout.is_empty() {
+        let target = matugen_dir.join("colors.json");
+        let tmp = target.with_extension("tmp");
+        fs::write(&tmp, &out.stdout)?;
+        fs::rename(tmp, target)?;
+    }
+
+    let user_matugen = config_dir().join("matugen/config.toml");
+    if user_matugen.is_file() {
+        let _ = std::process::Command::new("matugen")
+            .args([
+                "image",
+                &img_path.to_string_lossy(),
+                "--config",
+                &user_matugen.to_string_lossy(),
+                "--mode",
+                "dark",
+                "--type",
+                scheme,
+                "--contrast",
+                &c_str,
+                "--source-color-index",
+                "0",
+                "--quiet",
+            ])
+            .status();
+    }
+
+    sync_apps()
+}
+
+pub fn apply_wallpaper(path: &str, cfg: &wibu_proto::ShellConfig) -> Result<ThemePalette> {
+    let _ = std::process::Command::new("skwd-helm")
+        .args(["apply", path])
+        .status();
+    run_matugen_on(path, &cfg.matugen_scheme, cfg.matugen_contrast)
+}
+
+pub fn apply_random_wallpaper(cfg: &wibu_proto::ShellConfig) -> Result<ThemePalette> {
+    let _ = std::process::Command::new("skwd-helm")
+        .arg("random")
+        .status();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let cur = detect_current_wallpaper();
+    run_matugen_on(&cur, &cfg.matugen_scheme, cfg.matugen_contrast)
+}
+
+pub fn parse_primary_rgb(p: &ThemePalette) -> (u8, u8, u8) {
+    let (r, g, b) = hex_to_rgb(&p.primary);
+    (
+        (r * 255.0).round().clamp(0.0, 255.0) as u8,
+        (g * 255.0).round().clamp(0.0, 255.0) as u8,
+        (b * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

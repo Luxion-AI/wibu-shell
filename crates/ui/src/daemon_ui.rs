@@ -15,6 +15,7 @@ use crate::dock::{
     copy_cliphist_entry, delete_cliphist_entry, load_cliphist_sync,
 };
 use crate::eq_widget::PresetCategory;
+use crate::game_hud::{HUD_SZ, view_game_hud};
 use crate::hub_screen::{HubData, HubHit, HubPhoneState, HubTab};
 use crate::ipc::{fetch_all_sync, fetch_apps_sync, rpc};
 use crate::launcher::{LauncherFilter, LauncherState};
@@ -31,8 +32,10 @@ use crate::screenshot::{
     ShotMsg, ShotPreviewState, capture_focused_monitor, execute_shot_action,
     reuse_preview_annotate, reuse_preview_copy, reuse_preview_save,
 };
+use crate::settings_studio::{SettingsMsg, SettingsStudioState};
 use crate::spectrum::{NUM_BARS, SpectrumState, live_spectrum_stream};
 use crate::sticker_ui::{BarPopup, BarViewArgs, OsdState, ViewAction, view_bar, view_osd};
+use crate::wallpaper_studio::{WallStudioMsg, WallpaperStudioState};
 use crate::{handle_hub_key, handle_launcher_key, handle_power_key, run_desktop_cmd, run_power_action};
 use iced::futures::SinkExt;
 use iced::keyboard;
@@ -54,7 +57,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use wibu_proto::{
     AppEntry, AudioSnapshot, ClipboardSnapshot, LaptopStatus, NiriSnapshot, NotificationSnapshot,
-    PolkitPromptInfo, Request, Response, SystemControlSnapshot, ThemePalette, ui_socket_path,
+    PolkitPromptInfo, Request, Response, ShellConfig, SmartModeSnapshot, SystemControlSnapshot,
+    ThemePalette, WallpaperStudioSnapshot, ui_socket_path,
 };
 
 const LAUNCHER_SZ: (u32, u32) = (740, 840);
@@ -85,6 +89,15 @@ enum DaemonMsg {
     ClipStudio(ClipStudioMsg),
     ClipStudioTick,
     ClipSnapshotLoaded(ClipboardSnapshot),
+    WallStudio(WallStudioMsg),
+    WallStudioTick,
+    WallpapersLoaded(WallpaperStudioSnapshot),
+    Settings(SettingsMsg),
+    SettingsTick,
+    SettingsCmdDone(String),
+    SmartModeLoaded(SmartModeSnapshot),
+    ConfigLoaded(ShellConfig),
+    ClockTick,
     TranslateLoaded(String, Option<String>),
     NotifyTick,
     PolkitTick,
@@ -129,6 +142,8 @@ enum DaemonMsg {
 
 struct WibuUiDaemon {
     ui_cfg: UiConfig,
+    shell_cfg: ShellConfig,
+    modes: SmartModeSnapshot,
     palette: ThemePalette,
     laptop: LaptopStatus,
     niri: NiriSnapshot,
@@ -145,6 +160,8 @@ struct WibuUiDaemon {
     shot: ScreenshotState,
     shot_preview: ShotPreviewState,
     clip_studio: ClipboardStudioState,
+    wall_studio: WallpaperStudioState,
+    settings_studio: SettingsStudioState,
     osd: OsdState,
     // Persistent pre-warmed layer surface IDs (allocated once at boot -> zero swapchain stall!)
     launcher_id: Id,
@@ -157,6 +174,9 @@ struct WibuUiDaemon {
     shot_id: Id,
     shot_preview_id: Id,
     clip_id: Id,
+    wall_id: Id,
+    settings_id: Id,
+    hud_id: Id,
     osd_id: Id,
     bar_id: Id,
     ready: HashSet<Id>,
@@ -173,6 +193,9 @@ struct WibuUiDaemon {
     shot_vis: bool,
     shot_preview_vis: bool,
     clip_vis: bool,
+    wall_vis: bool,
+    settings_vis: bool,
+    hud_vis: bool,
     shift_held: bool,
     power_opened_at: Option<Instant>,
     osd_vis: bool,
@@ -334,6 +357,9 @@ impl WibuUiDaemon {
         let shot_id = Id::unique();
         let shot_preview_id = Id::unique();
         let clip_id = Id::unique();
+        let wall_id = Id::unique();
+        let settings_id = Id::unique();
+        let hud_id = Id::unique();
         let osd_id = Id::unique();
         let bar_id = Id::unique();
 
@@ -408,6 +434,33 @@ impl WibuUiDaemon {
                 -1,
                 false,
             ),
+            mk_spawn(
+                wall_id,
+                (1, 1),
+                full_anchor,
+                (0, 0, 0, 0),
+                Layer::Background,
+                -1,
+                false,
+            ),
+            mk_spawn(
+                settings_id,
+                (1, 1),
+                full_anchor,
+                (0, 0, 0, 0),
+                Layer::Background,
+                -1,
+                false,
+            ),
+            mk_spawn(
+                hud_id,
+                (1, 1),
+                Anchor::Top | Anchor::Right,
+                (64, 16, 0, 0),
+                Layer::Background,
+                -1,
+                true,
+            ),
             mk_spawn(osd_id, (1, 1), Anchor::Top, (0, 0, 0, 0), Layer::Background, -1, true),
             mk_spawn(
                 bar_id,
@@ -430,10 +483,14 @@ impl WibuUiDaemon {
                 },
                 DaemonMsg::ExtrasLoaded,
             ),
+            Self::fetch_config_task(),
+            Self::fetch_smart_modes_task(),
         ]);
 
         let mut app = Self {
                 ui_cfg,
+                shell_cfg: ShellConfig::default(),
+                modes: SmartModeSnapshot::default(),
                 palette,
                 laptop,
                 niri,
@@ -450,6 +507,8 @@ impl WibuUiDaemon {
                 shot,
                 shot_preview,
                 clip_studio: ClipboardStudioState::new(),
+                wall_studio: WallpaperStudioState::new(),
+                settings_studio: SettingsStudioState::new(),
                 osd,
                 launcher_id,
                 hub_id,
@@ -461,6 +520,9 @@ impl WibuUiDaemon {
                 shot_id,
                 shot_preview_id,
                 clip_id,
+                wall_id,
+                settings_id,
+                hud_id,
                 osd_id,
                 bar_id,
                 ready: HashSet::new(),
@@ -477,6 +539,9 @@ impl WibuUiDaemon {
                 shot_vis: false,
                 shot_preview_vis: false,
                 clip_vis: false,
+                wall_vis: false,
+                settings_vis: false,
+                hud_vis: false,
                 shift_held: false,
                 power_opened_at: None,
                 osd_vis: false,
@@ -527,6 +592,9 @@ impl WibuUiDaemon {
             || (id == self.shot_id && self.shot_vis)
             || (id == self.shot_preview_id && self.shot_preview_vis)
             || (id == self.clip_id && self.clip_vis)
+            || (id == self.wall_id && self.wall_vis)
+            || (id == self.settings_id && self.settings_vis)
+            || (id == self.hud_id && self.hud_vis)
             || (id == self.osd_id && self.osd_vis)
             || (id == self.bar_id && self.bar_vis)
     }
@@ -539,7 +607,7 @@ impl WibuUiDaemon {
             iced::time::every(Duration::from_secs(900)).map(|_| DaemonMsg::RefreshWeather),
         ];
 
-        if self.ready.len() < 12 {
+        if self.ready.len() < 15 {
             subs.push(iced::window::open_events().map(DaemonMsg::WindowOpened));
         }
 
@@ -550,6 +618,8 @@ impl WibuUiDaemon {
             || self.polkit_vis
             || self.shot_vis
             || self.clip_vis
+            || self.wall_vis
+            || self.settings_vis
             || self.bar_popup_anim.is_active()
             || self.dock.has_popup();
         if has_interactive {
@@ -630,6 +700,15 @@ impl WibuUiDaemon {
         if self.clip_vis && self.clip_studio.has_active_anim() {
             subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::ClipStudioTick));
         }
+        if self.wall_vis && self.wall_studio.has_active_anim() {
+            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::WallStudioTick));
+        }
+        if self.settings_vis && self.settings_studio.has_active_anim() {
+            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::SettingsTick));
+        }
+        if self.bar_vis && self.shell_cfg.clock_seconds {
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| DaemonMsg::ClockTick));
+        }
         if self.shot_preview_vis {
             if self.shot_preview.has_active_animation() {
                 subs.push(
@@ -642,11 +721,19 @@ impl WibuUiDaemon {
             }
         }
 
-        if self.hub_vis || self.bar_vis || self.dock_vis {
-            let hub_secs = if self.hub_vis { 3 } else { 10 };
+        if self.hub_vis || self.bar_vis || self.dock_vis || self.hud_vis {
+            let hub_secs = if self.hud_vis {
+                2
+            } else if self.hub_vis {
+                3
+            } else {
+                10
+            };
             subs.push(iced::time::every(Duration::from_secs(hub_secs)).map(|_| DaemonMsg::RefreshHub));
             let extras_ms = if self.extras.recording {
                 1000
+            } else if self.hud_vis {
+                2000
             } else if self.hub_vis || self.bar_popup_anim.is_active() {
                 2500
             } else {
@@ -790,6 +877,12 @@ impl WibuUiDaemon {
         if keep != "clipboard" && self.clip_vis && !self.clip_studio.is_closing() {
             self.clip_studio.start_close();
         }
+        if keep != "wallpapers" && self.wall_vis && !self.wall_studio.is_closing() {
+            self.wall_studio.start_close();
+        }
+        if keep != "settings" && self.settings_vis && !self.settings_studio.is_closing() {
+            self.settings_studio.start_close();
+        }
         self.sync_scrim()
     }
 
@@ -797,6 +890,21 @@ impl WibuUiDaemon {
         match target {
             BarPopup::Notifications => Self::fetch_notifications_task(),
             BarPopup::Media => Task::batch([self.refresh_extras_task(), Self::fetch_audio_task()]),
+            BarPopup::Workspaces => Task::perform(
+                async {
+                    tokio::task::spawn_blocking(|| match rpc(&Request::NiriSnapshot) {
+                        Ok(Response::NiriSnapshot(n)) => Some(n),
+                        _ => None,
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                |opt| match opt {
+                    Some(n) => DaemonMsg::NiriLoaded(n),
+                    None => DaemonMsg::Noop,
+                },
+            ),
             BarPopup::Weather => Task::perform(
                 async {
                     tokio::task::spawn_blocking(|| {
@@ -1060,6 +1168,193 @@ impl WibuUiDaemon {
         ])
     }
 
+    fn hide_wallpapers(&mut self) -> Task<DaemonMsg> {
+        self.wall_vis = false;
+        self.wall_studio.free_thumbs();
+        Task::batch([
+            Task::done(DaemonMsg::SizeChange {
+                id: self.wall_id,
+                size: (1, 1),
+            }),
+            park_surface(self.wall_id, -1, Some((0, 0, 0, 0)), true),
+        ])
+    }
+
+    fn fetch_wallpapers_task() -> Task<DaemonMsg> {
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| match rpc(&Request::WallpaperList) {
+                    Ok(Response::Wallpapers(w)) => w,
+                    _ => WallpaperStudioSnapshot::default(),
+                })
+                .await
+                .unwrap_or_default()
+            },
+            DaemonMsg::WallpapersLoaded,
+        )
+    }
+
+    fn toggle_wallpapers(&mut self) -> Task<DaemonMsg> {
+        if self.wall_vis {
+            if !self.wall_studio.is_closing() {
+                self.wall_studio.start_close();
+            }
+            return Task::none();
+        }
+        let close_others = self.close_competing_overlays("wallpapers");
+        self.wall_vis = true;
+        self.wall_studio.busy = true;
+        self.wall_studio.start_open();
+        let show = show_surface(
+            self.wall_id,
+            Layer::Overlay,
+            KeyboardInteractivity::OnDemand,
+            SCRIM_SZ,
+            -1,
+            (0, 0, 0, 0),
+            true,
+        );
+        Task::batch([close_others, show, Self::fetch_wallpapers_task()])
+    }
+
+    fn hide_settings(&mut self) -> Task<DaemonMsg> {
+        self.settings_vis = false;
+        Task::batch([
+            Task::done(DaemonMsg::SizeChange {
+                id: self.settings_id,
+                size: (1, 1),
+            }),
+            park_surface(self.settings_id, -1, Some((0, 0, 0, 0)), true),
+        ])
+    }
+
+    fn fetch_config_task() -> Task<DaemonMsg> {
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| match rpc(&Request::ConfigGet) {
+                    Ok(Response::Config(c)) => c,
+                    _ => ShellConfig::default(),
+                })
+                .await
+                .unwrap_or_default()
+            },
+            DaemonMsg::ConfigLoaded,
+        )
+    }
+
+    fn save_config_task(cfg: ShellConfig) -> Task<DaemonMsg> {
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || match rpc(&Request::ConfigSave(cfg.clone())) {
+                    Ok(Response::Config(saved)) => saved,
+                    _ => cfg,
+                })
+                .await
+                .unwrap_or_default()
+            },
+            DaemonMsg::ConfigLoaded,
+        )
+    }
+
+    fn fetch_smart_modes_task() -> Task<DaemonMsg> {
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| match rpc(&Request::SmartModeStatus) {
+                    Ok(Response::SmartMode(m)) => m,
+                    _ => SmartModeSnapshot::default(),
+                })
+                .await
+                .unwrap_or_default()
+            },
+            DaemonMsg::SmartModeLoaded,
+        )
+    }
+
+    fn set_smart_mode_task(
+        cinema: Option<bool>,
+        game: Option<bool>,
+        hud: Option<bool>,
+    ) -> Task<DaemonMsg> {
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    match rpc(&Request::SmartModeSet { cinema, game, hud }) {
+                        Ok(Response::SmartMode(m)) => m,
+                        _ => SmartModeSnapshot::default(),
+                    }
+                })
+                .await
+                .unwrap_or_default()
+            },
+            DaemonMsg::SmartModeLoaded,
+        )
+    }
+
+    fn toggle_settings(&mut self) -> Task<DaemonMsg> {
+        if self.settings_vis {
+            if !self.settings_studio.is_closing() {
+                self.settings_studio.start_close();
+            }
+            return Task::none();
+        }
+        let close_others = self.close_competing_overlays("settings");
+        self.settings_vis = true;
+        self.settings_studio.config = self.shell_cfg.clone();
+        self.settings_studio.start_open();
+        let show = show_surface(
+            self.settings_id,
+            Layer::Overlay,
+            KeyboardInteractivity::OnDemand,
+            SCRIM_SZ,
+            -1,
+            (0, 0, 0, 0),
+            true,
+        );
+        Task::batch([
+            close_others,
+            show,
+            Self::fetch_config_task(),
+            Self::fetch_smart_modes_task(),
+        ])
+    }
+
+    fn set_hud_visible(&mut self, visible: bool) -> Task<DaemonMsg> {
+        if visible == self.hud_vis {
+            return Task::none();
+        }
+        self.hud_vis = visible;
+        if visible {
+            let show = show_surface(
+                self.hud_id,
+                Layer::Overlay,
+                KeyboardInteractivity::None,
+                HUD_SZ,
+                -1,
+                (64, 16, 0, 0),
+                false,
+            );
+            Task::batch([show, self.refresh_extras_task(), Self::fetch_smart_modes_task()])
+        } else {
+            Task::batch([
+                Task::done(DaemonMsg::SizeChange {
+                    id: self.hud_id,
+                    size: (1, 1),
+                }),
+                park_surface(self.hud_id, -1, Some((64, 16, 0, 0)), false),
+            ])
+        }
+    }
+
+    fn apply_shell_config(&mut self, cfg: ShellConfig) {
+        self.ui_cfg.depth_effect = cfg.depth_effect.clone();
+        self.ui_cfg.osd_timeout_ms = cfg.osd_timeout_ms;
+        self.ui_cfg.auto_show_bar = cfg.auto_show_bar;
+        self.ui_cfg.auto_show_dock = cfg.auto_show_dock;
+        self.clip_studio.auto_paste = cfg.clip_auto_paste;
+        self.settings_studio.config = cfg.clone();
+        self.shell_cfg = cfg;
+    }
+
     fn hide_shot_preview(&mut self) -> Task<DaemonMsg> {
         self.shot_preview_vis = false;
         self.shot_preview.hide_instant();
@@ -1248,6 +1543,20 @@ impl WibuUiDaemon {
             }
             OmniAction::QuickCmd(cmd) => match cmd {
                 "clipboard" => self.toggle_clipboard_studio(),
+                "wallpaper" => self.toggle_wallpapers(),
+                "settings" => self.toggle_settings(),
+                "game_mode" => {
+                    let next = !self.modes.game_active;
+                    Self::set_smart_mode_task(None, Some(next), None)
+                }
+                "cinema_mode" => {
+                    let next = !self.modes.cinema_active;
+                    Self::set_smart_mode_task(Some(next), None, None)
+                }
+                "hud" => {
+                    let next = !self.hud_vis;
+                    Self::set_smart_mode_task(None, None, Some(next))
+                }
                 "hub" => self.handle_view_action(ViewAction::OpenHub),
                 "power" => self.handle_view_action(ViewAction::OpenPowerMenu),
                 "mc" => self.update(DaemonMsg::IpcRequest(Request::UiShow {
@@ -1373,7 +1682,7 @@ impl WibuUiDaemon {
                 }
                 // Make freshly booted hidden surfaces immediately click-through while parked
                 if !self.is_visible(id) {
-                    let interactive = id != self.osd_id;
+                    let interactive = id != self.osd_id && id != self.hud_id;
                     if interactive {
                         return Task::done(DaemonMsg::SetInputRegion {
                             id,
@@ -1634,6 +1943,16 @@ impl WibuUiDaemon {
                         Task::batch([show, refresh])
                     }
                     "clipboard" | "dock-clipboard" => self.toggle_clipboard_studio(),
+                    "wallpapers" | "wallpaper" => self.toggle_wallpapers(),
+                    "settings" | "config" => self.toggle_settings(),
+                    "hud" => {
+                        let target = match title.as_deref() {
+                            Some("on") | Some("true") | Some("1") => true,
+                            Some("off") | Some("false") | Some("0") => false,
+                            _ => !self.hud_vis,
+                        };
+                        self.set_hud_visible(target)
+                    }
                     "dock-timer" => {
                         let target = DockPopup::Timer;
                         let mut tasks = vec![self.close_competing_overlays("dock_popup")];
@@ -1658,7 +1977,7 @@ impl WibuUiDaemon {
                         Task::batch(tasks)
                     }
                     "bar-media" | "bar-weather" | "bar-calendar" | "bar-battery"
-                    | "bar-resources" | "bar-notifications" => {
+                    | "bar-resources" | "bar-notifications" | "bar-workspaces" => {
                         let target = match panel.as_str() {
                             "bar-media" => {
                                 if let Some(sub) = title.as_deref() {
@@ -1683,6 +2002,7 @@ impl WibuUiDaemon {
                             "bar-calendar" => BarPopup::Calendar,
                             "bar-battery" => BarPopup::Battery,
                             "bar-resources" => BarPopup::Resources,
+                            "bar-workspaces" => BarPopup::Workspaces,
                             _ => BarPopup::Notifications,
                         };
                         let mut tasks = Vec::new();
@@ -1776,6 +2096,8 @@ impl WibuUiDaemon {
                             if self.shot_vis { tasks.push(self.hide_shot()); }
                             if self.shot_preview_vis { tasks.push(self.hide_shot_preview()); }
                             if self.clip_vis { tasks.push(self.hide_clipboard()); }
+                            if self.wall_vis { tasks.push(self.hide_wallpapers()); }
+                            if self.settings_vis { tasks.push(self.hide_settings()); }
                             if self.osd_vis { tasks.push(self.hide_osd()); }
                             if self.bar_popup_anim.is_active() {
                                 tasks.push(self.handle_view_action(ViewAction::CloseBarPopup));
@@ -1791,6 +2113,9 @@ impl WibuUiDaemon {
                         Some("screenshot" | "snip" | "region") if self.shot_vis => tasks.push(self.hide_shot()),
                         Some("screenshot-preview") if self.shot_preview_vis => tasks.push(self.hide_shot_preview()),
                         Some("clipboard" | "dock-clipboard") if self.clip_vis => tasks.push(self.hide_clipboard()),
+                        Some("wallpapers" | "wallpaper") if self.wall_vis => tasks.push(self.hide_wallpapers()),
+                        Some("settings" | "config") if self.settings_vis => tasks.push(self.hide_settings()),
+                        Some("hud") if self.hud_vis => tasks.push(self.set_hud_visible(false)),
                         Some("bar") if self.bar_vis => tasks.push(self.hide_bar()),
                         Some("osd") if self.osd_vis => tasks.push(self.hide_osd()),
                         _ => {}
@@ -1889,6 +2214,12 @@ impl WibuUiDaemon {
                 }
                 if self.dock.popup_anim.is_open_or_opening() {
                     self.dock.close_popup_smooth();
+                }
+                if self.wall_vis && !self.wall_studio.is_closing() {
+                    self.wall_studio.start_close();
+                }
+                if self.settings_vis && !self.settings_studio.is_closing() {
+                    self.settings_studio.start_close();
                 }
                 tasks.push(self.sync_scrim());
                 Task::batch(tasks)
@@ -2000,6 +2331,370 @@ impl WibuUiDaemon {
                 }
                 Task::none()
             }
+            DaemonMsg::ClockTick => Task::none(),
+            DaemonMsg::ConfigLoaded(cfg) => {
+                self.apply_shell_config(cfg);
+                Task::none()
+            }
+            DaemonMsg::SmartModeLoaded(m) => {
+                let want_hud = m.hud_visible;
+                self.modes = m;
+                self.set_hud_visible(want_hud)
+            }
+            DaemonMsg::WallStudioTick => {
+                if self.wall_vis && self.wall_studio.step_anim(Instant::now()) {
+                    return self.hide_wallpapers();
+                }
+                Task::none()
+            }
+            DaemonMsg::WallpapersLoaded(snap) => {
+                self.wall_studio.set_snapshot(snap);
+                Task::none()
+            }
+            DaemonMsg::WallStudio(msg) => match msg {
+                WallStudioMsg::Noop => Task::none(),
+                WallStudioMsg::Close => {
+                    self.wall_studio.start_close();
+                    Task::none()
+                }
+                WallStudioMsg::Refresh => {
+                    self.wall_studio.busy = true;
+                    Self::fetch_wallpapers_task()
+                }
+                WallStudioMsg::Random => {
+                    self.wall_studio.busy = true;
+                    Task::perform(
+                        async {
+                            tokio::task::spawn_blocking(|| {
+                                let _ = rpc(&Request::WallpaperRandom);
+                                match rpc(&Request::WallpaperList) {
+                                    Ok(Response::Wallpapers(w)) => w,
+                                    _ => WallpaperStudioSnapshot::default(),
+                                }
+                            })
+                            .await
+                            .unwrap_or_default()
+                        },
+                        DaemonMsg::WallpapersLoaded,
+                    )
+                }
+                WallStudioMsg::ApplyWallpaper(path) => {
+                    self.wall_studio.busy = true;
+                    self.wall_studio.snapshot.current_path = path.clone();
+                    for item in &mut self.wall_studio.snapshot.items {
+                        item.active = item.path == path;
+                    }
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                let _ = rpc(&Request::WallpaperApply { path });
+                                match rpc(&Request::ThemePalette) {
+                                    Ok(Response::ThemePalette(p)) => Some(p),
+                                    _ => None,
+                                }
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        },
+                        |opt| match opt {
+                            Some(p) => DaemonMsg::ThemeLoaded(p),
+                            None => DaemonMsg::Noop,
+                        },
+                    )
+                }
+                WallStudioMsg::SetScheme(scheme) => {
+                    self.wall_studio.busy = true;
+                    self.wall_studio.snapshot.scheme = scheme.clone();
+                    let contrast = self.wall_studio.snapshot.contrast;
+                    let rgb_sync = self.wall_studio.snapshot.rgb_sync_wallpaper;
+                    self.shell_cfg.matugen_scheme = scheme.clone();
+                    self.settings_studio.config.matugen_scheme = scheme.clone();
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                match rpc(&Request::ThemeSetStyle {
+                                    scheme,
+                                    contrast,
+                                    rgb_sync_wallpaper: rgb_sync,
+                                }) {
+                                    Ok(Response::ThemePalette(p)) => Some(p),
+                                    _ => None,
+                                }
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        },
+                        |opt| match opt {
+                            Some(p) => DaemonMsg::ThemeLoaded(p),
+                            None => DaemonMsg::Noop,
+                        },
+                    )
+                }
+                WallStudioMsg::SetContrast(contrast) => {
+                    self.wall_studio.busy = true;
+                    self.wall_studio.snapshot.contrast = contrast;
+                    let scheme = self.wall_studio.snapshot.scheme.clone();
+                    let rgb_sync = self.wall_studio.snapshot.rgb_sync_wallpaper;
+                    self.shell_cfg.matugen_contrast = contrast;
+                    self.settings_studio.config.matugen_contrast = contrast;
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                match rpc(&Request::ThemeSetStyle {
+                                    scheme,
+                                    contrast,
+                                    rgb_sync_wallpaper: rgb_sync,
+                                }) {
+                                    Ok(Response::ThemePalette(p)) => Some(p),
+                                    _ => None,
+                                }
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        },
+                        |opt| match opt {
+                            Some(p) => DaemonMsg::ThemeLoaded(p),
+                            None => DaemonMsg::Noop,
+                        },
+                    )
+                }
+                WallStudioMsg::ToggleRgbSync => {
+                    let next = !self.wall_studio.snapshot.rgb_sync_wallpaper;
+                    self.wall_studio.snapshot.rgb_sync_wallpaper = next;
+                    self.shell_cfg.rgb_sync_wallpaper = next;
+                    self.settings_studio.config.rgb_sync_wallpaper = next;
+                    let scheme = self.wall_studio.snapshot.scheme.clone();
+                    let contrast = self.wall_studio.snapshot.contrast;
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                match rpc(&Request::ThemeSetStyle {
+                                    scheme,
+                                    contrast,
+                                    rgb_sync_wallpaper: next,
+                                }) {
+                                    Ok(Response::ThemePalette(p)) => Some(p),
+                                    _ => None,
+                                }
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        },
+                        |opt| match opt {
+                            Some(p) => DaemonMsg::ThemeLoaded(p),
+                            None => DaemonMsg::Noop,
+                        },
+                    )
+                }
+            },
+            DaemonMsg::SettingsTick => {
+                if self.settings_vis && self.settings_studio.step_anim(Instant::now()) {
+                    return self.hide_settings();
+                }
+                Task::none()
+            }
+            DaemonMsg::SettingsCmdDone(msg) => {
+                self.settings_studio.set_status(msg);
+                Task::none()
+            }
+            DaemonMsg::Settings(msg) => match msg {
+                SettingsMsg::Noop => Task::none(),
+                SettingsMsg::Close => {
+                    self.settings_studio.start_close();
+                    Task::none()
+                }
+                SettingsMsg::SetTab(tab) => {
+                    self.settings_studio.tab = tab;
+                    if tab == crate::settings_studio::SettingsTab::Modes {
+                        return Self::fetch_smart_modes_task();
+                    }
+                    Task::none()
+                }
+                SettingsMsg::SetDepth(depth) => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.depth_effect = depth;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio
+                        .set_status("Mode kedalaman UI disimpan (efek penuh saat buka panel)");
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::SetOsdMs(ms) => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.osd_timeout_ms = ms;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio
+                        .set_status(format!("Durasi OSD diubah ke {:.1}s", ms as f32 / 1000.0));
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::ToggleAutoBar => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.auto_show_bar = !cfg.auto_show_bar;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio.set_status("Auto-show Top Bar diperbarui");
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::ToggleAutoDock => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.auto_show_dock = !cfg.auto_show_dock;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio.set_status("Auto-show Dock diperbarui");
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::ToggleClock24h => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.clock_24h = !cfg.clock_24h;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio.set_status(if cfg.clock_24h {
+                        "Format jam 24-jam aktif"
+                    } else {
+                        "Format jam 12-jam (AM/PM) aktif"
+                    });
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::ToggleClockSec => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.clock_seconds = !cfg.clock_seconds;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio.set_status(if cfg.clock_seconds {
+                        "Detik pada jam Top Bar ditampilkan"
+                    } else {
+                        "Detik pada jam Top Bar disembunyikan"
+                    });
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::ToggleClipAutoPaste => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.clip_auto_paste = !cfg.clip_auto_paste;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio
+                        .set_status("Default Auto-Paste Clipboard disimpan");
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::ToggleAutoCinema => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.auto_cinema = !cfg.auto_cinema;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio.set_status("Auto Cinema Mode diperbarui");
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::ToggleAutoGame => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.auto_game = !cfg.auto_game;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio.set_status("Auto Game Mode diperbarui");
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::ToggleGameHudAuto => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.game_hud_on_game = !cfg.game_hud_on_game;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio
+                        .set_status("Auto Game Telemetry HUD diperbarui");
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::ManualCinemaToggle => {
+                    let next = !self.modes.cinema_active;
+                    self.settings_studio.set_status(if next {
+                        "Cinema Mode diaktifkan manual"
+                    } else {
+                        "Cinema Mode dimatikan"
+                    });
+                    Self::set_smart_mode_task(Some(next), None, None)
+                }
+                SettingsMsg::ManualGameToggle => {
+                    let next = !self.modes.game_active;
+                    self.settings_studio.set_status(if next {
+                        "Game Mode diaktifkan manual"
+                    } else {
+                        "Game Mode dimatikan"
+                    });
+                    Self::set_smart_mode_task(None, Some(next), None)
+                }
+                SettingsMsg::ManualHudToggle => {
+                    let next = !self.modes.hud_visible;
+                    self.settings_studio.set_status(if next {
+                        "Click-Through HUD ditampilkan"
+                    } else {
+                        "Click-Through HUD disembunyikan"
+                    });
+                    Self::set_smart_mode_task(None, None, Some(next))
+                }
+                SettingsMsg::ToggleRgbSync => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.rgb_sync_wallpaper = !cfg.rgb_sync_wallpaper;
+                    self.apply_shell_config(cfg.clone());
+                    self.wall_studio.snapshot.rgb_sync_wallpaper = cfg.rgb_sync_wallpaper;
+                    self.settings_studio
+                        .set_status("Wallpaper-Synced RGB Keyboard diperbarui");
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::SetBatLowPct(pct) => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.battery_low_pct = pct;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio
+                        .set_status(format!("Peringatan baterai lemah: {pct}%"));
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::SetThermalWarnC(c_deg) => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.thermal_warn_c = c_deg;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio
+                        .set_status(format!("Batas peringatan suhu CPU: {c_deg}°C"));
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::ToggleBtToast => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.bt_connect_toast = !cfg.bt_connect_toast;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio
+                        .set_status("Toast koneksi Bluetooth diperbarui");
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::OpenWallpaperStudio => self.toggle_wallpapers(),
+                SettingsMsg::CaptureDotfiles => {
+                    self.settings_studio.set_status("Menjalankan wibu-setup capture...");
+                    Task::perform(
+                        async {
+                            tokio::task::spawn_blocking(|| {
+                                let ok = Command::new("wibu-setup")
+                                    .arg("capture")
+                                    .status()
+                                    .map(|s| s.success())
+                                    .unwrap_or(false);
+                                if ok {
+                                    "Dotfiles berhasil di-capture ke repo!".into()
+                                } else {
+                                    "Gagal menjalankan wibu-setup capture".into()
+                                }
+                            })
+                            .await
+                            .unwrap_or_else(|_| "Gagal menjalankan wibu-setup capture".into())
+                        },
+                        DaemonMsg::SettingsCmdDone,
+                    )
+                }
+                SettingsMsg::ReloadNiri => {
+                    let _ = Command::new("niri")
+                        .args(["msg", "action", "load-config-file"])
+                        .spawn();
+                    self.settings_studio.set_status("Konfigurasi Niri dimuat ulang!");
+                    Task::none()
+                }
+                SettingsMsg::RestartAudio => {
+                    let _ = Command::new("systemctl")
+                        .args(["--user", "restart", "pipewire", "wireplumber"])
+                        .spawn();
+                    self.settings_studio
+                        .set_status("PipeWire & WirePlumber sedang di-restart...");
+                    Task::none()
+                }
+            },
             DaemonMsg::ClipStudioTick => {
                 if self.clip_vis && self.clip_studio.step_anim(Instant::now()) {
                     return self.hide_clipboard();
@@ -2496,9 +3191,12 @@ impl WibuUiDaemon {
                 }
                 Task::none()
             }
-            DaemonMsg::RefreshHub => Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
-                DaemonMsg::DataLoaded(p, l, n)
-            }),
+            DaemonMsg::RefreshHub => Task::batch([
+                Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
+                    DaemonMsg::DataLoaded(p, l, n)
+                }),
+                Self::fetch_smart_modes_task(),
+            ]),
             DaemonMsg::RefreshSysCtl => Self::fetch_sysctl_task(),
             DaemonMsg::RefreshExtras => self.refresh_extras_task(),
             DaemonMsg::RefreshWeather => Task::perform(
@@ -2529,6 +3227,7 @@ impl WibuUiDaemon {
             ),
             DaemonMsg::ThemeLoaded(p) => {
                 self.palette = p;
+                self.wall_studio.busy = false;
                 if self.launcher_vis {
                     self.launcher.redraw_screen(&self.palette);
                     self.launcher_cache.clear();
@@ -3025,6 +3724,24 @@ impl WibuUiDaemon {
                                 }
                             }
                             _ => {}
+                        }
+                        return Task::none();
+                    }
+                    if self.wall_vis {
+                        if matches!(
+                            key.as_ref(),
+                            keyboard::Key::Named(keyboard::key::Named::Escape)
+                        ) {
+                            self.wall_studio.start_close();
+                        }
+                        return Task::none();
+                    }
+                    if self.settings_vis {
+                        if matches!(
+                            key.as_ref(),
+                            keyboard::Key::Named(keyboard::key::Named::Escape)
+                        ) {
+                            self.settings_studio.start_close();
                         }
                         return Task::none();
                     }
@@ -3733,6 +4450,18 @@ impl WibuUiDaemon {
                     |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
                 )
             }
+            ViewAction::CloseWindow(id) => {
+                self.niri.windows.retain(|w| w.id != id);
+                self.dock.rebuild_items(&self.launcher.apps, &self.niri);
+                self.refresh_active_icon();
+                Task::perform(
+                    async move {
+                        let _ = rpc(&Request::NiriCloseWindow { id });
+                        fetch_all_sync()
+                    },
+                    |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
+                )
+            }
             ViewAction::MediaToggle => {
                 self.extras.media_playing = !self.extras.media_playing;
                 self.redraw_hub();
@@ -4107,6 +4836,8 @@ impl WibuUiDaemon {
                 title: Some("net".into()),
                 value: None,
             })),
+            ViewAction::OpenWallpaperStudio => self.toggle_wallpapers(),
+            ViewAction::OpenSettings => self.toggle_settings(),
             ViewAction::AdjustVolume(delta) => {
                 let next = (self.extras.volume_pct as i16 + i16::from(delta)).clamp(0, 150) as u8;
                 self.extras.volume_pct = next;
@@ -4281,6 +5012,16 @@ impl WibuUiDaemon {
             self.clip_studio
                 .view(&self.palette)
                 .map(DaemonMsg::ClipStudio)
+        } else if id == self.wall_id && self.wall_vis {
+            self.wall_studio
+                .view(&self.palette)
+                .map(DaemonMsg::WallStudio)
+        } else if id == self.settings_id && self.settings_vis {
+            self.settings_studio
+                .view(&self.palette, &self.modes)
+                .map(DaemonMsg::Settings)
+        } else if id == self.hud_id && self.hud_vis {
+            view_game_hud(&self.palette, &self.laptop, &self.extras, &self.modes)
         } else if id == self.osd_id && self.osd_vis {
             view_osd(&self.palette, &self.osd, &self.osd_cache)
         } else if id == self.bar_id && self.bar_vis {
@@ -4307,6 +5048,9 @@ impl WibuUiDaemon {
                     spectrum_peaks: &self.spectrum.peaks,
                     caffeine_on: self.extras.caffeine_on,
                     night_light_on: self.extras.night_light_on,
+                    modes: &self.modes,
+                    clock_24h: self.shell_cfg.clock_24h,
+                    clock_seconds: self.shell_cfg.clock_seconds,
                     media_eq_open: self.media_eq_open,
                     media_eq_tab: self.media_eq_tab,
                     media_preset_query: &self.media_preset_query,

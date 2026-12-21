@@ -1,0 +1,209 @@
+//! Unified `~/.config/wibu-shell/config.toml` loader & atomic writer shared between `wibud` & `wibu-ui`.
+
+use anyhow::Result;
+use std::path::PathBuf;
+use wibu_proto::ShellConfig;
+
+fn config_path() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default()
+                .join(".config")
+        })
+        .join("wibu-shell/config.toml")
+}
+
+fn parse_bool(val: &str) -> bool {
+    matches!(val.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+}
+
+pub fn parse_toml_str(raw: &str) -> ShellConfig {
+    let mut cfg = ShellConfig::default();
+    for line in raw.lines() {
+        let s = line.trim();
+        if s.is_empty() || s.starts_with('#') || s.starts_with('[') {
+            continue;
+        }
+        let Some((k, v)) = s.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'');
+        match key {
+            "depth_effect" if !val.is_empty() => cfg.depth_effect = val.to_ascii_lowercase(),
+            "osd_timeout_ms" => {
+                if let Ok(ms) = val.parse::<u64>() {
+                    cfg.osd_timeout_ms = ms.clamp(400, 10_000);
+                }
+            }
+            "auto_show_bar" => cfg.auto_show_bar = parse_bool(val),
+            "auto_show_dock" => cfg.auto_show_dock = parse_bool(val),
+            "clock_24h" => cfg.clock_24h = parse_bool(val),
+            "clock_seconds" => cfg.clock_seconds = parse_bool(val),
+            "clip_auto_paste" => cfg.clip_auto_paste = parse_bool(val),
+            "auto_cinema" => cfg.auto_cinema = parse_bool(val),
+            "auto_game" => cfg.auto_game = parse_bool(val),
+            "game_hud_on_game" => cfg.game_hud_on_game = parse_bool(val),
+            "matugen_scheme" if !val.is_empty() => cfg.matugen_scheme = val.to_string(),
+            "matugen_contrast" => {
+                if let Ok(c) = val.parse::<f32>() {
+                    cfg.matugen_contrast = c.clamp(-1.0, 1.0);
+                }
+            }
+            "rgb_sync_wallpaper" => cfg.rgb_sync_wallpaper = parse_bool(val),
+            "battery_low_pct" => {
+                if let Ok(p) = val.parse::<u8>() {
+                    cfg.battery_low_pct = p.clamp(5, 50);
+                }
+            }
+            "thermal_warn_c" => {
+                if let Ok(t) = val.parse::<u8>() {
+                    cfg.thermal_warn_c = t.clamp(70, 105);
+                }
+            }
+            "bt_connect_toast" => cfg.bt_connect_toast = parse_bool(val),
+            _ => {}
+        }
+    }
+    cfg
+}
+
+pub fn load_config() -> ShellConfig {
+    let Ok(raw) = std::fs::read_to_string(config_path()) else {
+        return ShellConfig::default();
+    };
+    parse_toml_str(&raw)
+}
+
+fn extract_repo_block(raw: &str) -> (String, String) {
+    let mut url = "https://github.com/Luxion-AI/wibu-shell".to_string();
+    let mut local_dir = std::env::var_os("HOME")
+        .map(|h| format!("{}/Projects/wibu-shell", h.to_string_lossy()))
+        .unwrap_or_else(|| "/home/luxion/Projects/wibu-shell".into());
+    for line in raw.lines() {
+        let s = line.trim();
+        if let Some((k, v)) = s.split_once('=') {
+            let val = v.trim().trim_matches('"').trim_matches('\'');
+            match k.trim() {
+                "url" if !val.is_empty() => url = val.to_string(),
+                "local_dir" if !val.is_empty() => local_dir = val.to_string(),
+                _ => {}
+            }
+        }
+    }
+    (url, local_dir)
+}
+
+pub fn render_toml(cfg: &ShellConfig, repo_url: &str, repo_dir: &str) -> String {
+    format!(
+        "# Wibu-Shell User Configuration (managed by Wibu Settings Studio)\n\n\
+[ui]\n\
+depth_effect = \"{}\"\n\
+osd_timeout_ms = {}\n\
+auto_show_bar = {}\n\
+auto_show_dock = {}\n\
+clock_24h = {}\n\
+clock_seconds = {}\n\
+renderer = \"tiny-skia\"\n\n\
+[clipboard]\n\
+clip_auto_paste = {}\n\n\
+[modes]\n\
+auto_cinema = {}\n\
+auto_game = {}\n\
+game_hud_on_game = {}\n\n\
+[theme]\n\
+matugen_scheme = \"{}\"\n\
+matugen_contrast = {:.2}\n\
+rgb_sync_wallpaper = {}\n\n\
+[alerts]\n\
+battery_low_pct = {}\n\
+thermal_warn_c = {}\n\
+bt_connect_toast = {}\n\n\
+[repo]\n\
+url = \"{}\"\n\
+local_dir = \"{}\"\n",
+        cfg.depth_effect,
+        cfg.osd_timeout_ms,
+        cfg.auto_show_bar,
+        cfg.auto_show_dock,
+        cfg.clock_24h,
+        cfg.clock_seconds,
+        cfg.clip_auto_paste,
+        cfg.auto_cinema,
+        cfg.auto_game,
+        cfg.game_hud_on_game,
+        cfg.matugen_scheme,
+        cfg.matugen_contrast,
+        cfg.rgb_sync_wallpaper,
+        cfg.battery_low_pct,
+        cfg.thermal_warn_c,
+        cfg.bt_connect_toast,
+        repo_url,
+        repo_dir,
+    )
+}
+
+pub fn save_config(cfg: &ShellConfig) -> Result<ShellConfig> {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let (url, dir) = extract_repo_block(&existing);
+    let body = render_toml(cfg, &url, &dir);
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(tmp, path)?;
+    Ok(cfg.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_shell_config_toml() {
+        let cfg = ShellConfig {
+            depth_effect: "minimal".into(),
+            osd_timeout_ms: 2200,
+            auto_show_bar: true,
+            auto_show_dock: false,
+            clock_24h: false,
+            clock_seconds: true,
+            clip_auto_paste: false,
+            auto_cinema: false,
+            auto_game: true,
+            game_hud_on_game: true,
+            matugen_scheme: "scheme-vibrant".into(),
+            matugen_contrast: 0.35,
+            rgb_sync_wallpaper: true,
+            battery_low_pct: 15,
+            thermal_warn_c: 88,
+            bt_connect_toast: false,
+        };
+        let toml = render_toml(&cfg, "https://example.com/repo", "/tmp/repo");
+        let parsed = parse_toml_str(&toml);
+        assert_eq!(parsed.depth_effect, "minimal");
+        assert_eq!(parsed.osd_timeout_ms, 2200);
+        assert!(!parsed.auto_show_dock);
+        assert!(!parsed.clock_24h);
+        assert!(parsed.clock_seconds);
+        assert!(!parsed.clip_auto_paste);
+        assert!(!parsed.auto_cinema);
+        assert_eq!(parsed.matugen_scheme, "scheme-vibrant");
+        assert!((parsed.matugen_contrast - 0.35).abs() < 0.01);
+        assert!(parsed.rgb_sync_wallpaper);
+        assert_eq!(parsed.battery_low_pct, 15);
+        assert_eq!(parsed.thermal_warn_c, 88);
+        assert!(!parsed.bt_connect_toast);
+    }
+}

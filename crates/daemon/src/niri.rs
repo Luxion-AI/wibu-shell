@@ -150,12 +150,29 @@ fn parse_workspace(v: &Value) -> Option<NiriWorkspaceInfo> {
 }
 
 fn parse_window(v: &Value) -> Option<NiriWindowInfo> {
+    let win_sz = v
+        .get("layout")
+        .and_then(|l| l.get("window_size"))
+        .and_then(|a| a.as_array());
+    let is_fullscreen = win_sz
+        .and_then(|arr| {
+            let w = arr.first()?.as_i64()?;
+            let h = arr.get(1)?.as_i64()?;
+            // Standard 1080p/1440p/4K fullscreen fills the full vertical height (tiled windows leave >=48px for top bar + gaps).
+            Some(w >= 1280 && (h >= 1070 || h == 720 || h == 1440 || h == 2160))
+        })
+        .unwrap_or(false);
+
     Some(NiriWindowInfo {
         id: v.get("id")?.as_u64()?,
         title: v.get("title").and_then(|x| x.as_str()).map(String::from),
         app_id: v.get("app_id").and_then(|x| x.as_str()).map(String::from),
         workspace_id: v.get("workspace_id").and_then(|x| x.as_u64()),
         is_focused: v.get("is_focused").and_then(|x| x.as_bool()).unwrap_or(false),
+        is_floating: v.get("is_floating").and_then(|x| x.as_bool()).unwrap_or(false),
+        is_urgent: v.get("is_urgent").and_then(|x| x.as_bool()).unwrap_or(false),
+        is_fullscreen,
+        pid: v.get("pid").and_then(|x| x.as_u64()).map(|p| p as u32),
     })
 }
 

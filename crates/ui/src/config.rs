@@ -62,17 +62,27 @@ pub fn load_ui_config() -> UiConfig {
 }
 
 pub fn local_hm_and_date() -> (String, String) {
+    local_clock_formatted(true, false)
+}
+
+pub fn local_clock_formatted(clock_24h: bool, clock_seconds: bool) -> (String, String) {
     unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         if libc::localtime_r(&now, &mut tm).is_null() {
             return ("--:--".into(), "---".into());
         }
-        let mut hm_buf = [0u8; 16];
+        let fmt = match (clock_24h, clock_seconds) {
+            (true, false) => c"%H:%M",
+            (true, true) => c"%H:%M:%S",
+            (false, false) => c"%I:%M %p",
+            (false, true) => c"%I:%M:%S %p",
+        };
+        let mut hm_buf = [0u8; 24];
         let hm_len = libc::strftime(
             hm_buf.as_mut_ptr() as *mut libc::c_char,
             hm_buf.len(),
-            c"%H:%M".as_ptr(),
+            fmt.as_ptr(),
             &tm,
         );
         let mut dt_buf = [0u8; 32];

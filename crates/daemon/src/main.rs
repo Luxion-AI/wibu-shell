@@ -1,11 +1,14 @@
+mod alerts;
 mod apps;
 mod audio;
 mod clipboard;
+mod config;
 mod hardware;
 mod net;
 mod niri;
 mod notifications;
 mod polkit;
+mod smart_modes;
 mod theming;
 
 use anyhow::Result;
@@ -14,12 +17,13 @@ use net::SysControlStore;
 use notifications::NotifyStore;
 use polkit::PolkitStore;
 use serde_json::json;
+use smart_modes::SmartModeStore;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::RwLock;
-use wibu_proto::{NiriSnapshot, Request, Response, daemon_socket_path, ui_socket_path};
+use wibu_proto::{NiriSnapshot, Request, Response, ShellConfig, daemon_socket_path, ui_socket_path};
 
 #[derive(Clone)]
 struct DaemonCtx {
@@ -28,6 +32,8 @@ struct DaemonCtx {
     polkit: Arc<RwLock<PolkitStore>>,
     audio: Arc<Mutex<AudioStore>>,
     sysctl: Arc<Mutex<SysControlStore>>,
+    config: Arc<RwLock<ShellConfig>>,
+    modes: Arc<RwLock<SmartModeStore>>,
     started: Instant,
 }
 
@@ -47,6 +53,8 @@ async fn main() -> Result<()> {
         polkit: Arc::new(RwLock::new(PolkitStore::default())),
         audio: Arc::new(Mutex::new(AudioStore::default())),
         sysctl: Arc::new(Mutex::new(SysControlStore::default())),
+        config: Arc::new(RwLock::new(config::load_config())),
+        modes: Arc::new(RwLock::new(SmartModeStore::default())),
         started: Instant::now(),
     };
     tokio::spawn(niri::run_event_loop(ctx.niri.clone()));
@@ -55,6 +63,17 @@ async fn main() -> Result<()> {
     tokio::spawn(clipboard::run_watcher_supervisor());
     tokio::spawn(audio::run_auto_eq_watcher(
         ctx.audio.clone(),
+        ctx.notifs.clone(),
+    ));
+    tokio::spawn(smart_modes::run_smart_mode_loop(
+        ctx.niri.clone(),
+        ctx.config.clone(),
+        ctx.modes.clone(),
+        ctx.sysctl.clone(),
+        ctx.notifs.clone(),
+    ));
+    tokio::spawn(alerts::run_alerts_loop(
+        ctx.config.clone(),
         ctx.notifs.clone(),
     ));
 
@@ -67,7 +86,7 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn forward_to_ui(req: &Request) -> Response {
+pub async fn forward_to_ui(req: &Request) -> Response {
     let sock = ui_socket_path();
     let Ok(mut stream) = UnixStream::connect(&sock).await else {
         return Response::Error {
@@ -321,6 +340,117 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         Request::ScratchpadSave { text } => {
             match tokio::task::spawn_blocking(move || clipboard::save_scratchpad(&text)).await {
                 Ok(Ok(())) => Response::Ok { message: "saved scratchpad".into() },
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::SmartModeStatus => {
+            let cfg = ctx.config.read().await.clone();
+            Response::SmartMode(ctx.modes.read().await.snapshot(&cfg))
+        }
+        Request::SmartModeSet { cinema, game, hud } => {
+            {
+                let mut m = ctx.modes.write().await;
+                if let Some(c) = cinema {
+                    m.manual_cinema = if c { Some(true) } else { None };
+                }
+                if let Some(g) = game {
+                    m.manual_game = if g { Some(true) } else { None };
+                }
+                if let Some(h) = hud {
+                    m.manual_hud = Some(h);
+                }
+            }
+            let cfg = ctx.config.read().await.clone();
+            let snap = ctx.niri.read().await.clone();
+            let (auto_c, auto_g, det) = smart_modes::evaluate_windows(&snap, &cfg);
+            let st = smart_modes::apply_mode_targets(
+                &ctx.modes,
+                &cfg,
+                &ctx.sysctl,
+                &ctx.notifs,
+                auto_c,
+                auto_g,
+                det,
+            )
+            .await;
+            Response::SmartMode(st)
+        }
+        Request::WallpaperList => {
+            let cfg = ctx.config.read().await.clone();
+            match tokio::task::spawn_blocking(move || theming::list_wallpapers(&cfg)).await {
+                Ok(snap) => Response::Wallpapers(snap),
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::WallpaperApply { path } => {
+            let cfg = ctx.config.read().await.clone();
+            let rgb_sync = cfg.rgb_sync_wallpaper;
+            match tokio::task::spawn_blocking(move || theming::apply_wallpaper(&path, &cfg)).await {
+                Ok(Ok(p)) => {
+                    if rgb_sync {
+                        let (r, g, b) = theming::parse_primary_rgb(&p);
+                        let _ = hardware::set_kbd(70, r, g, b).await;
+                    }
+                    Response::ThemePalette(p)
+                }
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::WallpaperRandom => {
+            let cfg = ctx.config.read().await.clone();
+            let rgb_sync = cfg.rgb_sync_wallpaper;
+            match tokio::task::spawn_blocking(move || theming::apply_random_wallpaper(&cfg)).await {
+                Ok(Ok(p)) => {
+                    if rgb_sync {
+                        let (r, g, b) = theming::parse_primary_rgb(&p);
+                        let _ = hardware::set_kbd(70, r, g, b).await;
+                    }
+                    Response::ThemePalette(p)
+                }
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::ThemeSetStyle {
+            scheme,
+            contrast,
+            rgb_sync_wallpaper,
+        } => {
+            let updated_cfg = {
+                let mut g = ctx.config.write().await;
+                g.matugen_scheme = scheme;
+                g.matugen_contrast = contrast.clamp(-1.0, 1.0);
+                g.rgb_sync_wallpaper = rgb_sync_wallpaper;
+                g.clone()
+            };
+            let cfg_clone = updated_cfg.clone();
+            match tokio::task::spawn_blocking(move || {
+                let _ = config::save_config(&cfg_clone);
+                let cur = theming::detect_current_wallpaper();
+                theming::run_matugen_on(&cur, &cfg_clone.matugen_scheme, cfg_clone.matugen_contrast)
+            })
+            .await
+            {
+                Ok(Ok(p)) => {
+                    if updated_cfg.rgb_sync_wallpaper {
+                        let (r, g, b) = theming::parse_primary_rgb(&p);
+                        let _ = hardware::set_kbd(70, r, g, b).await;
+                    }
+                    Response::ThemePalette(p)
+                }
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::ConfigGet => Response::Config(ctx.config.read().await.clone()),
+        Request::ConfigSave(new_cfg) => {
+            let saved = new_cfg.clone();
+            *ctx.config.write().await = new_cfg;
+            let s2 = saved.clone();
+            match tokio::task::spawn_blocking(move || config::save_config(&s2)).await {
+                Ok(Ok(c)) => Response::Config(c),
                 Ok(Err(e)) => Response::Error { message: e.to_string() },
                 Err(e) => Response::Error { message: e.to_string() },
             }

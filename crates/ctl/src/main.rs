@@ -199,6 +199,10 @@ fn run_theme_apply(src: &str) -> Result<i32> {
         src_path
     };
 
+    let (scheme, contrast) = match send_request(&Request::ConfigGet) {
+        Ok(Response::Config(c)) => (c.matugen_scheme, format!("{:.2}", c.matugen_contrast)),
+        _ => ("scheme-tonal-spot".to_string(), "0.00".to_string()),
+    };
     let out = Command::new("matugen")
         .args([
             "image",
@@ -206,7 +210,9 @@ fn run_theme_apply(src: &str) -> Result<i32> {
             "--mode",
             "dark",
             "--type",
-            "scheme-tonal-spot",
+            &scheme,
+            "--contrast",
+            &contrast,
             "--source-color-index",
             "0",
             "--json",
@@ -518,9 +524,58 @@ fn run() -> Result<i32> {
         ),
         ["clip", "list"] => (Request::ClipList, false),
         ["clip", "clear"] => (Request::ClipClearUnpinned, false),
+        ["mode", "status"] => (Request::SmartModeStatus, false),
+        ["mode", "game", v] => (
+            Request::SmartModeSet {
+                cinema: None,
+                game: Some(parse_bool(v)),
+                hud: None,
+            },
+            false,
+        ),
+        ["mode", "cinema", v] => (
+            Request::SmartModeSet {
+                cinema: Some(parse_bool(v)),
+                game: None,
+                hud: None,
+            },
+            false,
+        ),
+        ["mode", "hud", v] => (
+            Request::SmartModeSet {
+                cinema: None,
+                game: None,
+                hud: Some(parse_bool(v)),
+            },
+            false,
+        ),
         ["ui", "clipboard"] => (
             Request::UiShow {
                 panel: "clipboard".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "wallpapers"] => (
+            Request::UiShow {
+                panel: "wallpapers".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "settings"] => (
+            Request::UiShow {
+                panel: "settings".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "hud"] => (
+            Request::UiShow {
+                panel: "hud".into(),
                 title: None,
                 value: None,
             },
@@ -570,7 +625,7 @@ fn run() -> Result<i32> {
             Request::UiShow { panel: "bar".into(), title: None, value: None },
             false,
         ),
-        ["ui", p @ ("bar-media" | "bar-weather" | "bar-calendar" | "bar-battery" | "bar-resources" | "bar-notifications")] => (
+        ["ui", p @ ("bar-media" | "bar-weather" | "bar-calendar" | "bar-battery" | "bar-resources" | "bar-notifications" | "bar-workspaces")] => (
             Request::UiShow { panel: (*p).into(), title: None, value: None },
             false,
         ),

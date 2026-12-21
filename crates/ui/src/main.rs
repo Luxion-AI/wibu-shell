@@ -6,6 +6,7 @@ mod daemon_ui;
 mod desktop_info;
 mod dock;
 mod eq_widget;
+mod game_hud;
 mod hub_screen;
 mod ipc;
 mod launcher;
@@ -20,9 +21,11 @@ mod power_screen;
 mod ptero;
 mod screenshot;
 mod sekai;
+mod settings_studio;
 mod spectrum;
 mod sticker_ui;
 mod theme;
+mod wallpaper_studio;
 
 use config::{ActiveAppIcon, UiConfig, load_ui_config};
 use desktop_info::{DesktopExtras, gather_extras, refresh_weather_cache_if_stale};
@@ -969,6 +972,9 @@ impl WibuApp {
                     Task::none()
                 }
                 ViewAction::OpenHubNet
+                | ViewAction::OpenWallpaperStudio
+                | ViewAction::OpenSettings
+                | ViewAction::CloseWindow(_)
                 | ViewAction::AdjustVolume(_)
                 | ViewAction::ToggleSpeakerMute
                 | ViewAction::AdjustBrightness(_)
@@ -1126,35 +1132,42 @@ impl WibuApp {
                 .mc
                 .view(&self.palette, &self.cache)
                 .map(Message::Mc),
-            UiMode::Dock | UiMode::Bar => view_bar(
-                BarViewArgs {
-                    palette: &self.palette,
-                    laptop: &self.laptop,
-                    niri: &self.niri,
-                    extras: &self.extras,
-                    notifications: &self.notifications,
-                    active_icon: &self.active_icon,
-                    album_art: None,
-                    eq_phase: self.eq_phase,
-                    popup_visible: self.bar_popup,
-                    popup_highlighted: self.bar_popup,
-                    popup_y: 0.0,
-                    popup_progress: if self.bar_popup != BarPopup::None { 1.0 } else { 0.0 },
-                    audio: &self.audio,
-                    spectrum_bars: &[0.0; spectrum::NUM_BARS],
-                    spectrum_peaks: &[0.0; spectrum::NUM_BARS],
-                    caffeine_on: self.extras.caffeine_on,
-                    night_light_on: self.extras.night_light_on,
-                    media_eq_open: false,
-                    media_eq_tab: 0,
-                    media_preset_query: "",
-                    media_preset_cat: eq_widget::PresetCategory::All,
-                    weather_tab: 0,
-                    weather_hourly: false,
-                    cal_month_offset: 0,
-                },
-                Message::Action,
-            ),
+            UiMode::Dock | UiMode::Bar => {
+                static DEFAULT_MODES: std::sync::LazyLock<wibu_proto::SmartModeSnapshot> =
+                    std::sync::LazyLock::new(Default::default);
+                view_bar(
+                    BarViewArgs {
+                        palette: &self.palette,
+                        laptop: &self.laptop,
+                        niri: &self.niri,
+                        extras: &self.extras,
+                        notifications: &self.notifications,
+                        active_icon: &self.active_icon,
+                        album_art: None,
+                        eq_phase: self.eq_phase,
+                        popup_visible: self.bar_popup,
+                        popup_highlighted: self.bar_popup,
+                        popup_y: 0.0,
+                        popup_progress: if self.bar_popup != BarPopup::None { 1.0 } else { 0.0 },
+                        audio: &self.audio,
+                        spectrum_bars: &[0.0; spectrum::NUM_BARS],
+                        spectrum_peaks: &[0.0; spectrum::NUM_BARS],
+                        caffeine_on: self.extras.caffeine_on,
+                        night_light_on: self.extras.night_light_on,
+                        modes: &DEFAULT_MODES,
+                        clock_24h: true,
+                        clock_seconds: false,
+                        media_eq_open: false,
+                        media_eq_tab: 0,
+                        media_preset_query: "",
+                        media_preset_cat: eq_widget::PresetCategory::All,
+                        weather_tab: 0,
+                        weather_hourly: false,
+                        cal_month_offset: 0,
+                    },
+                    Message::Action,
+                )
+            }
         }
     }
 }

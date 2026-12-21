@@ -50,7 +50,11 @@ const QUICK_COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("ocr", "Screenshot OCR", "Salin teks langsung dari area layar", "text tesseract scan"),
     ("record", "Screen Recorder", "Mulai / hentikan rekam layar wf-recorder", "video rec capture"),
     ("picker", "Color Picker", "Ambil kode warna #HEX dari piksel layar", "hex eyedropper"),
-    ("wallpaper", "Wallpaper Selector", "Ganti wallpaper & sinkron palet Matugen", "skwd theme background"),
+    ("wallpaper", "Wallpaper & Theme Studio", "Ganti wallpaper & skema Matugen native", "skwd theme background color"),
+    ("settings", "Wibu Settings Studio", "Atur UI, Smart Modes, Alerts & Backup dotfiles", "config preferences setup"),
+    ("game_mode", "Toggle Game Mode", "Power Boost + Fan Boost + DND + Mini Telemetry HUD", "gaming fps performance"),
+    ("cinema_mode", "Toggle Cinema Mode", "Mode nonton anime/video (Caffeine + DND)", "anime movie fullscreen"),
+    ("hud", "Toggle Telemetry HUD", "Tampilkan / sembunyikan kapsul CPU/GPU/Watt click-through", "overlay fps temp"),
     ("caffeine", "Toggle Caffeine", "Cegah layar tidur saat nonton / kerja", "awake inhibit sleep"),
     ("night_light", "Toggle Night Light", "Filter cahaya biru hangat (wlsunset 4200K)", "warm blue light"),
     ("reload_niri", "Reload Niri Config", "Muat ulang konfigurasi ~/.config/niri", "niri config keybind"),
@@ -652,6 +656,7 @@ mod tests {
                 app_id: Some("firefox".into()),
                 workspace_id: Some(1),
                 is_focused: true,
+                ..Default::default()
             }],
         };
         let wins = build_omni_items("w: fire", &niri, &[], None);

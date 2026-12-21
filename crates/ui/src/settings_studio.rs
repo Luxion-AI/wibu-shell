@@ -1,0 +1,606 @@
+//! Wibu Settings Studio — Visual Dark-Enamel SekaiPop Config Editor (`wibu-ctl ui settings`).
+//! Edits `~/.config/wibu-shell/config.toml` directly via `wibud` with instant hot-reload
+//! and 1-click dotfiles capture (`wibu-setup capture`).
+
+use crate::anim::{ease_in_cubic, ease_out_back};
+use crate::sekai::{
+    BOLD_FONT, MED_FONT, MS_FONT, SekaiPalette, mix_col, sekai_card, sekai_diamond,
+    sekai_pill_btn, sekai_plate, sekai_segment_switch, sticker_text,
+};
+use iced::widget::{Space, button, column, container, float, mouse_area, row, stack, text};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Vector};
+use std::time::{Duration, Instant};
+use wibu_proto::{ShellConfig, SmartModeSnapshot, ThemePalette};
+
+const OPEN_SECS: f32 = 0.28;
+const CLOSE_SECS: f32 = 0.20;
+const CARD_W: f32 = 560.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Appearance,
+    Modes,
+    Alerts,
+    System,
+}
+
+#[derive(Debug, Clone)]
+pub enum SettingsMsg {
+    Noop,
+    Close,
+    SetTab(SettingsTab),
+    SetDepth(String),
+    SetOsdMs(u64),
+    ToggleAutoBar,
+    ToggleAutoDock,
+    ToggleClock24h,
+    ToggleClockSec,
+    ToggleClipAutoPaste,
+    ToggleAutoCinema,
+    ToggleAutoGame,
+    ToggleGameHudAuto,
+    ManualCinemaToggle,
+    ManualGameToggle,
+    ManualHudToggle,
+    ToggleRgbSync,
+    SetBatLowPct(u8),
+    SetThermalWarnC(u8),
+    ToggleBtToast,
+    OpenWallpaperStudio,
+    CaptureDotfiles,
+    ReloadNiri,
+    RestartAudio,
+}
+
+pub struct SettingsStudioState {
+    pub tab: SettingsTab,
+    pub config: ShellConfig,
+    pub status_msg: Option<(String, Instant)>,
+    open_started: Option<Instant>,
+    close_started: Option<Instant>,
+    pub progress: f32,
+}
+
+impl Default for SettingsStudioState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SettingsStudioState {
+    pub fn new() -> Self {
+        Self {
+            tab: SettingsTab::Appearance,
+            config: ShellConfig::default(),
+            status_msg: None,
+            open_started: None,
+            close_started: None,
+            progress: 0.0,
+        }
+    }
+
+    pub fn start_open(&mut self) {
+        self.close_started = None;
+        self.open_started = Some(Instant::now());
+        self.progress = 0.0;
+    }
+
+    pub fn start_close(&mut self) -> bool {
+        if self.close_started.is_some() {
+            return false;
+        }
+        self.open_started = None;
+        self.close_started = Some(Instant::now());
+        true
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.close_started.is_some()
+    }
+
+    pub fn has_active_anim(&self) -> bool {
+        self.open_started.is_some() || self.close_started.is_some()
+    }
+
+    pub fn step_anim(&mut self, now: Instant) -> bool {
+        if let Some(t0) = self.open_started {
+            let t = (now.saturating_duration_since(t0).as_secs_f32() / OPEN_SECS).clamp(0.0, 1.0);
+            self.progress = ease_out_back(t, 0.72).clamp(0.0, 1.06);
+            if t >= 1.0 {
+                self.open_started = None;
+                self.progress = 1.0;
+            }
+        } else if let Some(t0) = self.close_started {
+            let t = (now.saturating_duration_since(t0).as_secs_f32() / CLOSE_SECS).clamp(0.0, 1.0);
+            self.progress = (1.0 - ease_in_cubic(t)).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                self.close_started = None;
+                self.progress = 0.0;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status_msg = Some((msg.into(), Instant::now()));
+    }
+
+    pub fn view<'a>(
+        &'a self,
+        palette: &ThemePalette,
+        modes: &SmartModeSnapshot,
+    ) -> Element<'a, SettingsMsg> {
+        let c = SekaiPalette::from_theme(palette);
+        let prog = self.progress.clamp(0.0, 1.06);
+        let dim_a = 0.14 * prog.clamp(0.0, 1.0);
+        let y_off = (1.0 - prog) * 40.0;
+
+        let close_btn = container(sekai_pill_btn(
+            text("\u{e5cd}")
+                .font(MS_FONT)
+                .size(16.0)
+                .color(c.ring_white)
+                .into(),
+            Background::Color(c.chip_fill),
+            11.0,
+            [4, 4],
+            c,
+            SettingsMsg::Close,
+        ))
+        .width(34.0);
+
+        let header = sekai_plate(
+            row![
+                column![
+                    row![
+                        sekai_diamond(8.0, c.on_accent, Color::TRANSPARENT),
+                        text("WIBU SETTINGS STUDIO")
+                            .font(BOLD_FONT)
+                            .size(10.5)
+                            .color(c.on_accent),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    sticker_text(
+                        "Live Config",
+                        22.0,
+                        164.0,
+                        32.0,
+                        c.number_fill,
+                        c.ring_white,
+                        c.line,
+                        iced::alignment::Horizontal::Left,
+                    ),
+                ]
+                .spacing(1),
+                Space::new().width(Length::Fill),
+                close_btn,
+            ]
+            .spacing(8)
+            .padding([8, 12])
+            .align_y(Alignment::Center)
+            .into(),
+            72.0,
+            c.accent_mint,
+            c.accent_cyan,
+            16.0,
+            c,
+        );
+
+        let tabs = sekai_segment_switch(
+            vec![
+                (
+                    "UI",
+                    self.tab == SettingsTab::Appearance,
+                    SettingsMsg::SetTab(SettingsTab::Appearance),
+                ),
+                (
+                    "Smart Modes",
+                    self.tab == SettingsTab::Modes,
+                    SettingsMsg::SetTab(SettingsTab::Modes),
+                ),
+                (
+                    "Alerts",
+                    self.tab == SettingsTab::Alerts,
+                    SettingsMsg::SetTab(SettingsTab::Alerts),
+                ),
+                (
+                    "System",
+                    self.tab == SettingsTab::System,
+                    SettingsMsg::SetTab(SettingsTab::System),
+                ),
+            ],
+            c,
+        );
+
+        let body: Element<'a, SettingsMsg> = match self.tab {
+            SettingsTab::Appearance => self.view_appearance(c),
+            SettingsTab::Modes => self.view_modes(c, modes),
+            SettingsTab::Alerts => self.view_alerts(c),
+            SettingsTab::System => self.view_system(c),
+        };
+
+        let hint = self
+            .status_msg
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(4))
+            .map(|(s, _)| s.as_str())
+            .unwrap_or("Tersimpan otomatis ke ~/.config/wibu-shell/config.toml · Esc: Tutup");
+
+        let footer = row![
+            sekai_diamond(6.0, c.accent_cyan, Color::TRANSPARENT),
+            text(hint).font(MED_FONT).size(10.5).color(c.ink_sub),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let card = sekai_card(
+            column![header, tabs, body, footer].spacing(10).into(),
+            CARD_W,
+            14,
+            c,
+        );
+
+        let dismiss_bg = mouse_area(
+            container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| {
+                container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, dim_a))),
+                    ..Default::default()
+                }
+            }),
+        )
+        .on_press(SettingsMsg::Close)
+        .on_right_press(SettingsMsg::Close);
+
+        let fg = float(
+            container(mouse_area(card).on_press(SettingsMsg::Noop))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .padding(Padding::from(16)),
+        )
+        .translate(move |_, _| Vector::new(0.0, y_off));
+
+        stack![dismiss_bg, fg]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn view_appearance<'a>(&'a self, c: SekaiPalette) -> Element<'a, SettingsMsg> {
+        let cfg = &self.config;
+        let depth_row = setting_row(
+            "Gaya 2.5D Phone",
+            "Sudut chassis ROG Phone 9 & Control Hub",
+            row![
+                choice_btn("2.5D", cfg.depth_effect == "2.5d", c, SettingsMsg::SetDepth("2.5d".into())),
+                choice_btn("Minimal", cfg.depth_effect == "minimal", c, SettingsMsg::SetDepth("minimal".into())),
+                choice_btn("Flat", cfg.depth_effect == "flat", c, SettingsMsg::SetDepth("flat".into())),
+            ]
+            .spacing(5)
+            .into(),
+            c,
+        );
+
+        let osd_row = setting_row(
+            "Durasi OSD",
+            "Lama tampil pil volume / brightness",
+            row![
+                choice_btn("1.0s", cfg.osd_timeout_ms == 1000, c, SettingsMsg::SetOsdMs(1000)),
+                choice_btn("1.6s", cfg.osd_timeout_ms == 1600, c, SettingsMsg::SetOsdMs(1600)),
+                choice_btn("2.5s", cfg.osd_timeout_ms == 2500, c, SettingsMsg::SetOsdMs(2500)),
+            ]
+            .spacing(5)
+            .into(),
+            c,
+        );
+
+        let bar_row = toggle_row(
+            "Tampilkan Top Bar saat Boot",
+            "Aktifkan Top Bar otomatis saat login",
+            cfg.auto_show_bar,
+            c,
+            SettingsMsg::ToggleAutoBar,
+        );
+        let dock_row = toggle_row(
+            "Tampilkan Dock saat Boot",
+            "Auto-hide Dock di tepi bawah layar",
+            cfg.auto_show_dock,
+            c,
+            SettingsMsg::ToggleAutoDock,
+        );
+        let clk_row = setting_row(
+            "Format Jam Top Bar",
+            "24-jam / 12-jam & tampilkan detik",
+            row![
+                choice_btn(if cfg.clock_24h { "24H" } else { "12H" }, true, c, SettingsMsg::ToggleClock24h),
+                choice_btn(if cfg.clock_seconds { "Detik ON" } else { "Detik OFF" }, cfg.clock_seconds, c, SettingsMsg::ToggleClockSec),
+            ]
+            .spacing(5)
+            .into(),
+            c,
+        );
+        let clip_row = toggle_row(
+            "Clipboard Auto-Paste Default",
+            "Klik item di Mod+V langsung mengirim Ctrl+V",
+            cfg.clip_auto_paste,
+            c,
+            SettingsMsg::ToggleClipAutoPaste,
+        );
+
+        column![depth_row, osd_row, bar_row, dock_row, clk_row, clip_row]
+            .spacing(7)
+            .into()
+    }
+
+    fn view_modes<'a>(
+        &'a self,
+        c: SekaiPalette,
+        modes: &SmartModeSnapshot,
+    ) -> Element<'a, SettingsMsg> {
+        let cfg = &self.config;
+        let status_card = container(
+            row![
+                sekai_diamond(
+                    8.0,
+                    if modes.game_active {
+                        c.coral
+                    } else if modes.cinema_active {
+                        c.yellow
+                    } else {
+                        c.accent_mint
+                    },
+                    Color::TRANSPARENT,
+                ),
+                column![
+                    text(if modes.game_active {
+                        "GAME MODE AKTIF"
+                    } else if modes.cinema_active {
+                        "CINEMA / ANIME MODE AKTIF"
+                    } else {
+                        "MODE NORMAL (STANDBY)"
+                    })
+                    .font(BOLD_FONT)
+                    .size(11.5)
+                    .color(c.ink),
+                    text(if modes.detected_app.is_empty() {
+                        "Menunggu jendela fullscreen / game dari Niri EventStream".to_string()
+                    } else {
+                        format!("Terdeteksi: {}", modes.detected_app)
+                    })
+                    .font(MED_FONT)
+                    .size(10.0)
+                    .color(c.ink_sub),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([10, 12])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c.chip_fill)),
+            border: Border {
+                color: c.accent_mint,
+                width: 1.3,
+                radius: 12.0.into(),
+            },
+            ..Default::default()
+        });
+
+        let auto_cin = toggle_row(
+            "Auto Cinema / Anime Mode",
+            "Otomatis Caffeine + DND saat browser/video fullscreen",
+            cfg.auto_cinema,
+            c,
+            SettingsMsg::ToggleAutoCinema,
+        );
+        let auto_gam = toggle_row(
+            "Auto Game Mode",
+            "Otomatis Power Boost + Fan Boost + DND saat buka game",
+            cfg.auto_game,
+            c,
+            SettingsMsg::ToggleAutoGame,
+        );
+        let hud_auto = toggle_row(
+            "Tampilkan Mini HUD saat Game",
+            "Kapsul suhu CPU/GPU/Watt click-through di pojok kanan atas",
+            cfg.game_hud_on_game,
+            c,
+            SettingsMsg::ToggleGameHudAuto,
+        );
+
+        let manual_row = setting_row(
+            "Override Manual Sekarang",
+            "Aktifkan / matikan mode secara instan",
+            row![
+                choice_btn("Cinema", modes.cinema_active, c, SettingsMsg::ManualCinemaToggle),
+                choice_btn("Game", modes.game_active, c, SettingsMsg::ManualGameToggle),
+                choice_btn("HUD", modes.hud_visible, c, SettingsMsg::ManualHudToggle),
+            ]
+            .spacing(5)
+            .into(),
+            c,
+        );
+
+        column![status_card, auto_cin, auto_gam, hud_auto, manual_row]
+            .spacing(7)
+            .into()
+    }
+
+    fn view_alerts<'a>(&'a self, c: SekaiPalette) -> Element<'a, SettingsMsg> {
+        let cfg = &self.config;
+        let wall_row = setting_row(
+            "Wallpaper & Matugen Studio",
+            "Ganti wallpaper, skema warna & contrast secara visual",
+            choice_btn("Buka Studio", true, c, SettingsMsg::OpenWallpaperStudio),
+            c,
+        );
+        let rgb_row = toggle_row(
+            "Wallpaper-Synced RGB Keyboard",
+            "Cocokkan lampu keyboard TUXEDO dengan warna utama wallpaper",
+            cfg.rgb_sync_wallpaper,
+            c,
+            SettingsMsg::ToggleRgbSync,
+        );
+        let bat_row = setting_row(
+            "Peringatan Baterai Lemah",
+            "Kirim toast pengingat mode Saver saat discharging",
+            row![
+                choice_btn("15%", cfg.battery_low_pct == 15, c, SettingsMsg::SetBatLowPct(15)),
+                choice_btn("20%", cfg.battery_low_pct == 20, c, SettingsMsg::SetBatLowPct(20)),
+                choice_btn("25%", cfg.battery_low_pct == 25, c, SettingsMsg::SetBatLowPct(25)),
+            ]
+            .spacing(5)
+            .into(),
+            c,
+        );
+        let therm_row = setting_row(
+            "Batas Peringatan Suhu CPU",
+            "Notifikasi bila suhu bertahan tinggi",
+            row![
+                choice_btn("85°C", cfg.thermal_warn_c == 85, c, SettingsMsg::SetThermalWarnC(85)),
+                choice_btn("90°C", cfg.thermal_warn_c == 90, c, SettingsMsg::SetThermalWarnC(90)),
+                choice_btn("92°C", cfg.thermal_warn_c == 92, c, SettingsMsg::SetThermalWarnC(92)),
+            ]
+            .spacing(5)
+            .into(),
+            c,
+        );
+        let bt_row = toggle_row(
+            "Toast Bluetooth Tersambung",
+            "Tampilkan nama & % baterai TWS saat baru terhubung",
+            cfg.bt_connect_toast,
+            c,
+            SettingsMsg::ToggleBtToast,
+        );
+
+        column![wall_row, rgb_row, bat_row, therm_row, bt_row]
+            .spacing(7)
+            .into()
+    }
+
+    fn view_system<'a>(&'a self, c: SekaiPalette) -> Element<'a, SettingsMsg> {
+        let cap = setting_row(
+            "Backup Dotfiles ke Repo",
+            "Jalankan `wibu-setup capture` untuk tarik config terbaru",
+            choice_btn("Capture", true, c, SettingsMsg::CaptureDotfiles),
+            c,
+        );
+        let niri = setting_row(
+            "Reload Konfigurasi Niri",
+            "Terapkan perubahan ~/.config/niri tanpa logout",
+            choice_btn("Reload", false, c, SettingsMsg::ReloadNiri),
+            c,
+        );
+        let aud = setting_row(
+            "Restart Audio Stack",
+            "Muat ulang PipeWire & WirePlumber bila audio macet",
+            choice_btn("Restart", false, c, SettingsMsg::RestartAudio),
+            c,
+        );
+        column![cap, niri, aud].spacing(8).into()
+    }
+}
+
+fn setting_row<'a>(
+    title: &'a str,
+    subtitle: &'a str,
+    control: Element<'a, SettingsMsg>,
+    c: SekaiPalette,
+) -> Element<'a, SettingsMsg> {
+    container(
+        row![
+            column![
+                text(title).font(BOLD_FONT).size(12.0).color(c.ink),
+                text(subtitle).font(MED_FONT).size(10.0).color(c.ink_sub),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            control,
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([9, 12])
+    .style(move |_| container::Style {
+        background: Some(Background::Color(c.surface_hover)),
+        border: Border {
+            color: Color {
+                a: 0.30,
+                ..c.surface_divider
+            },
+            width: 1.0,
+            radius: 12.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn toggle_row<'a>(
+    title: &'a str,
+    subtitle: &'a str,
+    on: bool,
+    c: SekaiPalette,
+    msg: SettingsMsg,
+) -> Element<'a, SettingsMsg> {
+    let btn = button(
+        text(if on { "ON" } else { "OFF" })
+            .font(BOLD_FONT)
+            .size(10.5)
+            .color(if on { c.on_accent } else { c.ink_sub }),
+    )
+    .padding([5, 13])
+    .on_press(msg)
+    .style(move |_, _| button::Style {
+        background: Some(Background::Color(if on { c.green } else { c.chip_fill })),
+        border: Border {
+            color: if on { c.ring_white } else { c.surface_divider },
+            width: 1.3,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    });
+    setting_row(title, subtitle, btn.into(), c)
+}
+
+fn choice_btn<'a>(
+    label: &'a str,
+    active: bool,
+    c: SekaiPalette,
+    msg: SettingsMsg,
+) -> Element<'a, SettingsMsg> {
+    button(
+        text(label)
+            .font(BOLD_FONT)
+            .size(10.0)
+            .color(if active { c.on_accent } else { c.ink }),
+    )
+    .padding([5, 10])
+    .on_press(msg)
+    .style(move |_, st| {
+        let hov = matches!(st, button::Status::Hovered);
+        button::Style {
+            background: Some(Background::Color(if active {
+                c.accent_mint
+            } else if hov {
+                mix_col(c.chip_fill, c.accent_cyan, 0.24)
+            } else {
+                c.chip_fill
+            })),
+            border: Border {
+                color: if active { c.ring_white } else { c.surface_divider },
+                width: if active { 1.4 } else { 1.0 },
+                radius: 9.0.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .into()
+}

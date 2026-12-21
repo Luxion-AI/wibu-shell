@@ -54,6 +54,22 @@ pub enum Request {
     ClipDelete { id: String },
     ClipClearUnpinned,
     ScratchpadSave { text: String },
+    SmartModeStatus,
+    SmartModeSet {
+        cinema: Option<bool>,
+        game: Option<bool>,
+        hud: Option<bool>,
+    },
+    WallpaperList,
+    WallpaperApply { path: String },
+    WallpaperRandom,
+    ThemeSetStyle {
+        scheme: String,
+        contrast: f32,
+        rgb_sync_wallpaper: bool,
+    },
+    ConfigGet,
+    ConfigSave(ShellConfig),
     SysControlStatus,
     WifiSetEnabled { enabled: bool },
     WifiScan,
@@ -105,6 +121,9 @@ pub enum Response {
     ThemePalette(ThemePalette),
     LauncherApps { apps: Vec<AppEntry> },
     Clipboard(ClipboardSnapshot),
+    SmartMode(SmartModeSnapshot),
+    Wallpapers(WallpaperStudioSnapshot),
+    Config(ShellConfig),
     Notifications(NotificationSnapshot),
     PolkitStatus { prompt: Option<PolkitPromptInfo> },
     Ok { message: String },
@@ -304,12 +323,92 @@ pub struct NiriWorkspaceInfo {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SmartModeSnapshot {
+    pub cinema_active: bool,
+    pub game_active: bool,
+    pub hud_visible: bool,
+    pub auto_cinema: bool,
+    pub auto_game: bool,
+    pub detected_app: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WallpaperEntry {
+    pub path: String,
+    pub name: String,
+    pub kind: String,
+    pub thumb_path: Option<String>,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WallpaperStudioSnapshot {
+    pub items: Vec<WallpaperEntry>,
+    pub current_path: String,
+    pub scheme: String,
+    pub contrast: f32,
+    pub rgb_sync_wallpaper: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ShellConfig {
+    pub depth_effect: String,
+    pub osd_timeout_ms: u64,
+    pub auto_show_bar: bool,
+    pub auto_show_dock: bool,
+    pub clock_24h: bool,
+    pub clock_seconds: bool,
+    pub clip_auto_paste: bool,
+    pub auto_cinema: bool,
+    pub auto_game: bool,
+    pub game_hud_on_game: bool,
+    pub matugen_scheme: String,
+    pub matugen_contrast: f32,
+    pub rgb_sync_wallpaper: bool,
+    pub battery_low_pct: u8,
+    pub thermal_warn_c: u8,
+    pub bt_connect_toast: bool,
+}
+
+impl Default for ShellConfig {
+    fn default() -> Self {
+        Self {
+            depth_effect: "2.5d".into(),
+            osd_timeout_ms: 1600,
+            auto_show_bar: true,
+            auto_show_dock: true,
+            clock_24h: true,
+            clock_seconds: false,
+            clip_auto_paste: true,
+            auto_cinema: true,
+            auto_game: true,
+            game_hud_on_game: true,
+            matugen_scheme: "scheme-tonal-spot".into(),
+            matugen_contrast: 0.0,
+            rgb_sync_wallpaper: false,
+            battery_low_pct: 20,
+            thermal_warn_c: 92,
+            bt_connect_toast: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NiriWindowInfo {
     pub id: u64,
     pub title: Option<String>,
     pub app_id: Option<String>,
     pub workspace_id: Option<u64>,
     pub is_focused: bool,
+    #[serde(default)]
+    pub is_floating: bool,
+    #[serde(default)]
+    pub is_urgent: bool,
+    #[serde(default)]
+    pub is_fullscreen: bool,
+    #[serde(default)]
+    pub pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
