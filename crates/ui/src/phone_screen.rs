@@ -280,7 +280,7 @@ impl PhoneScreenRenderer {
             let placeholder = match filter {
                 LauncherFilter::Web => "Web apps",
                 LauncherFilter::Panel => "Niri panels",
-                _ => "Apps, >cmd, w:, c:, tr:, :",
+                _ => "Search apps",
             };
             self.draw_text(
                 &mut pixmap,

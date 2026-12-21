@@ -4,6 +4,7 @@
 //! - Preamp gain slider + audiophile curve presets + EasyEffects category filter
 
 use crate::sekai::{SekaiPalette, mix_col};
+use crate::spectrum::NUM_BARS;
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::{Color, Element, Event, Length, Point, Rectangle, Size};
@@ -298,8 +299,8 @@ pub fn interactive_seek_slider<'a, M: Clone + 'a>(
 struct EqGraphProgram<'a, M> {
     bands: Vec<EqBand>,
     bypassed: bool,
-    spectrum: [f32; 20],
-    spectrum_peaks: [f32; 20],
+    spectrum: [f32; NUM_BARS],
+    spectrum_peaks: [f32; NUM_BARS],
     c: SekaiPalette,
     on_band: Box<dyn Fn(usize, f32, bool) -> M + 'a>,
 }
@@ -499,43 +500,150 @@ impl<'a, M: Clone> canvas::Program<M> for EqGraphProgram<'a, M> {
         let active_accent = if self.bypassed { c.lavender } else { c.accent_mint };
         let cut_accent = if self.bypassed { c.lavender } else { c.pink };
 
-        // 2b. Live PipeWire 20-Band FFT Audio Spectrum behind the EQ curve!
-        let n_spec = self.spectrum.len();
-        let slot_w = plot.width / (n_spec as f32);
-        let bar_w = (slot_w - 3.2).max(2.5);
-        for i in 0..n_spec {
-            let level = self.spectrum[i].clamp(0.0, 1.0);
-            let peak = self.spectrum_peaks[i].clamp(0.0, 1.0);
-            let bx = plot.x + (i as f32) * slot_w + (slot_w - bar_w) * 0.5;
-            let t = (i as f32) / ((n_spec - 1).max(1) as f32);
-            let spec_col = mix_col(active_accent, c.accent_cyan, t);
-            if level > 0.015 {
-                let bh = (level * plot.height * 0.92).max(2.0);
-                let by = plot.y + plot.height - bh;
-                frame.fill(
-                    &Path::rounded_rectangle(
-                        Point::new(bx, by),
-                        Size::new(bar_w, bh),
-                        2.2.into(),
+        // 2b. FabFilter Pro-Q 3 style silky glowing Live RTA Spectrum Wave behind the 10-Band EQ curve!
+        let max_spec = self.spectrum.iter().copied().fold(0.0_f32, f32::max);
+        let max_peak = self.spectrum_peaks.iter().copied().fold(0.0_f32, f32::max);
+        if max_spec > 0.01 || max_peak > 0.01 {
+            let n_spec = self.spectrum.len();
+            let base_y = plot.y + plot.height;
+            let amp_h = plot.height * 0.88;
+            let mut spec_ctrl = Vec::with_capacity(n_spec);
+            let mut peak_ctrl = Vec::with_capacity(n_spec);
+            for i in 0..n_spec {
+                let frac = (i as f32) / ((n_spec - 1).max(1) as f32);
+                let sx = plot.x + frac * plot.width;
+                let sy = (base_y - self.spectrum[i].clamp(0.0, 1.0) * amp_h)
+                    .clamp(plot.y + 3.0, base_y);
+                let py = (base_y - self.spectrum_peaks[i].clamp(0.0, 1.0) * amp_h)
+                    .clamp(plot.y + 2.0, base_y);
+                spec_ctrl.push(Point::new(sx, sy));
+                peak_ctrl.push(Point::new(sx, py));
+            }
+
+            let sample_catmull = |ctrl: &[Point]| -> Vec<Point> {
+                let mut out = Vec::with_capacity(ctrl.len() * 4);
+                for i in 0..ctrl.len() - 1 {
+                    let p0 = if i == 0 { ctrl[0] } else { ctrl[i - 1] };
+                    let p1 = ctrl[i];
+                    let p2 = ctrl[i + 1];
+                    let p3 = if i + 2 < ctrl.len() {
+                        ctrl[i + 2]
+                    } else {
+                        ctrl[ctrl.len() - 1]
+                    };
+                    for s in 0..=4 {
+                        if i > 0 && s == 0 {
+                            continue;
+                        }
+                        let t = s as f32 / 4.0;
+                        let t2 = t * t;
+                        let t3 = t2 * t;
+                        let x = 0.5
+                            * ((2.0 * p1.x)
+                                + (-p0.x + p2.x) * t
+                                + (2.0 * p0.x - 5.0 * p1.x + 4.0 * p2.x - p3.x) * t2
+                                + (-p0.x + 3.0 * p1.x - 3.0 * p2.x + p3.x) * t3);
+                        let y = 0.5
+                            * ((2.0 * p1.y)
+                                + (-p0.y + p2.y) * t
+                                + (2.0 * p0.y - 5.0 * p1.y + 4.0 * p2.y - p3.y) * t2
+                                + (-p0.y + 3.0 * p1.y - 3.0 * p2.y + p3.y) * t3);
+                        out.push(Point::new(
+                            x.clamp(plot.x, plot.x + plot.width),
+                            y.clamp(plot.y + 2.0, base_y),
+                        ));
+                    }
+                }
+                out
+            };
+
+            let wave_pts = sample_catmull(&spec_ctrl);
+            let peak_pts = sample_catmull(&peak_ctrl);
+
+            if wave_pts.len() >= 2 {
+                // Silky vertical gradient fill under the RTA wave (Pro-Q 3 translucent glow)
+                let fill_poly = Path::new(|b| {
+                    b.move_to(Point::new(plot.x, base_y));
+                    for pt in &wave_pts {
+                        b.line_to(*pt);
+                    }
+                    b.line_to(Point::new(plot.x + plot.width, base_y));
+                    b.close();
+                });
+                let rta_hi = mix_col(active_accent, c.accent_cyan, 0.35);
+                let rta_mid = mix_col(c.accent_cyan, c.lavender, 0.45);
+                let fill_grad = canvas::Gradient::Linear(
+                    canvas::gradient::Linear::new(
+                        Point::new(0.0, plot.y + plot.height * 0.12),
+                        Point::new(0.0, base_y),
+                    )
+                    .add_stop(
+                        0.0,
+                        Color {
+                            a: if self.bypassed { 0.14 } else { 0.36 },
+                            ..rta_hi
+                        },
+                    )
+                    .add_stop(
+                        0.55,
+                        Color {
+                            a: if self.bypassed { 0.06 } else { 0.15 },
+                            ..rta_mid
+                        },
+                    )
+                    .add_stop(
+                        1.0,
+                        Color {
+                            a: 0.02,
+                            ..rta_mid
+                        },
                     ),
-                    Color {
-                        a: if self.bypassed { 0.11 } else { 0.28 },
-                        ..spec_col
-                    },
+                );
+                frame.fill(&fill_poly, fill_grad);
+
+                // Luminous outer bloom + razor-sharp crest trace
+                let wave_path = Path::new(|b| {
+                    b.move_to(wave_pts[0]);
+                    for pt in &wave_pts[1..] {
+                        b.line_to(*pt);
+                    }
+                });
+                frame.stroke(
+                    &wave_path,
+                    Stroke::default()
+                        .with_color(Color {
+                            a: if self.bypassed { 0.08 } else { 0.22 },
+                            ..rta_hi
+                        })
+                        .with_width(4.2),
+                );
+                frame.stroke(
+                    &wave_path,
+                    Stroke::default()
+                        .with_color(Color {
+                            a: if self.bypassed { 0.26 } else { 0.72 },
+                            ..mix_col(rta_hi, c.ring_white, 0.30)
+                        })
+                        .with_width(1.5),
                 );
             }
-            if peak > 0.04 {
-                let py = plot.y + plot.height - (peak * plot.height * 0.92).max(2.0) - 2.5;
-                frame.fill(
-                    &Path::rounded_rectangle(
-                        Point::new(bx, py.max(plot.y)),
-                        Size::new(bar_w, 2.2),
-                        1.1.into(),
-                    ),
-                    Color {
-                        a: if self.bypassed { 0.24 } else { 0.72 },
-                        ..c.ring_white
-                    },
+
+            // Delicate floating peak-hold memory curve
+            if peak_pts.len() >= 2 && max_peak > 0.03 {
+                let peak_path = Path::new(|b| {
+                    b.move_to(peak_pts[0]);
+                    for pt in &peak_pts[1..] {
+                        b.line_to(*pt);
+                    }
+                });
+                frame.stroke(
+                    &peak_path,
+                    Stroke::default()
+                        .with_color(Color {
+                            a: if self.bypassed { 0.14 } else { 0.34 },
+                            ..mix_col(c.ring_white, c.pink, 0.35)
+                        })
+                        .with_width(1.0),
                 );
             }
         }
@@ -730,8 +838,8 @@ impl<'a, M: Clone> canvas::Program<M> for EqGraphProgram<'a, M> {
 pub fn eq_graph_widget<'a, M: Clone + 'a>(
     bands: Vec<EqBand>,
     bypassed: bool,
-    spectrum: [f32; 20],
-    spectrum_peaks: [f32; 20],
+    spectrum: [f32; NUM_BARS],
+    spectrum_peaks: [f32; NUM_BARS],
     c: SekaiPalette,
     on_band: impl Fn(usize, f32, bool) -> M + 'a,
 ) -> Element<'a, M> {

@@ -871,8 +871,8 @@ pub struct BarViewArgs<'a> {
     /// Normalized animation progress (`0.0..=1.0`, clamped for subtle dim backdrop).
     pub popup_progress: f32,
     pub audio: &'a AudioSnapshot,
-    pub spectrum_bars: &'a [f32; 20],
-    pub spectrum_peaks: &'a [f32; 20],
+    pub spectrum_bars: &'a [f32; crate::spectrum::NUM_BARS],
+    pub spectrum_peaks: &'a [f32; crate::spectrum::NUM_BARS],
     pub caffeine_on: bool,
     pub night_light_on: bool,
     pub media_eq_open: bool,

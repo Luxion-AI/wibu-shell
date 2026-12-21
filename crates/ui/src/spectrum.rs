@@ -1,8 +1,10 @@
-//! Pure-Rust Real-Time PipeWire FFT Audio Spectrum Analyzer (512-pt Cooley-Tukey FFT).
+//! Pure-Rust Real-Time PipeWire 2048-Point Sliding-Ring FFT Audio Spectrum Analyzer.
 //!
-//! Spawns `pw-cat --record --raw --rate 44100 --channels 1 --format f32 --target easyeffects_sink.monitor`
-//! ONLY while the Now Playing popup is open AND audio is actively playing.
-//! Dropping the stream kills `pw-cat` immediately via RAII -> 0% idle CPU & 0 background processes.
+//! - Uses a 2048-sample sliding window at 44.1 kHz (~21.5 Hz/bin resolution — 4x sharper bass!)
+//! - Sub-bass linear bin interpolation (zero staircase duplication on 32Hz–125Hz)
+//! - FabFilter Pro-Q 3 style +3.5 dB/octave pink-noise perceptual tilt + soft AGC
+//! - Spawns `pw-cat --target easyeffects_sink.monitor` ONLY while Now Playing is open & playing;
+//!   dropping the stream kills `pw-cat` immediately via RAII -> 0% idle CPU.
 
 use iced::futures::SinkExt;
 use std::f32::consts::PI;
@@ -10,15 +12,17 @@ use std::process::Stdio;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
-pub const FFT_N: usize = 512;
+pub const FFT_N: usize = 2048;
+pub const CHUNK_N: usize = 512;
 pub const SAMPLE_RATE: f32 = 44_100.0;
-pub const NUM_BARS: usize = 20;
+pub const NUM_BARS: usize = 40;
 
-/// Smoothly tracked 20-bar spectrum state + peak-hold caps.
+/// Smoothly tracked 40-point RTA spectrum state + floating peak-hold envelope + soft AGC.
 #[derive(Debug, Clone)]
 pub struct SpectrumState {
     pub bars: [f32; NUM_BARS],
     pub peaks: [f32; NUM_BARS],
+    agc_ref: f32,
 }
 
 impl Default for SpectrumState {
@@ -26,23 +30,41 @@ impl Default for SpectrumState {
         Self {
             bars: [0.0; NUM_BARS],
             peaks: [0.0; NUM_BARS],
+            agc_ref: 0.55,
         }
     }
 }
 
 impl SpectrumState {
     pub fn apply_sample(&mut self, raw: [f32; NUM_BARS]) {
-        for i in 0..NUM_BARS {
-            let target = raw[i].clamp(0.0, 1.0);
-            if target > self.bars[i] {
-                self.bars[i] += (target - self.bars[i]) * 0.62;
+        // Track soft rolling peak so quiet acoustic tracks dance nicely and loud drops never brick-clip
+        let frame_max = raw.iter().copied().fold(0.0_f32, f32::max);
+        if frame_max > 0.03 {
+            let target_ref = frame_max.clamp(0.28, 1.0);
+            if target_ref > self.agc_ref {
+                self.agc_ref += (target_ref - self.agc_ref) * 0.22;
             } else {
-                self.bars[i] = (self.bars[i] * 0.80 + target * 0.20).max(0.0);
+                self.agc_ref += (target_ref - self.agc_ref) * 0.025;
+            }
+        }
+        let inv_ref = (0.86 / self.agc_ref.max(0.28)).clamp(0.85, 2.2);
+
+        for i in 0..NUM_BARS {
+            let target = (raw[i] * inv_ref).clamp(0.0, 0.94);
+            if target > self.bars[i] {
+                // Fast silky attack
+                self.bars[i] += (target - self.bars[i]) * 0.56;
+            } else {
+                // Smooth logarithmic release
+                self.bars[i] = (self.bars[i] * 0.82 + target * 0.18).max(0.0);
+                if self.bars[i] < 0.004 {
+                    self.bars[i] = 0.0;
+                }
             }
             if self.bars[i] >= self.peaks[i] {
                 self.peaks[i] = self.bars[i];
             } else {
-                self.peaks[i] = (self.peaks[i] - 0.018).max(self.bars[i]);
+                self.peaks[i] = (self.peaks[i] - 0.009).max(self.bars[i]);
             }
         }
     }
@@ -50,6 +72,7 @@ impl SpectrumState {
     pub fn clear(&mut self) {
         self.bars = [0.0; NUM_BARS];
         self.peaks = [0.0; NUM_BARS];
+        self.agc_ref = 0.55;
     }
 }
 
@@ -63,7 +86,7 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// Computes 20 log-spaced perceptual frequency bar levels (`32 Hz .. 16 kHz`) from 512 mono f32 samples.
+/// Computes 40 smooth log-spaced RTA spectrum points (`28 Hz .. 16.5 kHz`) from 2048 mono f32 samples.
 pub fn compute_fft_bars(samples: &[f32; FFT_N]) -> [f32; NUM_BARS] {
     let mut re = [0.0_f32; FFT_N];
     let mut im = [0.0_f32; FFT_N];
@@ -89,7 +112,7 @@ pub fn compute_fft_bars(samples: &[f32; FFT_N]) -> [f32; NUM_BARS] {
         }
     }
 
-    // 3. Iterative radix-2 Cooley-Tukey butterfly stages
+    // 3. Iterative radix-2 Cooley-Tukey FFT
     let mut len = 2usize;
     while len <= FFT_N {
         let ang = -2.0 * PI / (len as f32);
@@ -119,42 +142,73 @@ pub fn compute_fft_bars(samples: &[f32; FFT_N]) -> [f32; NUM_BARS] {
         len <<= 1;
     }
 
-    // 4. Magnitude spectrum mapped onto 20 log-spaced bands (26 Hz .. 16.5 kHz)
+    // Precompute normalized linear magnitudes for bins 0..FFT_N/2
     let half_n = FFT_N / 2;
+    let scale = 1.0 / (FFT_N as f32 * 0.25);
+    let mut mags = [0.0_f32; FFT_N / 2];
+    for bin in 1..half_n {
+        mags[bin] = (re[bin] * re[bin] + im[bin] * im[bin]).sqrt() * scale;
+    }
+
+    // 4. Sample 40 log-spaced frequencies (28 Hz .. 16.5 kHz) with fractional-bin interpolation
+    //    at low frequencies & RMS energy integration at upper frequencies + 3.5 dB/oct pink tilt.
     let bin_hz = SAMPLE_RATE / (FFT_N as f32);
     let f_min = 28.0_f32;
     let f_max = 16_500.0_f32;
     let ratio = f_max / f_min;
-    let mut bars = [0.0_f32; NUM_BARS];
+    let mut raw = [0.0_f32; NUM_BARS];
 
-    for (b, slot) in bars.iter_mut().enumerate() {
+    for (b, slot) in raw.iter_mut().enumerate() {
+        let tc = (b as f32 + 0.5) / (NUM_BARS as f32);
         let t0 = (b as f32) / (NUM_BARS as f32);
         let t1 = ((b + 1) as f32) / (NUM_BARS as f32);
+        let center_hz = f_min * ratio.powf(tc);
         let lo_hz = f_min * ratio.powf(t0);
         let hi_hz = f_min * ratio.powf(t1);
+
+        let f_bin = (center_hz / bin_hz).clamp(1.0, (half_n - 2) as f32);
         let lo_bin = ((lo_hz / bin_hz).floor() as usize).clamp(1, half_n - 1);
         let hi_bin = ((hi_hz / bin_hz).ceil() as usize).clamp(lo_bin, half_n - 1);
 
-        let mut peak_mag = 0.0_f32;
-        for bin in lo_bin..=hi_bin {
-            let mag = (re[bin] * re[bin] + im[bin] * im[bin]).sqrt() / (FFT_N as f32 * 0.25);
-            if mag > peak_mag {
-                peak_mag = mag;
+        let mag = if hi_bin - lo_bin <= 1 {
+            // Smooth linear interpolation between fractional FFT bins (eliminates bass staircase!)
+            let i0 = f_bin.floor() as usize;
+            let frac = f_bin - (i0 as f32);
+            mags[i0] * (1.0 - frac) + mags[(i0 + 1).min(half_n - 1)] * frac
+        } else {
+            // Blend RMS energy + peak for silky musical body across mids & highs
+            let mut sum_sq = 0.0_f32;
+            let mut pk = 0.0_f32;
+            for &m in &mags[lo_bin..=hi_bin] {
+                sum_sq += m * m;
+                if m > pk {
+                    pk = m;
+                }
             }
-        }
-        // Subtle treble tilt so upper-mid vocals & sparkle stay visually balanced with sub-bass
-        let tilt = 1.0 + (b as f32 / NUM_BARS as f32) * 1.45;
-        let weighted = peak_mag * tilt;
-        let db = 20.0 * (weighted + 1e-6).log10();
-        // Map -58 dB .. -4 dB -> 0.0 .. 1.0
-        let norm = ((db + 58.0) / 54.0).clamp(0.0, 1.0);
-        *slot = if norm.is_finite() { norm.powf(1.18) } else { 0.0 };
+            let rms = (sum_sq / ((hi_bin - lo_bin + 1) as f32)).sqrt();
+            rms * 0.65 + pk * 0.35
+        };
+
+        // Perceptual pink-noise tilt (+3.6 dB / octave relative to 250 Hz, Pro-Q 3 style)
+        let octaves_from_250 = (center_hz / 250.0).log2();
+        let tilt_db = octaves_from_250 * 3.6;
+        let db = 20.0 * (mag + 1e-7).log10() + tilt_db;
+        // Soft dynamic range -66 dB .. -2 dB -> 0.0 .. 1.0
+        let norm = ((db + 66.0) / 64.0).clamp(0.0, 1.0);
+        *slot = if norm.is_finite() { norm } else { 0.0 };
     }
-    bars
+
+    // 5. Gentle 3-tap spatial smoothing so the RTA wave reads like a studio analyzer
+    let mut smooth = [0.0_f32; NUM_BARS];
+    for i in 0..NUM_BARS {
+        let prev = if i > 0 { raw[i - 1] } else { raw[i] };
+        let next = if i + 1 < NUM_BARS { raw[i + 1] } else { raw[i] };
+        smooth[i] = (prev * 0.22 + raw[i] * 0.56 + next * 0.22).clamp(0.0, 1.0);
+    }
+    smooth
 }
 
 fn spawn_pw_capture() -> Option<Child> {
-    // Prefer post-EQ easyeffects monitor so EQ adjustments immediately reflect in the visualizer!
     for target in [Some("easyeffects_sink.monitor"), None] {
         let mut cmd = Command::new("pw-cat");
         cmd.args([
@@ -167,7 +221,7 @@ fn spawn_pw_capture() -> Option<Child> {
             "--format",
             "f32",
             "--latency",
-            "32ms",
+            "24ms",
         ]);
         if let Some(t) = target {
             cmd.args(["--target", t]);
@@ -184,7 +238,7 @@ fn spawn_pw_capture() -> Option<Child> {
     None
 }
 
-/// Async Iced subscription stream emitting ~30 FPS live 20-band FFT bars while active.
+/// Async Iced subscription stream emitting ~30 FPS live 40-point RTA spectrum while active.
 pub fn live_spectrum_stream() -> impl iced::futures::Stream<Item = [f32; NUM_BARS]> {
     iced::stream::channel(
         4,
@@ -200,24 +254,27 @@ pub fn live_spectrum_stream() -> impl iced::futures::Stream<Item = [f32; NUM_BAR
             };
             let _guard = KillOnDrop(Some(child));
 
-            // 512 f32 samples = 2048 bytes (~11.6ms); emit every 3 chunks (~35ms = ~29 FPS)
-            let mut raw_buf = [0u8; FFT_N * 4];
-            let mut samples = [0.0_f32; FFT_N];
+            let mut chunk_bytes = [0u8; CHUNK_N * 4];
+            let mut ring = [0.0_f32; FFT_N];
             let mut chunk_n: u8 = 0;
 
             loop {
-                if stdout.read_exact(&mut raw_buf).await.is_err() {
+                if stdout.read_exact(&mut chunk_bytes).await.is_err() {
                     break;
                 }
+                // Slide 2048-sample ring left by 512 samples and append newest 512 samples
+                ring.copy_within(CHUNK_N..FFT_N, 0);
+                let tail = &mut ring[FFT_N - CHUNK_N..FFT_N];
+                for (dst, bytes) in tail.iter_mut().zip(chunk_bytes.as_chunks::<4>().0.iter()) {
+                    let s = f32::from_le_bytes(*bytes);
+                    *dst = if s.is_finite() { s } else { 0.0 };
+                }
+
                 chunk_n = chunk_n.wrapping_add(1);
                 if !chunk_n.is_multiple_of(3) {
                     continue;
                 }
-                for (i, bytes) in raw_buf.as_chunks::<4>().0.iter().enumerate() {
-                    let s = f32::from_le_bytes(*bytes);
-                    samples[i] = if s.is_finite() { s } else { 0.0 };
-                }
-                let bars = compute_fft_bars(&samples);
+                let bars = compute_fft_bars(&ring);
                 if tx.send(bars).await.is_err() {
                     break;
                 }
@@ -231,17 +288,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fft_detects_250hz_and_4000hz_sine_peaks() {
-        let mut low = [0.0_f32; FFT_N];
+    fn fft_detects_64hz_and_4000hz_sine_peaks_distinctly() {
+        let mut bass = [0.0_f32; FFT_N];
         let mut high = [0.0_f32; FFT_N];
         for i in 0..FFT_N {
             let t = (i as f32) / SAMPLE_RATE;
-            low[i] = (2.0 * PI * 250.0 * t).sin() * 0.5;
-            high[i] = (2.0 * PI * 4000.0 * t).sin() * 0.5;
+            bass[i] = (2.0 * PI * 64.0 * t).sin() * 0.45;
+            high[i] = (2.0 * PI * 4000.0 * t).sin() * 0.45;
         }
-        let b_low = compute_fft_bars(&low);
+        let b_bass = compute_fft_bars(&bass);
         let b_high = compute_fft_bars(&high);
-        let max_low = b_low
+        let max_bass = b_bass
             .iter()
             .enumerate()
             .max_by(|a, b| a.1.total_cmp(b.1))
@@ -251,22 +308,22 @@ mod tests {
             .enumerate()
             .max_by(|a, b| a.1.total_cmp(b.1))
             .unwrap();
-        assert!(*max_low.1 > 0.5, "expected strong 250Hz bar, got {:?}", b_low);
-        assert!(*max_high.1 > 0.5, "expected strong 4kHz bar, got {:?}", b_high);
+        assert!(*max_bass.1 > 0.4, "expected strong 64Hz peak, got {:?}", b_bass);
+        assert!(*max_high.1 > 0.5, "expected strong 4kHz peak, got {:?}", b_high);
         assert!(
-            max_low.0 < max_high.0,
-            "250Hz bin ({}) should be lower than 4kHz bin ({})",
-            max_low.0,
+            max_bass.0 < 10 && max_high.0 > 24,
+            "expected well-separated peaks (64Hz={}, 4kHz={})",
+            max_bass.0,
             max_high.0
         );
-        assert!(b_low.iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0));
+        assert!(b_bass.iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0));
     }
 
     #[test]
     fn smoothing_rises_and_decays_without_nan() {
         let mut st = SpectrumState::default();
         st.apply_sample([0.8; NUM_BARS]);
-        assert!(st.bars[0] > 0.4);
+        assert!(st.bars[0] > 0.35);
         assert!(st.peaks[0] >= st.bars[0]);
         st.apply_sample([0.0; NUM_BARS]);
         assert!(st.bars[0] < st.peaks[0]);

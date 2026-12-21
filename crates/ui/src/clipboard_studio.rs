@@ -28,7 +28,7 @@ use wibu_proto::{ClipboardItem, ClipboardSnapshot, ThemePalette};
 pub const CLIP_SEARCH_ID: &str = "wibu-clip-search-input";
 const OPEN_SECS: f32 = 0.28;
 const CLOSE_SECS: f32 = 0.20;
-const CARD_W: f32 = 600.0;
+const CARD_W: f32 = 740.0;
 
 const KAOMOJI_SNIPPETS: &[&str] = &[
     "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧",
@@ -544,7 +544,7 @@ impl ClipboardStudioState {
                 .align_x(Alignment::Center),
             )
             .width(Length::Fill)
-            .height(380.0)
+            .height(420.0)
             .center_x(Length::Fill)
             .center_y(Length::Fill)
             .into();
@@ -565,15 +565,15 @@ impl ClipboardStudioState {
                 {
                     container(
                         image(handle.clone())
-                            .width(66.0)
-                            .height(44.0)
+                            .width(86.0)
+                            .height(50.0)
                             .content_fit(ContentFit::Cover),
                     )
-                    .width(68.0)
-                    .height(46.0)
+                    .width(88.0)
+                    .height(52.0)
                     .clip(true)
-                    .center_x(68.0)
-                    .center_y(46.0)
+                    .center_x(88.0)
+                    .center_y(52.0)
                     .style(move |_| container::Style {
                         background: Some(Background::Color(c.chip_fill)),
                         border: Border {
@@ -653,7 +653,7 @@ impl ClipboardStudioState {
                 ..Default::default()
             });
 
-            let preview_str = trim_preview(&item.preview, 84);
+            let preview_str = trim_preview(&item.preview, 118);
             let main_btn = button(
                 row![
                     leading,
@@ -742,7 +742,7 @@ impl ClipboardStudioState {
             );
         }
 
-        scrollable(list_col).height(390.0).width(Length::Fill).into()
+        scrollable(list_col).height(420.0).width(Length::Fill).into()
     }
 
     fn view_notes_tab<'a>(&'a self, c: SekaiPalette) -> Element<'a, ClipStudioMsg> {
@@ -795,7 +795,7 @@ impl ClipboardStudioState {
         let editor = text_editor(&self.scratch_content)
             .placeholder("Quick Scratchpad — catatan, perintah, link, todo (otomatis tersimpan)...")
             .on_action(ClipStudioMsg::ScratchAction)
-            .height(175.0)
+            .height(205.0)
             .padding(10)
             .style(move |_, status| {
                 let focused = matches!(status, text_editor::Status::Focused { .. });
@@ -844,7 +844,7 @@ impl ClipboardStudioState {
 
         column![kao_col, scratch_hdr, editor]
             .spacing(10)
-            .height(390.0)
+            .height(420.0)
             .into()
     }
 }
