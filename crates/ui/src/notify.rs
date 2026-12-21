@@ -557,7 +557,12 @@ pub fn view_notify_history<'a, M: Clone + 'a>(
 
     let body = column![
         header,
-        scrollable(list).width(Length::Fill).height(Length::Fixed(248.0)),
+        scrollable(list)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::hidden(),
+            ))
+            .width(Length::Fill)
+            .height(Length::Fixed(248.0)),
     ]
     .spacing(10)
     .width(Length::Fill);

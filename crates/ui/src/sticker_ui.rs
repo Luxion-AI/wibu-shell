@@ -1813,7 +1813,13 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                             .padding([16, 8]),
                         );
                     }
-                    pcol = pcol.push(scrollable(list_col).height(Length::Fixed(164.0)));
+                    pcol = pcol.push(
+                        scrollable(list_col)
+                            .direction(scrollable::Direction::Vertical(
+                                scrollable::Scrollbar::hidden(),
+                            ))
+                            .height(Length::Fixed(164.0)),
+                    );
                     pcol.into()
                 };
 
