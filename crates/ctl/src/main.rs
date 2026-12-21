@@ -378,7 +378,8 @@ fn usage() -> i32 {
            pick-color | record | lock | wallpaper\n\
            ui launcher | panel [quick|audio|net|power] | pocket [sub] | clipboard |\n\
               wallpapers [wallhaven|themes] | settings | hud [on|off] | lyrics [on|off] | desktop [on|off|edit] |\n\
-              keybinds | emoji | mc | dock | dock-clipboard | dock-timer | dock-files | dock-shelf |\n\
+              keybinds | emoji | eqpad | transition [iris|star|ring|blocks|flash|fade] |\n\
+              mc | dock | dock-clipboard | dock-timer | dock-files | dock-shelf |\n\
               bar | bar-media [eq|presets|lyrics] | bar-weather | bar-calendar | bar-battery |\n\
               bar-resources | bar-notifications | bar-workspaces | bar-tray |\n\
               bar-privacy | bar-updates | powermenu |\n\
@@ -408,6 +409,12 @@ fn run() -> Result<i32> {
         ["record"] => return run_record_toggle(),
         ["lock"] => {
             if Command::new("wibu-lock").spawn().is_err() {
+                let _ = Command::new("loginctl").arg("lock-session").spawn();
+            }
+            return Ok(0);
+        }
+        ["lock", "--style", style] => {
+            if Command::new("wibu-lock").args(["--style", style]).spawn().is_err() {
                 let _ = Command::new("loginctl").arg("lock-session").spawn();
             }
             return Ok(0);
@@ -749,6 +756,30 @@ fn run() -> Result<i32> {
             Request::UiShow {
                 panel: "emoji".into(),
                 title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "eqpad" | "eq-pad"] => (
+            Request::UiShow {
+                panel: "eqpad".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "transition"] => (
+            Request::UiShow {
+                panel: "transition".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "transition", style] => (
+            Request::UiShow {
+                panel: "transition".into(),
+                title: Some((*style).into()),
                 value: None,
             },
             false,

@@ -25,6 +25,7 @@ binds {
     Mod+Alt+D                           hotkey-overlay-title="Wibu Dock" { spawn "wibu-ctl" "ui" "dock"; }
     Mod+Alt+E                           hotkey-overlay-title="Wibu Edit Desktop Widgets" { spawn "wibu-ctl" "ui" "desktop" "edit"; }
     Mod+Alt+L                           hotkey-overlay-title="Wibu Floating Lyrics" { spawn "wibu-ctl" "ui" "lyrics"; }
+    Mod+Alt+Q                           hotkey-overlay-title="Wibu Pad 2.5D Handheld EQ" { spawn "wibu-ctl" "ui" "eqpad"; }
     Mod+Alt+Space                       hotkey-overlay-title="Wibu App Launcher" { spawn "wibu-ctl" "ui" "launcher"; }
     Mod+V                               hotkey-overlay-title="Wibu Clipboard Studio" { spawn "wibu-ctl" "ui" "clipboard"; }
     Mod+Shift+W                         hotkey-overlay-title="Wibu Wallpaper Selector" { spawn "wibu-ctl" "wallpaper"; }

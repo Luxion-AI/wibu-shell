@@ -35,6 +35,8 @@ theme_preset = "matugen"
 # "dark", "darker", or "light"
 theme_mode = "dark"
 custom_palette = "#555473,#04feee,#00ffcb,#b2c8e8,#232235"
+transition_style = "iris"
+lock_style = "gacha"
 
 [alerts]
 battery_low_pct = 20

@@ -52,6 +52,8 @@ const QUICK_COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("keybinds", "Niri Keybind Cheatsheet", "Cari & jalankan shortcut Niri + Wibu-Shell (Mod+/)", "hotkey shortcut help"),
     ("emoji", "Emoji & Kaomoji Picker", "Pilih emoji, kaomoji & simbol + auto-paste (Mod+.)", "emoticon symbol icon"),
     ("shelf", "Dock Quick Files & Shelf", "Intip Downloads/Screenshots & Copy All URI file", "files folder tray drop"),
+    ("eqpad", "Wibu Pad 2.5D Handheld EQ", "Konsol EQ handheld 10-band + FFT + preset cartridge (Mod+Alt+Q)", "audiophile easyeffects equalizer pad"),
+    ("transition", "Preview Transisi Wallpaper", "Jalankan efek animasi transisi tema/wallpaper (Iris/Star/Ring/Blocks)", "shader fx wipe animation"),
     ("record", "Screen Recorder", "Mulai / hentikan rekam layar wf-recorder", "video rec capture"),
     ("picker", "Color Picker", "Ambil kode warna #HEX dari piksel layar", "hex eyedropper"),
     ("wallpaper", "Wallpaper & Theme Studio", "Ganti wallpaper, Wallhaven online & 6 Unit Project SEKAI", "skwd theme background color wallhaven"),

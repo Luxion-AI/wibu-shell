@@ -15,7 +15,9 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use wibu_proto::{LaptopStatus, Request, Response, ThemePalette, daemon_socket_path};
+use wibu_proto::{
+    LaptopStatus, LyricLine, LyricsSnapshot, Request, Response, ThemePalette, daemon_socket_path,
+};
 
 const MAX_DOTS: usize = 16;
 
@@ -46,12 +48,32 @@ enum PowerConfirm {
     Poweroff,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockStyle {
+    Gacha,
+    Poster,
+}
+
+impl LockStyle {
+    fn from_str_lossy(s: &str) -> Self {
+        if s.trim().eq_ignore_ascii_case("poster") {
+            Self::Poster
+        } else {
+            Self::Gacha
+        }
+    }
+}
+
+static CLI_LOCK_STYLE: std::sync::OnceLock<Option<LockStyle>> = std::sync::OnceLock::new();
+
 #[derive(Debug, Clone, Default)]
 struct MediaInfo {
     present: bool,
     playing: bool,
     title: String,
     artist: String,
+    pos_ms: i64,
+    len_secs: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -77,6 +99,9 @@ enum Message {
     Submit,
     AuthResult(Result<(), String>),
     MediaToggle,
+    LyricsLoaded(LyricsSnapshot),
+    FprintStatus(Option<String>),
+    FprintMatched,
     PowerSleep,
     PowerClick(PowerConfirm),
 }
@@ -84,6 +109,7 @@ enum Message {
 struct LockApp {
     username: String,
     palette: ThemePalette,
+    lock_style: LockStyle,
     wallpaper: Option<image::Handle>,
     avatar: Option<image::Handle>,
     clock: ClockStrings,
@@ -91,6 +117,10 @@ struct LockApp {
     weather: Option<WeatherBadge>,
     battery: Option<(u8, bool)>,
     media: MediaInfo,
+    media_at: Instant,
+    lyrics: LyricsSnapshot,
+    lyrics_track_key: String,
+    fprint_hint: Option<String>,
 
     password: String,
     all_selected: bool,
@@ -105,7 +135,12 @@ struct LockApp {
 impl LockApp {
     fn boot() -> (Self, Task<Message>) {
         let username = current_username();
-        let (palette, status) = fetch_daemon_state();
+        let (palette, status, cfg_lock_style) = fetch_daemon_state();
+        let lock_style = CLI_LOCK_STYLE
+            .get()
+            .copied()
+            .flatten()
+            .unwrap_or(cfg_lock_style);
         let wallpaper = detect_wallpaper_path().map(image::Handle::from_path);
         let avatar = detect_avatar_path().map(image::Handle::from_path);
         let clock = now_clock_strings();
@@ -122,27 +157,96 @@ impl LockApp {
         });
         let media = query_media();
 
-        (
-            Self {
-                username,
-                palette,
-                wallpaper,
-                avatar,
-                clock,
-                locked_since,
-                weather,
-                battery,
-                media,
-                password: String::new(),
-                all_selected: false,
-                checking: false,
-                failure: None,
-                last_typed_at: None,
-                shake_started: None,
-                sparkle_t: 0.0,
-                confirm_power: None,
+        let mut app = Self {
+            username: username.clone(),
+            palette,
+            lock_style,
+            wallpaper,
+            avatar,
+            clock,
+            locked_since,
+            weather,
+            battery,
+            media,
+            media_at: Instant::now(),
+            lyrics: LyricsSnapshot::default(),
+            lyrics_track_key: String::new(),
+            fprint_hint: None,
+            password: String::new(),
+            all_selected: false,
+            checking: false,
+            failure: None,
+            last_typed_at: None,
+            shake_started: None,
+            sparkle_t: 0.0,
+            confirm_power: None,
+        };
+
+        let mut init_tasks = Vec::new();
+        if app.media.present {
+            init_tasks.push(app.maybe_fetch_lyrics());
+        }
+        // Optional non-blocking fprintd fingerprint watcher (silently skips if unavailable/unenrolled)
+        let fp_user = username;
+        init_tasks.push(Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || probe_and_verify_fprintd(&fp_user))
+                    .await
+                    .unwrap_or(FprintOutcome::Unavailable)
             },
-            Task::none(),
+            |out| match out {
+                FprintOutcome::Matched => Message::FprintMatched,
+                FprintOutcome::Status(s) => Message::FprintStatus(Some(s)),
+                FprintOutcome::Unavailable => Message::FprintStatus(None),
+            },
+        ));
+        (app, Task::batch(init_tasks))
+    }
+
+    fn current_pos_ms(&self) -> i64 {
+        let drift = if self.media.playing {
+            self.media_at.elapsed().as_millis().min(4500) as i64
+        } else {
+            0
+        };
+        (self.media.pos_ms + drift + i64::from(self.lyrics.offset_ms)).max(0)
+    }
+
+    fn maybe_fetch_lyrics(&mut self) -> Task<Message> {
+        if !self.media.present || self.media.title.trim().is_empty() {
+            self.lyrics_track_key.clear();
+            self.lyrics = LyricsSnapshot::default();
+            return Task::none();
+        }
+        let key = format!("{}||{}", self.media.artist.trim(), self.media.title.trim());
+        if key == self.lyrics_track_key {
+            return Task::none();
+        }
+        self.lyrics_track_key = key;
+        let artist = self.media.artist.clone();
+        let title = self.media.title.clone();
+        let duration_secs = self.media.len_secs;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    match send_rpc_timeout(
+                        &Request::LyricsFetch {
+                            artist,
+                            title,
+                            album: String::new(),
+                            duration_secs,
+                            force: false,
+                        },
+                        Duration::from_secs(4),
+                    ) {
+                        Some(Response::Lyrics(snap)) => snap,
+                        _ => LyricsSnapshot::default(),
+                    }
+                })
+                .await
+                .unwrap_or_default()
+            },
+            Message::LyricsLoaded,
         )
     }
 
@@ -290,15 +394,25 @@ impl LockApp {
             }
             Message::MediaPoll => {
                 self.media = query_media();
-                if let (_, Some(st)) = fetch_daemon_state()
+                self.media_at = Instant::now();
+                if let (_, Some(st), _) = fetch_daemon_state()
                     && st.power_supply.battery_capacity >= 0
                 {
                     let charging = st.power_supply.ac_online
                         || st.power_supply.battery_status.eq_ignore_ascii_case("Charging");
                     self.battery = Some((st.power_supply.battery_capacity.min(100) as u8, charging));
                 }
+                self.maybe_fetch_lyrics()
+            }
+            Message::LyricsLoaded(snap) => {
+                self.lyrics = snap;
                 Task::none()
             }
+            Message::FprintStatus(hint) => {
+                self.fprint_hint = hint;
+                Task::none()
+            }
+            Message::FprintMatched => Task::done(Message::UnLock),
             Message::Submit => {
                 if self.checking {
                     return Task::none();
@@ -612,6 +726,32 @@ impl LockApp {
             });
 
             side_col = side_col.push(media_tile);
+
+            if let Some(lyric_line) = active_lock_lyric(&self.lyrics.lines, self.current_pos_ms()) {
+                let lyr_pill = container(
+                    row![
+                        text("\u{E05F}").font(MS_FONT).size(14).color(c.accent_mint),
+                        text(truncate_chars(lyric_line, 34))
+                            .font(BOLD_FONT)
+                            .size(11.5)
+                            .color(c.ink),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([7, 11])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.chip_fill)),
+                    border: Border {
+                        color: c.accent_mint,
+                        width: 1.2,
+                        radius: 12.0.into(),
+                    },
+                    ..Default::default()
+                });
+                side_col = side_col.push(lyr_pill);
+            }
         }
 
         // Lock-safe power row inside side panel
@@ -747,8 +887,6 @@ impl LockApp {
         .width(540.0)
         .height(190.0)
         .into();
-
-        let title_col = column![date_row, clock_block].spacing(6);
 
         // 5. Top-Right Double-Outlined Battery Capsule
         let top_right: Element<'_, Message> = if let Some((pct, charging)) = self.battery {
@@ -1129,43 +1267,354 @@ impl LockApp {
             .spacing(16)
             .align_y(Alignment::End);
 
-        // Full foreground composition
-        let top_area = row![
-            container(sidebar).padding(iced::Padding {
-                top: 64.0,
-                right: 0.0,
-                bottom: 0.0,
-                left: 0.0,
-            }),
-            Space::new().width(42),
-            title_col,
-            Space::new().width(Length::Fill),
-            top_right,
-        ]
-        .align_y(Alignment::Start)
-        .width(Length::Fill);
+        let mut bottom_left = row![locked_pill].spacing(10).align_y(Alignment::Center);
+        if let Some(fp) = &self.fprint_hint {
+            bottom_left = bottom_left.push(enamel_pill(
+                row![
+                    text("\u{E90D}").font(MS_FONT).size(18).color(c.accent_mint),
+                    text(fp.as_str()).font(BOLD_FONT).size(13).color(c.ink),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center)
+                .into(),
+                Color {
+                    a: 0.92,
+                    ..c.chip_fill
+                },
+                [10, 16],
+                c,
+            ));
+        }
 
         let bottom_area = row![
-            locked_pill,
+            bottom_left,
             Space::new().width(Length::Fill),
             controls_row,
         ]
         .align_y(Alignment::End)
         .width(Length::Fill);
 
-        let foreground = container(
-            column![top_area, Space::new().height(Length::Fill), bottom_area]
+        let foreground = if self.lock_style == LockStyle::Poster {
+            let poster_mid = self.view_calendar_poster_center(c);
+            let poster_top = row![
+                date_row,
+                Space::new().width(Length::Fill),
+                top_right,
+            ]
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+
+            container(
+                column![
+                    poster_top,
+                    Space::new().height(Length::Fill),
+                    poster_mid,
+                    Space::new().height(Length::Fill),
+                    bottom_area,
+                ]
                 .width(Length::Fill)
                 .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([40, 56]);
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding([36, 56])
+        } else {
+            let title_col = column![date_row, clock_block].spacing(6);
+            let top_area = row![
+                container(sidebar).padding(iced::Padding {
+                    top: 64.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }),
+                Space::new().width(42),
+                title_col,
+                Space::new().width(Length::Fill),
+                top_right,
+            ]
+            .align_y(Alignment::Start)
+            .width(Length::Fill);
+
+            container(
+                column![top_area, Space::new().height(Length::Fill), bottom_area]
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding([40, 56])
+        };
 
         stack![backdrop, scrim_canvas, foreground]
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
+    }
+
+    /// SekaiPop Calendar Poster Centerpiece: 3 framed editorial wallpaper panels + 4 chunky keycap
+    /// clock digits + Mini Month Calendar Card + Live Media & Synced Lyrics!
+    fn view_calendar_poster_center(&self, c: LockPalette) -> Element<'_, Message> {
+        let digits: Vec<char> = self
+            .clock
+            .hhmm
+            .chars()
+            .filter(|ch| ch.is_ascii_digit())
+            .take(4)
+            .collect();
+        let d = [
+            digits.first().copied().unwrap_or('0'),
+            digits.get(1).copied().unwrap_or('0'),
+            digits.get(2).copied().unwrap_or('0'),
+            digits.get(3).copied().unwrap_or('0'),
+        ];
+
+        let keycap = |ch: char, col: Color| {
+            container(
+                container(
+                    text(ch.to_string())
+                        .font(BOLD_FONT)
+                        .size(64)
+                        .color(c.on_accent),
+                )
+                .width(96)
+                .height(114)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(col)),
+                    border: Border {
+                        color: c.ring_white,
+                        width: 2.6,
+                        radius: 22.0.into(),
+                    },
+                    ..Default::default()
+                }),
+            )
+            .padding(2.4)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.line)),
+                border: Border {
+                    color: c.line,
+                    width: 2.0,
+                    radius: 24.0.into(),
+                },
+                shadow: Shadow {
+                    color: c.line_shadow,
+                    offset: Vector::new(0.0, 6.0),
+                    blur_radius: 0.0,
+                },
+                ..Default::default()
+            })
+        };
+
+        let colon = column![
+            diamond_badge(13.0, c.accent_mint, c.line),
+            diamond_badge(13.0, c.accent_cyan, c.line),
+        ]
+        .spacing(16)
+        .align_x(Alignment::Center);
+
+        let clock_row = row![
+            keycap(d[0], c.accent_mint),
+            keycap(d[1], c.accent_mint),
+            colon,
+            keycap(d[2], c.accent_cyan),
+            keycap(d[3], c.accent_cyan),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+
+        // 3 framed wallpaper accent strips (Calendar Poster editorial aesthetic)
+        let mut strips = row![].spacing(14).align_y(Alignment::Center);
+        for strip_col in [c.accent_mint, c.accent_cyan, c.accent_alt] {
+            let img_el: Element<'_, Message> = if let Some(h) = &self.wallpaper {
+                image(h.clone())
+                    .width(126)
+                    .height(190)
+                    .content_fit(ContentFit::Cover)
+                    .into()
+            } else {
+                container(Space::new().width(126).height(190))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(mix_color(c.surface, strip_col, 0.35))),
+                        ..Default::default()
+                    })
+                    .into()
+            };
+            let frame_strip = container(
+                container(img_el)
+                    .width(126)
+                    .height(190)
+                    .clip(true)
+                    .style(move |_| container::Style {
+                        border: Border {
+                            color: c.ring_white,
+                            width: 2.2,
+                            radius: 16.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+            )
+            .padding(2.4)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.line)),
+                border: Border {
+                    color: c.line,
+                    width: 1.8,
+                    radius: 18.0.into(),
+                },
+                shadow: Shadow {
+                    color: c.line_shadow,
+                    offset: Vector::new(0.0, 5.0),
+                    blur_radius: 0.0,
+                },
+                ..Default::default()
+            });
+            strips = strips.push(frame_strip);
+        }
+
+        let mut left_poster = column![clock_row, strips]
+            .spacing(18)
+            .align_x(Alignment::Center);
+
+        if self.media.present {
+            let lyr_text = active_lock_lyric(&self.lyrics.lines, self.current_pos_ms())
+                .map(|l| format!("♪  {}", truncate_chars(l, 52)))
+                .unwrap_or_else(|| {
+                    format!(
+                        "{} · {}",
+                        truncate_chars(&self.media.title, 28),
+                        truncate_chars(&self.media.artist, 22)
+                    )
+                });
+            left_poster = left_poster.push(enamel_pill(
+                row![
+                    text("\u{E05F}").font(MS_FONT).size(17).color(c.accent_mint),
+                    text(lyr_text).font(BOLD_FONT).size(13.5).color(c.ink),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into(),
+                Color {
+                    a: 0.92,
+                    ..c.chip_fill
+                },
+                [8, 16],
+                c,
+            ));
+        }
+
+        // Right Poster Card: Mini Month Calendar Grid (today highlighted in mint!)
+        let (month_lbl, today, first_wd, days_in_month) = current_month_calendar();
+        let mut cal_col = column![
+            row![
+                diamond_badge(8.0, c.accent_mint, c.line),
+                text(month_lbl.to_ascii_uppercase())
+                    .font(BOLD_FONT)
+                    .size(13)
+                    .color(c.ink),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8);
+
+        let mut hdr = row![].spacing(4);
+        for d_lbl in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
+            hdr = hdr.push(
+                container(text(d_lbl).font(BOLD_FONT).size(10.5).color(c.ink_sub))
+                    .width(34)
+                    .align_x(Alignment::Center),
+            );
+        }
+        cal_col = cal_col.push(hdr);
+
+        let mut cells: Vec<Option<u32>> = vec![None; first_wd];
+        for day in 1..=days_in_month {
+            cells.push(Some(day));
+        }
+        while !cells.len().is_multiple_of(7) {
+            cells.push(None);
+        }
+        for week in cells.chunks(7) {
+            let mut wr = row![].spacing(4);
+            for cell in week {
+                if let Some(day) = cell {
+                    let is_today = *day == today;
+                    wr = wr.push(
+                        container(
+                            text(day.to_string())
+                                .font(BOLD_FONT)
+                                .size(12)
+                                .color(if is_today { c.on_accent } else { c.ink }),
+                        )
+                        .width(34)
+                        .height(30)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .style(move |_| container::Style {
+                            background: if is_today {
+                                Some(Background::Color(c.accent_mint))
+                            } else {
+                                None
+                            },
+                            border: Border {
+                                color: if is_today { c.ring_white } else { Color::TRANSPARENT },
+                                width: if is_today { 1.5 } else { 0.0 },
+                                radius: 9.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                    );
+                } else {
+                    wr = wr.push(Space::new().width(34).height(30));
+                }
+            }
+            cal_col = cal_col.push(wr);
+        }
+
+        let cal_card = container(
+            container(cal_col)
+                .padding(16)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color {
+                        a: 0.94,
+                        ..c.surface
+                    })),
+                    border: Border {
+                        color: c.ring_white,
+                        width: 2.2,
+                        radius: 22.0.into(),
+                    },
+                    ..Default::default()
+                }),
+        )
+        .padding(2.4)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c.line)),
+            border: Border {
+                color: c.line,
+                width: 1.8,
+                radius: 24.0.into(),
+            },
+            shadow: Shadow {
+                color: c.line_shadow,
+                offset: Vector::new(0.0, 6.0),
+                blur_radius: 0.0,
+            },
+            ..Default::default()
+        });
+
+        row![
+            Space::new().width(Length::Fill),
+            left_poster,
+            Space::new().width(44),
+            cal_card,
+            Space::new().width(Length::Fill),
+        ]
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .into()
     }
 }
 
@@ -1716,7 +2165,7 @@ fn current_username() -> String {
     "user".into()
 }
 
-fn fetch_daemon_state() -> (ThemePalette, Option<LaptopStatus>) {
+fn fetch_daemon_state() -> (ThemePalette, Option<LaptopStatus>, LockStyle) {
     let palette = send_rpc(&Request::ThemePalette)
         .and_then(|r| match r {
             Response::ThemePalette(p) => Some(p),
@@ -1727,13 +2176,23 @@ fn fetch_daemon_state() -> (ThemePalette, Option<LaptopStatus>) {
         Response::LaptopStatus(s) => Some(s),
         _ => None,
     });
-    (palette, status)
+    let style = send_rpc(&Request::ConfigGet)
+        .and_then(|r| match r {
+            Response::Config(cfg) => Some(LockStyle::from_str_lossy(&cfg.lock_style)),
+            _ => None,
+        })
+        .unwrap_or(LockStyle::Gacha);
+    (palette, status, style)
 }
 
 fn send_rpc(req: &Request) -> Option<Response> {
+    send_rpc_timeout(req, Duration::from_millis(250))
+}
+
+fn send_rpc_timeout(req: &Request, timeout: Duration) -> Option<Response> {
     let mut stream = UnixStream::connect(daemon_socket_path()).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
     let line = serde_json::to_string(req).ok()?;
     stream.write_all(line.as_bytes()).ok()?;
     stream.write_all(b"\n").ok()?;
@@ -1741,6 +2200,86 @@ fn send_rpc(req: &Request) -> Option<Response> {
     let mut resp_line = String::new();
     BufReader::new(stream).read_line(&mut resp_line).ok()?;
     serde_json::from_str(&resp_line).ok()
+}
+
+enum FprintOutcome {
+    Unavailable,
+    Status(String),
+    Matched,
+}
+
+fn probe_and_verify_fprintd(user: &str) -> FprintOutcome {
+    let Ok(list) = Command::new("fprintd-list").arg(user).output() else {
+        return FprintOutcome::Unavailable;
+    };
+    if !list.status.success() {
+        return FprintOutcome::Unavailable;
+    }
+    let out = String::from_utf8_lossy(&list.stdout);
+    if !out.contains("Fingerprints for user") || out.contains("has no fingers enrolled") {
+        return FprintOutcome::Unavailable;
+    }
+    let Ok(verify) = Command::new("fprintd-verify").arg(user).output() else {
+        return FprintOutcome::Status("Sensor sidik jari siap".into());
+    };
+    let vout = String::from_utf8_lossy(&verify.stdout);
+    if verify.status.success() && vout.contains("verify-match") {
+        FprintOutcome::Matched
+    } else {
+        FprintOutcome::Status("Sidik jari tidak cocok — ketik password".into())
+    }
+}
+
+fn active_lock_lyric(lines: &[LyricLine], pos_ms: i64) -> Option<&str> {
+    if lines.is_empty() {
+        return None;
+    }
+    let mut best: Option<&str> = None;
+    for l in lines {
+        if (l.time_ms as i64) <= pos_ms {
+            best = Some(l.text.as_str());
+        } else {
+            break;
+        }
+    }
+    best.filter(|s| !s.trim().is_empty())
+}
+
+fn current_month_calendar() -> (String, u32, usize, u32) {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as libc::time_t)
+        .unwrap_or(0);
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::localtime_r(&secs, &mut tm);
+    }
+    let year = tm.tm_year + 1900;
+    let month = (tm.tm_mon + 1) as u32;
+    let today = tm.tm_mday.max(1) as u32;
+    let months = [
+        "January", "February", "March", "April", "May", "June", "July", "August", "September",
+        "October", "November", "December",
+    ];
+    let mname = months.get(tm.tm_mon as usize).copied().unwrap_or("Month");
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    };
+    // Sakamoto's algorithm for day-of-week of day 1 (0=Sun..6=Sat -> convert to Mon=0..Sun=6)
+    let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let yy = if month < 3 { year - 1 } else { year };
+    let dow_sun0 = ((yy + yy / 4 - yy / 100 + yy / 400 + t[(month - 1) as usize] + 1) % 7) as usize;
+    let first_wd_mon0 = (dow_sun0 + 6) % 7;
+    (format!("{mname} {year}"), today, first_wd_mon0, days_in_month)
 }
 
 fn load_palette_fallback() -> ThemePalette {
@@ -1857,7 +2396,11 @@ fn load_weather_cache() -> Option<WeatherBadge> {
 
 fn query_media() -> MediaInfo {
     let out = Command::new("playerctl")
-        .args(["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}"])
+        .args([
+            "metadata",
+            "--format",
+            "{{status}}\t{{title}}\t{{artist}}\t{{position}}\t{{mpris:length}}",
+        ])
         .output();
     let Ok(out) = out else {
         return MediaInfo::default();
@@ -1866,10 +2409,20 @@ fn query_media() -> MediaInfo {
         return MediaInfo::default();
     }
     let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let mut parts = line.splitn(3, '\t');
-    let status = parts.next().unwrap_or_default().trim();
-    let title = parts.next().unwrap_or_default().trim().to_string();
-    let artist = parts.next().unwrap_or_default().trim().to_string();
+    let parts: Vec<&str> = line.split('\t').collect();
+    let status = parts.first().copied().unwrap_or_default().trim();
+    let title = parts.get(1).copied().unwrap_or_default().trim().to_string();
+    let artist = parts.get(2).copied().unwrap_or_default().trim().to_string();
+    let pos_ms = parts
+        .get(3)
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .map(|us| us / 1000)
+        .unwrap_or(0);
+    let len_secs = parts
+        .get(4)
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|us| us / 1_000_000)
+        .unwrap_or(0);
     if title.is_empty() {
         return MediaInfo::default();
     }
@@ -1878,6 +2431,8 @@ fn query_media() -> MediaInfo {
         playing: status.eq_ignore_ascii_case("Playing"),
         title,
         artist,
+        pos_ms,
+        len_secs,
     }
 }
 
@@ -2001,16 +2556,24 @@ fn main() -> Result<(), iced_sessionlock::Error> {
         }
     }
     let mut args = std::env::args().skip(1);
-    if let Some(arg) = args.next() {
+    let mut cli_style: Option<LockStyle> = None;
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!("wibu-lock — Native Wayland ext-session-lock-v1 lockscreen for Wibu-Shell");
-                println!("Usage: wibu-lock [--help | --version]");
+                println!("Usage: wibu-lock [--style gacha|poster] [--help | --version]");
                 return Ok(());
             }
             "-V" | "--version" => {
                 println!("wibu-lock {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
+            }
+            "--style" => {
+                let Some(val) = args.next() else {
+                    eprintln!("--style requires `gacha` or `poster`.");
+                    std::process::exit(2);
+                };
+                cli_style = Some(LockStyle::from_str_lossy(&val));
             }
             other => {
                 eprintln!("Unknown option: {other}. Try `wibu-lock --help`.");
@@ -2018,6 +2581,7 @@ fn main() -> Result<(), iced_sessionlock::Error> {
             }
         }
     }
+    let _ = CLI_LOCK_STYLE.set(cli_style);
 
     iced_sessionlock::disable_clipboard();
 
@@ -2041,6 +2605,7 @@ mod tests {
         let mut app = LockApp {
             username: "luxion".into(),
             palette: ThemePalette::default(),
+            lock_style: LockStyle::Poster,
             wallpaper: None,
             avatar: None,
             clock: ClockStrings {
@@ -2051,6 +2616,10 @@ mod tests {
             weather: None,
             battery: None,
             media: MediaInfo::default(),
+            media_at: Instant::now(),
+            lyrics: LyricsSnapshot::default(),
+            lyrics_track_key: String::new(),
+            fprint_hint: None,
             password: String::new(),
             all_selected: false,
             checking: false,
@@ -2103,5 +2672,19 @@ mod tests {
             None,
         ));
         assert!(app.password.is_empty());
+
+        // Lock 2.0 helpers: style parsing, active lyric lookup, and calendar grid
+        assert_eq!(LockStyle::from_str_lossy("poster"), LockStyle::Poster);
+        assert_eq!(LockStyle::from_str_lossy("gacha"), LockStyle::Gacha);
+        let lines = vec![
+            LyricLine { time_ms: 1000, text: "First".into() },
+            LyricLine { time_ms: 4000, text: "Second".into() },
+        ];
+        assert_eq!(active_lock_lyric(&lines, 2500), Some("First"));
+        assert_eq!(active_lock_lyric(&lines, 5000), Some("Second"));
+        let (_, today, wd, days) = current_month_calendar();
+        assert!((1..=31).contains(&today));
+        assert!(wd < 7);
+        assert!((28..=31).contains(&days));
     }
 }

@@ -102,6 +102,21 @@ pub fn parse_toml_str(raw: &str) -> ShellConfig {
                     cfg.custom_palette = cols;
                 }
             }
+            "transition_style" if !val.is_empty() => {
+                let s = val.to_ascii_lowercase();
+                if matches!(
+                    s.as_str(),
+                    "iris" | "star" | "ring" | "blocks" | "flash" | "fade" | "none"
+                ) {
+                    cfg.transition_style = s;
+                }
+            }
+            "lock_style" if !val.is_empty() => {
+                let s = val.to_ascii_lowercase();
+                if matches!(s.as_str(), "gacha" | "poster") {
+                    cfg.lock_style = s;
+                }
+            }
             "battery_low_pct" => {
                 if let Ok(p) = val.parse::<u8>() {
                     cfg.battery_low_pct = p.clamp(5, 50);
@@ -174,7 +189,9 @@ matugen_contrast = {:.2}\n\
 rgb_sync_wallpaper = {}\n\
 theme_preset = \"{}\"\n\
 theme_mode = \"{}\"\n\
-custom_palette = \"{}\"\n\n\
+custom_palette = \"{}\"\n\
+transition_style = \"{}\"\n\
+lock_style = \"{}\"\n\n\
 [alerts]\n\
 battery_low_pct = {}\n\
 thermal_warn_c = {}\n\
@@ -204,6 +221,8 @@ local_dir = \"{}\"\n",
         cfg.theme_preset,
         cfg.theme_mode,
         cfg.custom_palette.join(","),
+        cfg.transition_style,
+        cfg.lock_style,
         cfg.battery_low_pct,
         cfg.thermal_warn_c,
         cfg.bt_connect_toast,
@@ -261,6 +280,8 @@ mod tests {
                 "#b2c8e8".into(),
                 "#2b1a3d".into(),
             ],
+            transition_style: "star".into(),
+            lock_style: "poster".into(),
             battery_low_pct: 15,
             thermal_warn_c: 88,
             bt_connect_toast: false,
@@ -284,6 +305,8 @@ mod tests {
         assert_eq!(parsed.theme_preset, "nightcord");
         assert_eq!(parsed.theme_mode, "darker");
         assert_eq!(parsed.custom_palette.len(), 5);
+        assert_eq!(parsed.transition_style, "star");
+        assert_eq!(parsed.lock_style, "poster");
         assert_eq!(parsed.battery_low_pct, 15);
         assert_eq!(parsed.thermal_warn_c, 88);
         assert!(!parsed.bt_connect_toast);

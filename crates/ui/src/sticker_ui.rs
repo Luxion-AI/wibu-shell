@@ -132,6 +132,8 @@ pub enum ViewAction {
     TrayTogglePin(String),
     UpdatesRefresh,
     UpdatesUpgrade,
+    UpdatesSelfUpdate,
+    OpenEqPad,
     Close,
 }
 
@@ -1347,25 +1349,28 @@ fn build_bar_popup<'a, M: Clone + 'a>(
             .align_y(Alignment::Center);
 
             // 5 tactile double-outlined Pill controls — left button toggles Audiophile EQ Studio!
-            let eq_btn = container(sekai_pill_btn(
-                ms_icon_box(
-                    "\u{E429}",
-                    17.5,
-                    if args.media_eq_open { c.on_accent } else { c.ring_white },
-                    18.0,
-                    18.0,
-                ),
-                if args.media_eq_open {
-                    v_grad(c.accent_mint, c.accent_cyan)
-                } else {
-                    Background::Color(c.chip_fill)
-                },
-                12.0,
-                [7, 6],
-                c,
-                map_msg(ViewAction::MediaToggleEq),
-            ))
-            .width(40);
+            let eq_btn = mouse_area(
+                container(sekai_pill_btn(
+                    ms_icon_box(
+                        "\u{E429}",
+                        17.5,
+                        if args.media_eq_open { c.on_accent } else { c.ring_white },
+                        18.0,
+                        18.0,
+                    ),
+                    if args.media_eq_open {
+                        v_grad(c.accent_mint, c.accent_cyan)
+                    } else {
+                        Background::Color(c.chip_fill)
+                    },
+                    12.0,
+                    [7, 6],
+                    c,
+                    map_msg(ViewAction::MediaToggleEq),
+                ))
+                .width(40),
+            )
+            .on_right_press(map_msg(ViewAction::OpenEqPad));
             let prev_btn = container(sekai_pill_btn(
                 ms_icon_box("\u{E045}", 22.0, c.ring_white, 24.0, 22.0),
                 Background::Color(c.chip_fill),
@@ -4296,6 +4301,69 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                 c,
             );
 
+            let wibu_strip: Element<'a, M> = {
+                let behind = u.wibu_behind;
+                let status_str = if behind > 0 {
+                    format!("{behind} commit baru di Luxion-AI/wibu-shell ({})", u.wibu_latest_sha)
+                } else if !u.wibu_latest_sha.is_empty() {
+                    format!("Wibu-Shell terkini · origin/main @ {}", u.wibu_latest_sha)
+                } else {
+                    "Wibu-Shell · Luxion-AI/wibu-shell".into()
+                };
+                container(
+                    row![
+                        ms_icon_box(
+                            if behind > 0 { "\u{e923}" } else { "\u{e86c}" },
+                            15.5,
+                            if behind > 0 { c.yellow } else { c.green },
+                            18.0,
+                            18.0,
+                        ),
+                        text(status_str)
+                            .font(BOLD_FONT)
+                            .size(10.0)
+                            .color(c.ink)
+                            .width(Length::Fill),
+                        button(
+                            text(if behind > 0 { "Update Wibu" } else { "Sync" })
+                                .font(BOLD_FONT)
+                                .size(9.5)
+                                .color(if behind > 0 { c.on_accent } else { c.ink })
+                                .wrapping(text::Wrapping::None),
+                        )
+                        .padding([4, 9])
+                        .on_press(map_msg(ViewAction::UpdatesSelfUpdate))
+                        .style(move |_, _| button::Style {
+                            background: Some(Background::Color(if behind > 0 {
+                                c.accent_mint
+                            } else {
+                                c.surface_tile
+                            })),
+                            border: Border {
+                                color: if behind > 0 { c.line } else { c.surface_divider },
+                                width: 1.0,
+                                radius: 8.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([6, 10])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.surface_hover)),
+                    border: Border {
+                        color: if behind > 0 { c.yellow } else { c.surface_divider },
+                        width: 1.1,
+                        radius: 10.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .into()
+            };
+
             let pkg_body: Element<'a, M> = if u.packages.is_empty() {
                 container(
                     text(if u.check_state == "checking" {
@@ -4419,7 +4487,7 @@ fn build_bar_popup<'a, M: Clone + 'a>(
             .align_y(Alignment::Center);
 
             let card = mouse_area(sekai_card(
-                column![header, pkg_body, actions].spacing(9).into(),
+                column![header, wibu_strip, pkg_body, actions].spacing(9).into(),
                 366.0,
                 12,
                 c,
@@ -5221,12 +5289,51 @@ where
 
     let mut right_zone = row![].spacing(6).align_y(Alignment::Center);
 
-    if *bar_show_updates && (updates.total > 0 || updates.check_state == "checking") {
-        let nudging = updates.total >= 25;
-        let upd_inner: Element<'a, M> = if updates.total > 0 {
+    if privacy.discord_voice {
+        let vc_muted = privacy.mic_muted;
+        let vc_app = if privacy.discord_app.is_empty() {
+            "Voice".to_string()
+        } else {
+            truncate_chars(&privacy.discord_app, 10)
+        };
+        let vc_pill = sekai_pill(
+            row![
+                ms_icon(
+                    if vc_muted { "\u{e02b}" } else { "\u{e029}" },
+                    15.5,
+                    if vc_muted { white } else { dark },
+                ),
+                text(if vc_muted {
+                    format!("Muted · {vc_app}")
+                } else {
+                    format!("Voice · {vc_app}")
+                })
+                .font(BOLD_FONT)
+                .size(10.5)
+                .color(if vc_muted { white } else { dark }),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into(),
+            if vc_muted {
+                grad_ps(mix_col(coral, white, 0.12), coral, 9, 2.2)
+            } else {
+                grad_ps(mix_col(mint, white, 0.25), mint, 9, 2.2)
+            },
+            Some(map_msg(ViewAction::ToggleMic)),
+        );
+        right_zone = right_zone.push(vc_pill);
+    }
+
+    if *bar_show_updates
+        && (updates.total > 0 || updates.wibu_behind > 0 || updates.check_state == "checking")
+    {
+        let nudging = updates.total >= 25 || updates.wibu_behind > 0;
+        let total_shown = updates.total + updates.wibu_behind;
+        let upd_inner: Element<'a, M> = if total_shown > 0 {
             row![
                 ms_icon("\u{e8d7}", 15.5, dark),
-                text(format!("{}", updates.total))
+                text(format!("{total_shown}"))
                     .font(BOLD_FONT)
                     .size(11.0)
                     .color(dark),
@@ -5237,7 +5344,7 @@ where
         } else {
             ms_icon("\u{e627}", 15.5, mint)
         };
-        let upd_style = if updates.total > 0 {
+        let upd_style = if total_shown > 0 {
             if nudging {
                 grad_ps(mix_col(amber, white, 0.25), amber, 8, 2.2)
             } else {

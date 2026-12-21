@@ -125,6 +125,8 @@ pub fn parse_pw_dump_privacy(raw: &str, mic_muted: bool) -> PrivacySnapshot {
     let mut seen_mic = HashSet::new();
     let mut seen_audio = HashSet::new();
     let mut seen_screen = HashSet::new();
+    let mut discord_voice = false;
+    let mut discord_app = String::new();
 
     for obj in &items {
         if obj.get("type").and_then(|v| v.as_str()) != Some("PipeWire:Interface:Node") {
@@ -167,8 +169,23 @@ pub fn parse_pw_dump_privacy(raw: &str, mic_muted: bool) -> PrivacySnapshot {
                 if seen_audio.insert(app.clone()) {
                     audio_apps.push(app);
                 }
-            } else if !mic_muted && seen_mic.insert(app.clone()) {
-                mic_apps.push(app);
+            } else {
+                let app_low = app.to_ascii_lowercase();
+                if app_low.contains("vesktop")
+                    || app_low.contains("discord")
+                    || app_low.contains("webcord")
+                    || app_low.contains("armcord")
+                    || app_low.contains("dorion")
+                    || app_low.contains("equibop")
+                {
+                    discord_voice = true;
+                    if discord_app.is_empty() {
+                        discord_app = app.clone();
+                    }
+                }
+                if !mic_muted && seen_mic.insert(app.clone()) {
+                    mic_apps.push(app);
+                }
             }
         } else if mc == "Stream/Input/Video" {
             let nname = props
@@ -199,6 +216,8 @@ pub fn parse_pw_dump_privacy(raw: &str, mic_muted: bool) -> PrivacySnapshot {
         audio_apps,
         screen_apps,
         mic_muted,
+        discord_voice,
+        discord_app,
     }
 }
 

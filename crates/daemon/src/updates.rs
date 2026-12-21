@@ -45,8 +45,49 @@ pub fn parse_pacman_update_lines(raw: &str, is_aur: bool, limit: usize) -> (u32,
     (total, list)
 }
 
+fn check_wibu_self_update() -> (u32, String) {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    let repo_dir = home.join("Projects/wibu-shell");
+    if !repo_dir.join(".git").exists() {
+        return (0, String::new());
+    }
+    let _ = Command::new("git")
+        .args(["-C", &repo_dir.to_string_lossy(), "fetch", "--quiet", "origin", "main"])
+        .output();
+    let behind = Command::new("git")
+        .args([
+            "-C",
+            &repo_dir.to_string_lossy(),
+            "rev-list",
+            "--count",
+            "HEAD..origin/main",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    let sha = Command::new("git")
+        .args([
+            "-C",
+            &repo_dir.to_string_lossy(),
+            "rev-parse",
+            "--short",
+            "origin/main",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    (behind, sha)
+}
+
 pub fn check_updates_sync(check_aur: bool) -> UpdatesSnapshot {
     let checked_at = now_epoch();
+    let (wibu_behind, wibu_latest_sha) = check_wibu_self_update();
     let repo_out = Command::new("checkupdates").output();
     let (repo_count, mut packages) = match repo_out {
         Ok(out) => match out.status.code() {
@@ -99,6 +140,8 @@ pub fn check_updates_sync(check_aur: bool) -> UpdatesSnapshot {
         total: repo_count.saturating_add(aur_count),
         packages,
         checked_at,
+        wibu_behind,
+        wibu_latest_sha,
     }
 }
 

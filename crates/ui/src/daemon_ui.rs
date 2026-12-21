@@ -17,6 +17,7 @@ use crate::dock::{
     load_cliphist_sync,
 };
 use crate::emoji_picker::{EMOJI_SEARCH_ID, EmojiMsg, EmojiPickerState};
+use crate::eq_pad::{EqPadMsg, EqPadState};
 use crate::eq_widget::PresetCategory;
 use crate::game_hud::{HUD_SZ, view_game_hud};
 use crate::hub_screen::{HubData, HubHit, HubPhoneState, HubTab};
@@ -45,6 +46,7 @@ use crate::spectrum::{NUM_BARS, SpectrumState, live_spectrum_stream};
 use crate::sticker_ui::{
     BarPopup, BarViewArgs, OsdState, ViewAction, view_bar, view_bar_popup, view_osd,
 };
+use crate::transition_fx::{TRANSITION_SZ, TransitionFxState, TransitionStyle};
 use crate::wallpaper_studio::{
     CUSTOM_PALETTE_SHUFFLES, WALLHAVEN_SEARCH_ID, WallStudioMsg, WallStudioTab,
     WallpaperStudioState,
@@ -109,6 +111,7 @@ enum DaemonMsg {
     DesktopVizTick,
     Keybinds(KeybindsMsg),
     Emoji(EmojiMsg),
+    EqPad(EqPadMsg),
     ShazamDone(Result<String, String>),
     Settings(SettingsMsg),
     SettingsCmdDone(String),
@@ -197,6 +200,8 @@ struct WibuUiDaemon {
     desktop_widgets: DesktopWidgetsState,
     keybinds_studio: KeybindsStudioState,
     emoji_picker: EmojiPickerState,
+    eq_pad: EqPadState,
+    transition_fx: TransitionFxState,
     osd: OsdState,
     // Only Top Bar & Dock stay persistent (2 surfaces idle -> 7.5x fewer Vulkan presents!).
     // All 14 on-demand overlays spawn via NewLayerShell at exact size and destroy via RemoveWindow.
@@ -220,6 +225,8 @@ struct WibuUiDaemon {
     desktop_id: Option<Id>,
     keybinds_id: Option<Id>,
     emoji_id: Option<Id>,
+    eq_pad_id: Option<Id>,
+    transition_id: Option<Id>,
     osd_id: Option<Id>,
     last_frame_step: Instant,
     launcher_dirty: bool,
@@ -248,6 +255,8 @@ struct WibuUiDaemon {
     desktop_edit_layer: bool,
     keybinds_vis: bool,
     emoji_vis: bool,
+    eq_pad_vis: bool,
+    transition_vis: bool,
     shift_held: bool,
     power_opened_at: Option<Instant>,
     osd_vis: bool,
@@ -575,6 +584,8 @@ impl WibuUiDaemon {
                 desktop_widgets: DesktopWidgetsState::load(),
                 keybinds_studio: KeybindsStudioState::new(),
                 emoji_picker: EmojiPickerState::new(),
+                eq_pad: EqPadState::new(),
+                transition_fx: TransitionFxState::new(),
                 osd,
                 bar_id,
                 dock_id,
@@ -596,6 +607,8 @@ impl WibuUiDaemon {
                 desktop_id: None,
                 keybinds_id: None,
                 emoji_id: None,
+                eq_pad_id: None,
+                transition_id: None,
                 osd_id: None,
                 last_frame_step: Instant::now() - Duration::from_secs(1),
                 launcher_dirty: false,
@@ -624,6 +637,8 @@ impl WibuUiDaemon {
                 desktop_edit_layer: false,
                 keybinds_vis: false,
                 emoji_vis: false,
+                eq_pad_vis: false,
+                transition_vis: false,
                 shift_held: false,
                 power_opened_at: None,
                 osd_vis: false,
@@ -685,6 +700,8 @@ impl WibuUiDaemon {
             || (self.desktop_id == Some(id) && self.desktop_vis)
             || (self.keybinds_id == Some(id) && self.keybinds_vis)
             || (self.emoji_id == Some(id) && self.emoji_vis)
+            || (self.eq_pad_id == Some(id) && self.eq_pad_vis)
+            || (self.transition_id == Some(id) && self.transition_vis)
             || (self.osd_id == Some(id) && self.osd_vis)
             || (self.bar_popup_id == Some(id) && self.bar_popup_anim.is_active())
             || (id == self.bar_id && self.bar_vis)
@@ -709,6 +726,8 @@ impl WibuUiDaemon {
             || (self.settings_vis && self.settings_studio.has_active_anim())
             || (self.keybinds_vis && self.keybinds_studio.has_active_anim())
             || (self.emoji_vis && self.emoji_picker.has_active_anim())
+            || (self.eq_pad_vis && self.eq_pad.has_active_anim())
+            || (self.transition_vis && self.transition_fx.is_active())
             || (self.shot_preview_vis && self.shot_preview.has_active_animation())
     }
 
@@ -733,6 +752,7 @@ impl WibuUiDaemon {
             || self.settings_vis
             || self.keybinds_vis
             || self.emoji_vis
+            || self.eq_pad_vis
             || (self.desktop_vis && self.desktop_widgets.edit_mode)
             || self.bar_popup_anim.is_active()
             || self.dock.has_popup();
@@ -772,12 +792,13 @@ impl WibuUiDaemon {
         if self.notify_vis && !self.notify.has_active_animation() && self.notify.has_pending_toasts() {
             subs.push(iced::time::every(Duration::from_millis(250)).map(|_| DaemonMsg::NotifyTick));
         }
-        // Live PipeWire FFT spectrum runs ONLY while Media Popup OR Desktop Visualizer is visible & playing!
+        // Live PipeWire FFT spectrum runs ONLY while Media Popup, Wibu Pad EQ, OR Desktop Visualizer is visible & playing!
         let desktop_viz_on =
             self.desktop_vis && self.desktop_widgets.is_enabled(WidgetKind::Visualizer);
         if ((self.bar_vis
             && self.bar_popup_anim.is_active()
             && self.bar_popup_anim.visible() == Some(BarPopup::Media))
+            || self.eq_pad_vis
             || desktop_viz_on)
             && self.extras.media_playing
         {
@@ -1061,6 +1082,9 @@ impl WibuUiDaemon {
         }
         if keep != "emoji" && self.emoji_vis && !self.emoji_picker.is_closing() {
             self.emoji_picker.start_close();
+        }
+        if keep != "eqpad" && self.eq_pad_vis && !self.eq_pad.is_closing() {
+            self.eq_pad.start_close();
         }
         self.sync_scrim()
     }
@@ -1633,6 +1657,62 @@ impl WibuUiDaemon {
         close_overlay(&mut self.emoji_id)
     }
 
+    fn hide_eq_pad(&mut self) -> Task<DaemonMsg> {
+        self.eq_pad_vis = false;
+        close_overlay(&mut self.eq_pad_id)
+    }
+
+    fn toggle_eq_pad(&mut self) -> Task<DaemonMsg> {
+        if self.eq_pad_vis {
+            if !self.eq_pad.is_closing() {
+                self.eq_pad.start_close();
+            }
+            return Task::none();
+        }
+        let close_others = self.close_competing_overlays("eqpad");
+        self.eq_pad_vis = true;
+        self.eq_pad.start_open();
+        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+        let (id, show) = spawn_overlay(
+            SCRIM_SZ,
+            full_anchor,
+            (0, 0, 0, 0),
+            Layer::Overlay,
+            KeyboardInteractivity::Exclusive,
+            false,
+        );
+        self.eq_pad_id = Some(id);
+        Task::batch([close_others, show, Self::fetch_audio_task(), self.refresh_extras_task()])
+    }
+
+    fn hide_transition(&mut self) -> Task<DaemonMsg> {
+        self.transition_vis = false;
+        close_overlay(&mut self.transition_id)
+    }
+
+    fn trigger_transition(&mut self, style_override: Option<&str>) -> Task<DaemonMsg> {
+        let style_str = style_override.unwrap_or(&self.shell_cfg.transition_style);
+        let style = TransitionStyle::from_str_lossy(style_str);
+        if !self.transition_fx.trigger(style) {
+            return Task::none();
+        }
+        if self.transition_vis && self.transition_id.is_some() {
+            return Task::none();
+        }
+        self.transition_vis = true;
+        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+        let (id, show) = spawn_overlay(
+            TRANSITION_SZ,
+            full_anchor,
+            (0, 0, 0, 0),
+            Layer::Overlay,
+            KeyboardInteractivity::None,
+            true,
+        );
+        self.transition_id = Some(id);
+        show
+    }
+
     fn toggle_emoji(&mut self) -> Task<DaemonMsg> {
         if self.emoji_vis {
             if !self.emoji_picker.is_closing() {
@@ -2010,6 +2090,8 @@ impl WibuUiDaemon {
                 "keybinds" => self.toggle_keybinds(),
                 "emoji" => self.toggle_emoji(),
                 "shelf" => self.open_dock_files_popup(FilesTab::Shelf),
+                "eqpad" => self.toggle_eq_pad(),
+                "transition" => self.trigger_transition(None),
                 "qr" => self.update(DaemonMsg::IpcRequest(Request::UiShow {
                     panel: "screenshot".into(),
                     title: Some("qr".into()),
@@ -2312,6 +2394,18 @@ impl WibuUiDaemon {
         {
             tasks.push(self.hide_emoji());
         }
+        if self.eq_pad_vis
+            && self.eq_pad.has_active_anim()
+            && self.eq_pad.step_anim(now)
+        {
+            tasks.push(self.hide_eq_pad());
+        }
+        if self.transition_vis
+            && self.transition_fx.is_active()
+            && self.transition_fx.step(now)
+        {
+            tasks.push(self.hide_transition());
+        }
         if self.shot_preview_vis
             && self.shot_preview.has_active_animation()
             && self.shot_preview.tick(now)
@@ -2375,6 +2469,10 @@ impl WibuUiDaemon {
                 if self.emoji_id == Some(id) && self.emoji_vis {
                     self.emoji_picker.notify_surface_ready(now);
                     return focus(WidgetId::new(EMOJI_SEARCH_ID));
+                }
+                if self.eq_pad_id == Some(id) && self.eq_pad_vis {
+                    self.eq_pad.notify_surface_ready(now);
+                    return Task::none();
                 }
                 if self.bar_popup_id == Some(id) {
                     self.bar_popup_anim.reset_open_clock(now);
@@ -2759,6 +2857,8 @@ impl WibuUiDaemon {
                     "settings" | "config" => self.toggle_settings(),
                     "keybinds" | "cheatsheet" => self.toggle_keybinds(),
                     "emoji" | "kaomoji" => self.toggle_emoji(),
+                    "eqpad" | "eq-pad" => self.toggle_eq_pad(),
+                    "transition" => self.trigger_transition(title.as_deref()),
                     "dock-files" => self.open_dock_files_popup(FilesTab::QuickFiles),
                     "dock-shelf" => self.open_dock_files_popup(FilesTab::Shelf),
                     "hud" => {
@@ -2926,6 +3026,7 @@ impl WibuUiDaemon {
                             if self.settings_vis { tasks.push(self.hide_settings()); }
                             if self.keybinds_vis { tasks.push(self.hide_keybinds()); }
                             if self.emoji_vis { tasks.push(self.hide_emoji()); }
+                            if self.eq_pad_vis { tasks.push(self.hide_eq_pad()); }
                             if self.osd_vis { tasks.push(self.hide_osd()); }
                             if self.desktop_widgets.edit_mode {
                                 self.desktop_widgets.edit_mode = false;
@@ -2953,6 +3054,7 @@ impl WibuUiDaemon {
                         Some("settings" | "config") if self.settings_vis => tasks.push(self.hide_settings()),
                         Some("keybinds" | "cheatsheet") if self.keybinds_vis => tasks.push(self.hide_keybinds()),
                         Some("emoji" | "kaomoji") if self.emoji_vis => tasks.push(self.hide_emoji()),
+                        Some("eqpad" | "eq-pad") if self.eq_pad_vis => tasks.push(self.hide_eq_pad()),
                         Some("hud") if self.hud_vis => tasks.push(self.set_hud_visible(false)),
                         Some("lyrics" | "lyric") if self.lyrics_hud_vis => {
                             tasks.push(self.set_lyrics_hud_visible(false))
@@ -3024,6 +3126,9 @@ impl WibuUiDaemon {
                 }
                 if self.emoji_vis && !self.emoji_picker.is_closing() {
                     self.emoji_picker.start_close();
+                }
+                if self.eq_pad_vis && !self.eq_pad.is_closing() {
+                    self.eq_pad.start_close();
                 }
                 tasks.push(self.sync_scrim());
                 Task::batch(tasks)
@@ -3194,6 +3299,68 @@ impl WibuUiDaemon {
                         },
                         |()| DaemonMsg::Noop,
                     )
+                }
+            },
+            DaemonMsg::EqPad(msg) => match msg {
+                EqPadMsg::Noop => Task::none(),
+                EqPadMsg::Close => {
+                    self.eq_pad.start_close();
+                    Task::none()
+                }
+                EqPadMsg::SelectBand(i) => {
+                    self.eq_pad.selected_band = i.min(9);
+                    Task::none()
+                }
+                EqPadMsg::StepBand(d) => {
+                    self.eq_pad.step_band(d);
+                    Task::none()
+                }
+                EqPadMsg::NudgeSelectedGain(delta) => {
+                    let idx = self.eq_pad.selected_band.min(9);
+                    let cur = self
+                        .audio
+                        .easyeffects
+                        .bands
+                        .get(idx)
+                        .map(|b| b.gain)
+                        .unwrap_or(0.0);
+                    self.handle_view_action(ViewAction::MediaSetBand(idx, cur + delta, true))
+                }
+                EqPadMsg::ResetSelectedBand => {
+                    let idx = self.eq_pad.selected_band.min(9);
+                    self.handle_view_action(ViewAction::MediaSetBand(idx, 0.0, true))
+                }
+                EqPadMsg::SetBand(i, g, commit) => {
+                    self.eq_pad.selected_band = i.min(9);
+                    self.handle_view_action(ViewAction::MediaSetBand(i, g, commit))
+                }
+                EqPadMsg::SetPreamp(db, commit) => {
+                    self.handle_view_action(ViewAction::MediaSetPreamp(db, commit))
+                }
+                EqPadMsg::ToggleBypass => self.handle_view_action(ViewAction::MediaToggleBypass),
+                EqPadMsg::ApplyCurve(curve) => {
+                    self.handle_view_action(ViewAction::MediaApplyCurve(curve))
+                }
+                EqPadMsg::CyclePreset(delta) => {
+                    let list = &self.audio.easyeffects.presets;
+                    if list.is_empty() {
+                        return Task::none();
+                    }
+                    let cur = list
+                        .iter()
+                        .position(|p| p == &self.audio.easyeffects.active_preset)
+                        .unwrap_or(0);
+                    let next = ((cur as isize + isize::from(delta)).rem_euclid(list.len() as isize))
+                        as usize;
+                    let target = list[next].clone();
+                    self.handle_view_action(ViewAction::MediaLoadPreset(target))
+                }
+                EqPadMsg::ToggleAutoEq => self.handle_view_action(ViewAction::MediaToggleAutoEq),
+                EqPadMsg::RecognizeSong => self.handle_view_action(ViewAction::MediaRecognizeSong),
+                EqPadMsg::OpenEasyEffects => {
+                    let _ = Command::new("easyeffects").spawn();
+                    self.eq_pad.start_close();
+                    Task::none()
                 }
             },
             DaemonMsg::ShazamDone(res) => {
@@ -3680,6 +3847,36 @@ impl WibuUiDaemon {
                             None => DaemonMsg::Noop,
                         },
                     )
+                }
+                SettingsMsg::SetTransitionStyle(style) => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.transition_style = style.clone();
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio
+                        .set_status(format!("Animasi transisi diubah ke {style}"));
+                    Task::batch([Self::save_config_task(cfg), self.trigger_transition(Some(&style))])
+                }
+                SettingsMsg::PreviewTransition => self.trigger_transition(None),
+                SettingsMsg::SetLockStyle(style) => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.lock_style = style.clone();
+                    self.apply_shell_config(cfg.clone());
+                    let lbl = if style == "poster" {
+                        "Calendar Poster"
+                    } else {
+                        "Gacha Classic"
+                    };
+                    self.settings_studio
+                        .set_status(format!("Gaya wibu-lock diubah ke {lbl}"));
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::OpenEqPad => {
+                    self.settings_studio.start_close();
+                    self.toggle_eq_pad()
+                }
+                SettingsMsg::SelfUpdateWibu => {
+                    self.settings_studio.start_close();
+                    self.handle_view_action(ViewAction::UpdatesSelfUpdate)
                 }
                 SettingsMsg::ToggleBarUpdates => {
                     let mut cfg = self.shell_cfg.clone();
@@ -4512,6 +4709,9 @@ impl WibuUiDaemon {
                 Self::fetch_config_task(),
             ]),
             DaemonMsg::ThemeLoaded(p) => {
+                let changed_visual = p.primary != self.palette.primary
+                    || p.theme_mode != self.palette.theme_mode
+                    || p.theme_preset != self.palette.theme_preset;
                 if !p.theme_preset.is_empty() {
                     self.wall_studio.theme_preset = p.theme_preset.clone();
                     self.shell_cfg.theme_preset = p.theme_preset.clone();
@@ -4545,6 +4745,9 @@ impl WibuUiDaemon {
                 }
                 if self.osd_vis {
                     self.osd_cache.clear();
+                }
+                if changed_visual {
+                    return self.trigger_transition(None);
                 }
                 Task::none()
             }
@@ -5149,6 +5352,33 @@ impl WibuUiDaemon {
                             keyboard::Key::Named(keyboard::key::Named::Escape)
                         ) {
                             self.emoji_picker.start_close();
+                        }
+                        return Task::none();
+                    }
+                    if self.eq_pad_vis {
+                        match key.as_ref() {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                self.eq_pad.start_close();
+                                return Task::none();
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowLeft) => {
+                                return self.update(DaemonMsg::EqPad(EqPadMsg::StepBand(-1)));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowRight) => {
+                                return self.update(DaemonMsg::EqPad(EqPadMsg::StepBand(1)));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
+                                return self
+                                    .update(DaemonMsg::EqPad(EqPadMsg::NudgeSelectedGain(1.0)));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
+                                return self
+                                    .update(DaemonMsg::EqPad(EqPadMsg::NudgeSelectedGain(-1.0)));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Space) => {
+                                return self.update(DaemonMsg::EqPad(EqPadMsg::ToggleBypass));
+                            }
+                            _ => {}
                         }
                         return Task::none();
                     }
@@ -6464,6 +6694,21 @@ impl WibuUiDaemon {
                     .spawn();
                 Task::none()
             }
+            ViewAction::UpdatesSelfUpdate => {
+                if self.bar_popup_anim.is_open_or_opening() {
+                    self.bar_popup_anim.close(Instant::now());
+                }
+                let _ = Command::new("alacritty")
+                    .args([
+                        "-e",
+                        "sh",
+                        "-c",
+                        "wibu-setup update; echo ''; printf 'Selesai — tekan Enter untuk menutup... '; read _",
+                    ])
+                    .spawn();
+                Task::none()
+            }
+            ViewAction::OpenEqPad => self.toggle_eq_pad(),
             ViewAction::RunCommand(cmd) => {
                 if cmd == "screenshot" {
                     return self.update(DaemonMsg::IpcRequest(Request::UiShow {
@@ -6704,6 +6949,18 @@ impl WibuUiDaemon {
             self.emoji_picker
                 .view(&self.palette)
                 .map(DaemonMsg::Emoji)
+        } else if self.eq_pad_id == Some(id) && self.eq_pad_vis {
+            self.eq_pad
+                .view(
+                    &self.palette,
+                    &self.audio,
+                    &self.spectrum.bars,
+                    &self.spectrum.peaks,
+                    self.shazam_busy,
+                )
+                .map(DaemonMsg::EqPad)
+        } else if self.transition_id == Some(id) && self.transition_vis {
+            self.transition_fx.view(&self.palette)
         } else if self.hud_id == Some(id) && self.hud_vis {
             view_game_hud(&self.palette, &self.laptop, &self.extras, &self.modes)
         } else if self.lyrics_hud_id == Some(id) && self.lyrics_hud_vis {

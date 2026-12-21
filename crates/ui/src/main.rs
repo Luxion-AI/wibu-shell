@@ -7,6 +7,7 @@ mod desktop_info;
 mod desktop_widgets;
 mod dock;
 mod emoji_picker;
+mod eq_pad;
 mod eq_widget;
 mod game_hud;
 mod hub_screen;
@@ -31,6 +32,7 @@ mod settings_studio;
 mod spectrum;
 mod sticker_ui;
 mod theme;
+mod transition_fx;
 mod wallpaper_studio;
 
 use config::{ActiveAppIcon, UiConfig, load_ui_config};
@@ -193,6 +195,9 @@ pub fn main() -> Result<(), iced_layershell::Error> {
                 | "cheatsheet"
                 | "emoji"
                 | "kaomoji"
+                | "eqpad"
+                | "eq-pad"
+                | "transition"
                 | "wallpapers"
                 | "wallpaper"
                 | "lyrics"
@@ -1080,7 +1085,9 @@ impl WibuApp {
                 | ViewAction::TrayMenuBack
                 | ViewAction::TrayTogglePin(_)
                 | ViewAction::UpdatesRefresh
-                | ViewAction::UpdatesUpgrade => Task::none(),
+                | ViewAction::UpdatesUpgrade
+                | ViewAction::UpdatesSelfUpdate
+                | ViewAction::OpenEqPad => Task::none(),
                 ViewAction::Close => {
                     if matches!(self.mode, UiMode::PowerMenu) {
                         self.power.start_close_animation();

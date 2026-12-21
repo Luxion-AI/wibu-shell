@@ -36,6 +36,9 @@ pub enum SettingsMsg {
     SetDockPosition(String),
     SetBarStyle(String),
     SetThemeMode(String),
+    SetTransitionStyle(String),
+    PreviewTransition,
+    SetLockStyle(String),
     ToggleBarUpdates,
     ToggleUpdatesAur,
     ToggleClock24h,
@@ -55,6 +58,8 @@ pub enum SettingsMsg {
     SetThermalWarnC(u8),
     ToggleBtToast,
     OpenWallpaperStudio,
+    OpenEqPad,
+    SelfUpdateWibu,
     CaptureDotfiles,
     ReloadNiri,
     RestartAudio,
@@ -393,8 +398,35 @@ impl SettingsStudioState {
             SettingsMsg::ToggleClipAutoPaste,
         );
 
-        column![theme_mode_row, depth_row, osd_row, bar_row, bar_style_row, dock_row, dock_pos_row, upd_row, clk_row, clip_row]
-            .spacing(6)
+        let trans_row = setting_row(
+            "Animasi Transisi Wallpaper & Tema",
+            "Gaya wipe 144Hz saat ganti wallpaper atau unit tema",
+            row![
+                choice_btn("Iris", cfg.transition_style == "iris", c, SettingsMsg::SetTransitionStyle("iris".into())),
+                choice_btn("Star", cfg.transition_style == "star", c, SettingsMsg::SetTransitionStyle("star".into())),
+                choice_btn("Ring", cfg.transition_style == "ring", c, SettingsMsg::SetTransitionStyle("ring".into())),
+                choice_btn("Blocks", cfg.transition_style == "blocks", c, SettingsMsg::SetTransitionStyle("blocks".into())),
+                choice_btn("Off", cfg.transition_style == "none", c, SettingsMsg::SetTransitionStyle("none".into())),
+                choice_btn("Tes", true, c, SettingsMsg::PreviewTransition),
+            ]
+            .spacing(4)
+            .into(),
+            c,
+        );
+        let lock_row = setting_row(
+            "Gaya Lockscreen (wibu-lock 2.0)",
+            "Gacha Card klasik atau Calendar Poster 3-panel + kalender mini",
+            row![
+                choice_btn("Gacha", cfg.lock_style == "gacha", c, SettingsMsg::SetLockStyle("gacha".into())),
+                choice_btn("Calendar Poster", cfg.lock_style == "poster", c, SettingsMsg::SetLockStyle("poster".into())),
+            ]
+            .spacing(5)
+            .into(),
+            c,
+        );
+
+        column![theme_mode_row, lock_row, trans_row, depth_row, osd_row, bar_row, bar_style_row, dock_row, dock_pos_row, upd_row, clk_row, clip_row]
+            .spacing(5)
             .into()
     }
 
@@ -575,6 +607,18 @@ impl SettingsStudioState {
     }
 
     fn view_system<'a>(&'a self, c: SekaiPalette) -> Element<'a, SettingsMsg> {
+        let self_upd = setting_row(
+            "Update Wibu-Shell (Luxion-AI/wibu-shell)",
+            "Tarik commit terbaru dari GitHub, rebuild & restart service",
+            choice_btn("Update & Rebuild", true, c, SettingsMsg::SelfUpdateWibu),
+            c,
+        );
+        let eq_pad = setting_row(
+            "Wibu Pad — 2.5D Handheld Console EQ",
+            "Buka konsol EQ handheld 10-band + FFT (Mod+Alt+Q)",
+            choice_btn("Buka Pad", true, c, SettingsMsg::OpenEqPad),
+            c,
+        );
         let cap = setting_row(
             "Backup Dotfiles ke Repo",
             "Jalankan `wibu-setup capture` untuk tarik config terbaru",
@@ -593,7 +637,7 @@ impl SettingsStudioState {
             choice_btn("Restart", false, c, SettingsMsg::RestartAudio),
             c,
         );
-        column![cap, niri, aud].spacing(8).into()
+        column![self_upd, eq_pad, cap, niri, aud].spacing(8).into()
     }
 }
 

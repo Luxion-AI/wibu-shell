@@ -447,6 +447,10 @@ pub struct PrivacySnapshot {
     pub audio_apps: Vec<String>,
     pub screen_apps: Vec<String>,
     pub mic_muted: bool,
+    #[serde(default)]
+    pub discord_voice: bool,
+    #[serde(default)]
+    pub discord_app: String,
 }
 
 impl PrivacySnapshot {
@@ -512,6 +516,10 @@ pub struct UpdatesSnapshot {
     pub total: u32,
     pub packages: Vec<PackageUpdate>,
     pub checked_at: u64,
+    #[serde(default)]
+    pub wibu_behind: u32,
+    #[serde(default)]
+    pub wibu_latest_sha: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -539,6 +547,8 @@ pub struct ShellConfig {
     pub theme_preset: String,
     pub theme_mode: String,
     pub custom_palette: Vec<String>,
+    pub transition_style: String,
+    pub lock_style: String,
     pub battery_low_pct: u8,
     pub thermal_warn_c: u8,
     pub bt_connect_toast: bool,
@@ -575,6 +585,8 @@ impl Default for ShellConfig {
                 "#b2c8e8".into(),
                 "#232235".into(),
             ],
+            transition_style: "iris".into(),
+            lock_style: "gacha".into(),
             battery_low_pct: 20,
             thermal_warn_c: 92,
             bt_connect_toast: true,
@@ -800,6 +812,7 @@ mod tests {
             total: 4,
             packages: vec![],
             checked_at: 123,
+            ..Default::default()
         });
         let ju = serde_json::to_string(&upd).expect("serialize updates");
         let ru: Response = serde_json::from_str(&ju).expect("deserialize updates");
