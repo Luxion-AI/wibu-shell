@@ -286,6 +286,9 @@ impl OsdState {
 
     pub fn step_animations(&mut self, now: Instant) -> (bool, bool) {
         if self.open_pending && self.open_started.is_none() {
+            if now.saturating_duration_since(self.last_tick) < std::time::Duration::from_millis(120) {
+                return (false, false);
+            }
             self.open_pending = false;
             self.open_started = Some(now);
             self.last_tick = now;
@@ -3970,4 +3973,44 @@ where
     } else {
         bar_row.into()
     }
+}
+
+/// Renders ONLY the animated Top Bar popup + click-outside scrim on its own dedicated
+/// on-demand `Layer::Overlay` surface so `bar_id` NEVER resizes or rebuilds its swapchain.
+pub fn view_bar_popup<'a, M>(args: BarViewArgs<'a>, map_msg: fn(ViewAction) -> M) -> Element<'a, M>
+where
+    M: Clone + 'a,
+{
+    let Some(pop) = build_bar_popup(&args, map_msg) else {
+        return Space::new().into();
+    };
+    let dy = args.popup_y;
+    let dim_a = 0.12 * args.popup_progress.clamp(0.0, 1.0);
+    let dismiss_bg = mouse_area(
+        container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| {
+            container::Style {
+                background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, dim_a))),
+                ..Default::default()
+            }
+        }),
+    )
+    .on_press(map_msg(ViewAction::CloseBarPopup))
+    .on_right_press(map_msg(ViewAction::CloseBarPopup));
+
+    let anim_pop: Element<'a, M> = float(
+        container(pop).padding(iced::Padding {
+            top: 6.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        }),
+    )
+    .translate(move |_, _| Vector::new(0.0, dy))
+    .into();
+
+    container(stack![dismiss_bg, anim_pop])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .clip(true)
+        .into()
 }

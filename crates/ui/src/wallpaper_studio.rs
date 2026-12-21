@@ -82,6 +82,13 @@ impl WallpaperStudioState {
         self.progress = 0.0;
     }
 
+    pub fn notify_surface_ready(&mut self, now: Instant) {
+        if self.open_started.is_some() && self.close_started.is_none() {
+            self.open_started = Some(now);
+            self.progress = 0.0;
+        }
+    }
+
     pub fn start_close(&mut self) -> bool {
         if self.close_started.is_some() {
             return false;

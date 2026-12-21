@@ -142,6 +142,10 @@ impl PowerPhoneState {
         self.close_started.is_some()
     }
 
+    pub fn is_transitioning(&self) -> bool {
+        self.open_pending || self.open_started.is_some() || self.close_started.is_some()
+    }
+
     pub fn has_active_animation(&self) -> bool {
         self.open_pending
             || self.open_started.is_some()
@@ -152,6 +156,9 @@ impl PowerPhoneState {
 
     pub fn step_animations(&mut self, now: Instant) -> (bool, bool) {
         if self.open_pending && self.open_started.is_none() {
+            if now.saturating_duration_since(self.last_tick) < std::time::Duration::from_millis(120) {
+                return (false, false);
+            }
             self.open_pending = false;
             self.open_started = Some(now);
             self.last_tick = now;

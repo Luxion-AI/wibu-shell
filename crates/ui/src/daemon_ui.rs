@@ -34,7 +34,9 @@ use crate::screenshot::{
 };
 use crate::settings_studio::{SettingsMsg, SettingsStudioState};
 use crate::spectrum::{NUM_BARS, SpectrumState, live_spectrum_stream};
-use crate::sticker_ui::{BarPopup, BarViewArgs, OsdState, ViewAction, view_bar, view_osd};
+use crate::sticker_ui::{
+    BarPopup, BarViewArgs, OsdState, ViewAction, view_bar, view_bar_popup, view_osd,
+};
 use crate::wallpaper_studio::{WallStudioMsg, WallpaperStudioState};
 use crate::{handle_hub_key, handle_launcher_key, handle_power_key, run_desktop_cmd, run_power_action};
 use iced::futures::SinkExt;
@@ -50,7 +52,7 @@ use iced_layershell::reexport::{
 };
 use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 use iced_layershell::to_layer_message;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::process::Command;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -79,28 +81,22 @@ enum DaemonMsg {
     Noop,
     WindowOpened(Id),
     IpcRequest(Request),
-    AnimTick(Instant),
-    ScrimTick,
+    FrameTick(Instant),
+    FallbackTick,
     ClickOutside,
-    BarTick,
-    DockTick,
     DockClockTick(u64),
     ClipLoaded(Result<Vec<ClipEntry>, ()>),
     ClipStudio(ClipStudioMsg),
-    ClipStudioTick,
     ClipSnapshotLoaded(ClipboardSnapshot),
     WallStudio(WallStudioMsg),
-    WallStudioTick,
     WallpapersLoaded(WallpaperStudioSnapshot),
     Settings(SettingsMsg),
-    SettingsTick,
     SettingsCmdDone(String),
     SmartModeLoaded(SmartModeSnapshot),
     ConfigLoaded(ShellConfig),
     ClockTick,
     TranslateLoaded(String, Option<String>),
     NotifyTick,
-    PolkitTick,
     EqTick,
     SpectrumSample([f32; NUM_BARS]),
     MetricsTick,
@@ -163,23 +159,28 @@ struct WibuUiDaemon {
     wall_studio: WallpaperStudioState,
     settings_studio: SettingsStudioState,
     osd: OsdState,
-    // Persistent pre-warmed layer surface IDs (allocated once at boot -> zero swapchain stall!)
-    launcher_id: Id,
-    hub_id: Id,
-    power_id: Id,
-    mc_id: Id,
-    dock_id: Id,
-    notify_id: Id,
-    polkit_id: Id,
-    shot_id: Id,
-    shot_preview_id: Id,
-    clip_id: Id,
-    wall_id: Id,
-    settings_id: Id,
-    hud_id: Id,
-    osd_id: Id,
+    // Only Top Bar & Dock stay persistent (2 surfaces idle -> 7.5x fewer Vulkan presents!).
+    // All 14 on-demand overlays spawn via NewLayerShell at exact size and destroy via RemoveWindow.
     bar_id: Id,
-    ready: HashSet<Id>,
+    dock_id: Id,
+    bar_popup_id: Option<Id>,
+    launcher_id: Option<Id>,
+    hub_id: Option<Id>,
+    power_id: Option<Id>,
+    mc_id: Option<Id>,
+    notify_id: Option<Id>,
+    polkit_id: Option<Id>,
+    shot_id: Option<Id>,
+    shot_preview_id: Option<Id>,
+    clip_id: Option<Id>,
+    wall_id: Option<Id>,
+    settings_id: Option<Id>,
+    hud_id: Option<Id>,
+    osd_id: Option<Id>,
+    last_frame_step: Instant,
+    launcher_dirty: bool,
+    hub_dirty: bool,
+    power_dirty: bool,
     scrim_anim: ScrimAnim,
     launcher_vis: bool,
     hub_vis: bool,
@@ -252,6 +253,62 @@ fn top_region(w: i32, h: i32) -> ActionCallback {
             region.add(0, 0, w, h);
         }
     })
+}
+
+fn spawn_overlay(
+    size: (u32, u32),
+    anchor: Anchor,
+    margin: (i32, i32, i32, i32),
+    layer: Layer,
+    kbd: KeyboardInteractivity,
+    events_transparent: bool,
+) -> (Id, Task<DaemonMsg>) {
+    let id = Id::unique();
+    let task = Task::done(DaemonMsg::NewLayerShell {
+        settings: NewLayerShellSettings {
+            size: Some(size),
+            exclusive_zone: Some(-1),
+            anchor,
+            layer,
+            margin: Some(margin),
+            keyboard_interactivity: kbd,
+            output_option: OutputOption::Active,
+            events_transparent,
+            ..Default::default()
+        },
+        id,
+    });
+    (id, task)
+}
+
+fn close_overlay(slot: &mut Option<Id>) -> Task<DaemonMsg> {
+    if let Some(id) = slot.take() {
+        Task::done(DaemonMsg::RemoveWindow(id))
+    } else {
+        Task::none()
+    }
+}
+
+fn fetch_all_task() -> Task<DaemonMsg> {
+    Task::perform(
+        async {
+            tokio::task::spawn_blocking(fetch_all_sync)
+                .await
+                .unwrap_or_default()
+        },
+        |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
+    )
+}
+
+fn fetch_apps_task() -> Task<DaemonMsg> {
+    Task::perform(
+        async {
+            tokio::task::spawn_blocking(fetch_apps_sync)
+                .await
+                .unwrap_or_default()
+        },
+        DaemonMsg::AppsRefreshed,
+    )
 }
 
 fn park_surface(id: Id, exclusive_zone: i32, margin: Option<(i32, i32, i32, i32)>, interactive: bool) -> Task<DaemonMsg> {
@@ -347,26 +404,13 @@ impl WibuUiDaemon {
         let shot_preview = ShotPreviewState::new();
         let osd = OsdState::new();
 
-        let launcher_id = Id::unique();
-        let hub_id = Id::unique();
-        let power_id = Id::unique();
-        let mc_id = Id::unique();
         let dock_id = Id::unique();
-        let notify_id = Id::unique();
-        let polkit_id = Id::unique();
-        let shot_id = Id::unique();
-        let shot_preview_id = Id::unique();
-        let clip_id = Id::unique();
-        let wall_id = Id::unique();
-        let settings_id = Id::unique();
-        let hud_id = Id::unique();
-        let osd_id = Id::unique();
         let bar_id = Id::unique();
 
         let auto_bar = ui_cfg.auto_show_bar;
         let auto_dock = ui_cfg.auto_show_dock;
 
-        // Allocate all 11 layer surfaces ONCE on boot (parked on Layer::Background, except auto-shown Bar & auto-hide Dock)
+        // Allocate ONLY Top Bar & Dock on boot (2 surfaces instead of 15 -> 7.5x fewer Vulkan presents!).
         let mk_spawn = |id: Id,
                         size: (u32, u32),
                         anchor: Anchor,
@@ -390,12 +434,7 @@ impl WibuUiDaemon {
             })
         };
 
-        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
         let init_tasks = Task::batch([
-            mk_spawn(launcher_id, (1, 1), full_anchor, (0, 0, 0, 0), Layer::Background, -1, false),
-            mk_spawn(hub_id, (1, 1), full_anchor, (0, 0, 0, 0), Layer::Background, -1, false),
-            mk_spawn(power_id, (1, 1), full_anchor, (0, 0, 0, 0), Layer::Background, -1, false),
-            mk_spawn(mc_id, (1, 1), full_anchor, (0, 0, 0, 0), Layer::Background, -1, false),
             mk_spawn(
                 dock_id,
                 DOCK_SZ,
@@ -405,63 +444,6 @@ impl WibuUiDaemon {
                 0,
                 false,
             ),
-            mk_spawn(notify_id, (1, 1), Anchor::Top | Anchor::Right, (64, 14, 0, 0), Layer::Background, -1, false),
-            mk_spawn(polkit_id, (1, 1), Anchor::empty(), (0, 0, 0, 0), Layer::Background, -1, false),
-            mk_spawn(
-                shot_id,
-                (1, 1),
-                full_anchor,
-                (0, 0, 0, 0),
-                Layer::Background,
-                -1,
-                false,
-            ),
-            mk_spawn(
-                shot_preview_id,
-                (1, 1),
-                Anchor::Bottom | Anchor::Right,
-                (0, 18, 18, 0),
-                Layer::Background,
-                -1,
-                false,
-            ),
-            mk_spawn(
-                clip_id,
-                (1, 1),
-                full_anchor,
-                (0, 0, 0, 0),
-                Layer::Background,
-                -1,
-                false,
-            ),
-            mk_spawn(
-                wall_id,
-                (1, 1),
-                full_anchor,
-                (0, 0, 0, 0),
-                Layer::Background,
-                -1,
-                false,
-            ),
-            mk_spawn(
-                settings_id,
-                (1, 1),
-                full_anchor,
-                (0, 0, 0, 0),
-                Layer::Background,
-                -1,
-                false,
-            ),
-            mk_spawn(
-                hud_id,
-                (1, 1),
-                Anchor::Top | Anchor::Right,
-                (64, 16, 0, 0),
-                Layer::Background,
-                -1,
-                true,
-            ),
-            mk_spawn(osd_id, (1, 1), Anchor::Top, (0, 0, 0, 0), Layer::Background, -1, true),
             mk_spawn(
                 bar_id,
                 BAR_SZ,
@@ -510,22 +492,26 @@ impl WibuUiDaemon {
                 wall_studio: WallpaperStudioState::new(),
                 settings_studio: SettingsStudioState::new(),
                 osd,
-                launcher_id,
-                hub_id,
-                power_id,
-                mc_id,
-                dock_id,
-                notify_id,
-                polkit_id,
-                shot_id,
-                shot_preview_id,
-                clip_id,
-                wall_id,
-                settings_id,
-                hud_id,
-                osd_id,
                 bar_id,
-                ready: HashSet::new(),
+                dock_id,
+                bar_popup_id: None,
+                launcher_id: None,
+                hub_id: None,
+                power_id: None,
+                mc_id: None,
+                notify_id: None,
+                polkit_id: None,
+                shot_id: None,
+                shot_preview_id: None,
+                clip_id: None,
+                wall_id: None,
+                settings_id: None,
+                hud_id: None,
+                osd_id: None,
+                last_frame_step: Instant::now() - Duration::from_secs(1),
+                launcher_dirty: false,
+                hub_dirty: false,
+                power_dirty: false,
                 scrim_anim: ScrimAnim::new(0.14),
                 launcher_vis: false,
                 hub_vis: false,
@@ -582,21 +568,41 @@ impl WibuUiDaemon {
     }
 
     fn is_visible(&self, id: Id) -> bool {
-        (id == self.launcher_id && self.launcher_vis)
-            || (id == self.hub_id && self.hub_vis)
-            || (id == self.power_id && self.power_vis)
-            || (id == self.mc_id && self.mc_vis)
+        (self.launcher_id == Some(id) && self.launcher_vis)
+            || (self.hub_id == Some(id) && self.hub_vis)
+            || (self.power_id == Some(id) && self.power_vis)
+            || (self.mc_id == Some(id) && self.mc_vis)
             || (id == self.dock_id && self.dock_vis)
-            || (id == self.notify_id && self.notify_vis)
-            || (id == self.polkit_id && self.polkit_vis)
-            || (id == self.shot_id && self.shot_vis)
-            || (id == self.shot_preview_id && self.shot_preview_vis)
-            || (id == self.clip_id && self.clip_vis)
-            || (id == self.wall_id && self.wall_vis)
-            || (id == self.settings_id && self.settings_vis)
-            || (id == self.hud_id && self.hud_vis)
-            || (id == self.osd_id && self.osd_vis)
+            || (self.notify_id == Some(id) && self.notify_vis)
+            || (self.polkit_id == Some(id) && self.polkit_vis)
+            || (self.shot_id == Some(id) && self.shot_vis)
+            || (self.shot_preview_id == Some(id) && self.shot_preview_vis)
+            || (self.clip_id == Some(id) && self.clip_vis)
+            || (self.wall_id == Some(id) && self.wall_vis)
+            || (self.settings_id == Some(id) && self.settings_vis)
+            || (self.hud_id == Some(id) && self.hud_vis)
+            || (self.osd_id == Some(id) && self.osd_vis)
+            || (self.bar_popup_id == Some(id) && self.bar_popup_anim.is_active())
             || (id == self.bar_id && self.bar_vis)
+    }
+
+    fn has_any_active_anim(&self) -> bool {
+        (self.launcher_vis && self.launcher.has_active_animation())
+            || (self.hub_vis && self.hub.has_active_animation())
+            || (self.power_vis && self.power.has_active_animation())
+            || (self.mc_vis && self.mc.has_active_animation())
+            || (self.osd_vis && self.osd.has_active_animation())
+            || self.scrim_anim.is_animating()
+            || self.bar_open_started.is_some()
+            || self.bar_close_started.is_some()
+            || self.bar_popup_anim.is_animating()
+            || (self.dock_vis && self.dock.has_active_animation())
+            || (self.notify_vis && self.notify.has_active_animation())
+            || (self.polkit_vis && self.polkit.has_active_animation())
+            || (self.clip_vis && self.clip_studio.has_active_anim())
+            || (self.wall_vis && self.wall_studio.has_active_anim())
+            || (self.settings_vis && self.settings_studio.has_active_anim())
+            || (self.shot_preview_vis && self.shot_preview.has_active_animation())
     }
 
     fn subscription(&self) -> Subscription<DaemonMsg> {
@@ -604,12 +610,9 @@ impl WibuUiDaemon {
             Subscription::run(ui_ipc_stream),
             Subscription::run(niri_event_stream),
             Subscription::run(theme_watch_stream),
+            iced::window::open_events().map(DaemonMsg::WindowOpened),
             iced::time::every(Duration::from_secs(900)).map(|_| DaemonMsg::RefreshWeather),
         ];
-
-        if self.ready.len() < 15 {
-            subs.push(iced::window::open_events().map(DaemonMsg::WindowOpened));
-        }
 
         let has_interactive = self.launcher_vis
             || self.hub_vis
@@ -626,25 +629,13 @@ impl WibuUiDaemon {
             subs.push(iced::event::listen().map(DaemonMsg::IcedEvent));
         }
 
-        let any_anim = (self.launcher_vis && self.launcher.has_active_animation())
-            || (self.hub_vis && self.hub.has_active_animation())
-            || (self.power_vis && self.power.has_active_animation())
-            || (self.mc_vis && self.mc.has_active_animation())
-            || (self.osd_vis && self.osd.has_active_animation());
-
-        if any_anim {
-            subs.push(iced::window::frames().map(DaemonMsg::AnimTick));
-            // Compositor-independent fallback tick ensures smooth open/close even over fullscreen windows.
-            subs.push(
-                iced::time::every(Duration::from_millis(12))
-                    .map(|_| DaemonMsg::AnimTick(Instant::now())),
-            );
+        // Single unified native VSync animation loop (exact 144 Hz / 60 Hz display refresh, zero judder!).
+        if self.has_any_active_anim() {
+            subs.push(iced::window::frames().map(DaemonMsg::FrameTick));
+            // Passive safety fallback ONLY if compositor pauses frame callbacks while occluded (never interferes with VSync).
+            subs.push(iced::time::every(Duration::from_millis(33)).map(|_| DaemonMsg::FallbackTick));
         } else if self.launcher_vis {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| DaemonMsg::MetricsTick));
-        }
-
-        if self.scrim_anim.is_animating() {
-            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::ScrimTick));
         }
 
         if self.mc_vis {
@@ -654,17 +645,6 @@ impl WibuUiDaemon {
             }
         }
 
-        // Use a compositor-independent 16ms timer for Bar open/close + popup open/switch/close.
-        if self.bar_open_started.is_some()
-            || self.bar_close_started.is_some()
-            || self.bar_popup_anim.is_animating()
-        {
-            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::BarTick));
-        }
-
-        if self.dock_vis && self.dock.has_active_animation() {
-            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::DockTick));
-        }
         if self.dock.timer.any_running() {
             if self.dock.timer.sw_running {
                 subs.push(
@@ -678,15 +658,8 @@ impl WibuUiDaemon {
                 );
             }
         }
-        if self.notify_vis {
-            if self.notify.has_active_animation() {
-                subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::NotifyTick));
-            } else if self.notify.has_pending_toasts() {
-                subs.push(iced::time::every(Duration::from_millis(250)).map(|_| DaemonMsg::NotifyTick));
-            }
-        }
-        if self.polkit_vis && self.polkit.has_active_animation() {
-            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::PolkitTick));
+        if self.notify_vis && !self.notify.has_active_animation() && self.notify.has_pending_toasts() {
+            subs.push(iced::time::every(Duration::from_millis(250)).map(|_| DaemonMsg::NotifyTick));
         }
         // Live PipeWire FFT spectrum runs ONLY while Now Playing popup is open AND audio is playing (0% idle CPU!)
         if self.bar_vis
@@ -697,28 +670,13 @@ impl WibuUiDaemon {
             subs.push(Subscription::run(live_spectrum_stream).map(DaemonMsg::SpectrumSample));
         }
 
-        if self.clip_vis && self.clip_studio.has_active_anim() {
-            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::ClipStudioTick));
-        }
-        if self.wall_vis && self.wall_studio.has_active_anim() {
-            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::WallStudioTick));
-        }
-        if self.settings_vis && self.settings_studio.has_active_anim() {
-            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::SettingsTick));
-        }
         if self.bar_vis && self.shell_cfg.clock_seconds {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| DaemonMsg::ClockTick));
         }
-        if self.shot_preview_vis {
-            if self.shot_preview.has_active_animation() {
-                subs.push(
-                    iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::ShotPreviewTick),
-                );
-            } else {
-                subs.push(
-                    iced::time::every(Duration::from_millis(250)).map(|_| DaemonMsg::ShotPreviewTick),
-                );
-            }
+        if self.shot_preview_vis && !self.shot_preview.has_active_animation() {
+            subs.push(
+                iced::time::every(Duration::from_millis(250)).map(|_| DaemonMsg::ShotPreviewTick),
+            );
         }
 
         if self.hub_vis || self.bar_vis || self.dock_vis || self.hud_vis {
@@ -921,103 +879,57 @@ impl WibuUiDaemon {
         }
     }
 
-    fn shrink_bar_to_strip(&self) -> Task<DaemonMsg> {
-        Task::batch([
-            Task::done(DaemonMsg::LayerChange {
-                id: self.bar_id,
-                layer: Layer::Top,
-            }),
-            Task::done(DaemonMsg::KeyboardInteractivityChange {
-                id: self.bar_id,
-                keyboard_interactivity: KeyboardInteractivity::None,
-            }),
-            Task::done(DaemonMsg::SizeChange {
-                id: self.bar_id,
-                size: BAR_SZ,
-            }),
-            Task::done(DaemonMsg::SetInputRegion {
-                id: self.bar_id,
-                callback: full_region(BAR_SZ.0 as i32, BAR_SZ.1 as i32),
-            }),
-        ])
+    fn shrink_bar_to_strip(&mut self) -> Task<DaemonMsg> {
+        close_overlay(&mut self.bar_popup_id)
     }
 
-    fn expand_bar_for_popup(&self) -> Task<DaemonMsg> {
-        Task::batch([
-            Task::done(DaemonMsg::LayerChange {
-                id: self.bar_id,
-                layer: Layer::Overlay,
-            }),
-            Task::done(DaemonMsg::KeyboardInteractivityChange {
-                id: self.bar_id,
-                keyboard_interactivity: KeyboardInteractivity::OnDemand,
-            }),
-            Task::done(DaemonMsg::SizeChange {
-                id: self.bar_id,
-                size: (BAR_SZ.0, BAR_POPUP_H),
-            }),
-            Task::done(DaemonMsg::SetInputRegion {
-                id: self.bar_id,
-                callback: full_region(BAR_SZ.0 as i32, BAR_POPUP_H as i32),
-            }),
-        ])
+    fn expand_bar_for_popup(&mut self) -> Task<DaemonMsg> {
+        if self.bar_popup_id.is_some() {
+            return Task::none();
+        }
+        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+        let (id, task) = spawn_overlay(
+            (BAR_SZ.0, BAR_POPUP_H.saturating_sub(56)),
+            full_anchor,
+            (60, 0, 0, 0),
+            Layer::Overlay,
+            KeyboardInteractivity::OnDemand,
+            false,
+        );
+        self.bar_popup_id = Some(id);
+        task
     }
 
     fn hide_launcher(&mut self) -> Task<DaemonMsg> {
         self.launcher_vis = false;
+        self.launcher_dirty = false;
         self.launcher.frame_pixels = std::sync::Arc::new(Vec::new());
         self.launcher_cache.clear();
-        Task::batch([
-            Task::done(DaemonMsg::SizeChange {
-                id: self.launcher_id,
-                size: (1, 1),
-            }),
-            park_surface(self.launcher_id, -1, Some((0, 0, 0, 0)), true),
-            self.sync_scrim(),
-        ])
+        Task::batch([close_overlay(&mut self.launcher_id), self.sync_scrim()])
     }
 
     fn hide_hub(&mut self) -> Task<DaemonMsg> {
         self.hub_vis = false;
+        self.hub_dirty = false;
         self.hub.frame_pixels = std::sync::Arc::new(Vec::new());
         self.hub_cache.clear();
-        Task::batch([
-            Task::done(DaemonMsg::SizeChange {
-                id: self.hub_id,
-                size: (1, 1),
-            }),
-            park_surface(self.hub_id, -1, Some((0, 0, 0, 0)), true),
-            self.sync_scrim(),
-        ])
+        Task::batch([close_overlay(&mut self.hub_id), self.sync_scrim()])
     }
 
     fn hide_power(&mut self) -> Task<DaemonMsg> {
         self.power_vis = false;
+        self.power_dirty = false;
         self.power_opened_at = None;
         self.power.frame_pixels = std::sync::Arc::new(Vec::new());
         self.power_cache.clear();
-        Task::batch([
-            Task::done(DaemonMsg::SizeChange {
-                id: self.power_id,
-                size: (1, 1),
-            }),
-            park_surface(self.power_id, -1, Some((0, 0, 0, 0)), true),
-            self.sync_scrim(),
-        ])
+        Task::batch([close_overlay(&mut self.power_id), self.sync_scrim()])
     }
 
     fn hide_mc(&mut self) -> Task<DaemonMsg> {
         self.mc_vis = false;
         self.mc.ws_connected = false;
         self.mc_cache.clear();
-        Task::batch([
-            Task::done(DaemonMsg::SizeChange {
-                id: self.mc_id,
-                size: (1, 1),
-            }),
-            park_surface(self.mc_id, -1, Some((0, 0, 0, 0)), true),
-            self.sync_scrim(),
-        ])
+        Task::batch([close_overlay(&mut self.mc_id), self.sync_scrim()])
     }
 
     fn hide_dock(&mut self) -> Task<DaemonMsg> {
@@ -1082,49 +994,25 @@ impl WibuUiDaemon {
     fn hide_notify(&mut self) -> Task<DaemonMsg> {
         self.notify_vis = false;
         self.notify_region_h = 0;
-        Task::batch([
-            Task::done(DaemonMsg::SizeChange {
-                id: self.notify_id,
-                size: (1, 1),
-            }),
-            park_surface(self.notify_id, -1, Some((64, 14, 0, 0)), true),
-        ])
+        close_overlay(&mut self.notify_id)
     }
 
     fn hide_polkit(&mut self) -> Task<DaemonMsg> {
         self.polkit_vis = false;
         self.polkit.set_prompt(None);
-        Task::batch([
-            Task::done(DaemonMsg::SizeChange {
-                id: self.polkit_id,
-                size: (1, 1),
-            }),
-            park_surface(self.polkit_id, -1, Some((0, 0, 0, 0)), true),
-        ])
+        close_overlay(&mut self.polkit_id)
     }
 
     fn hide_shot(&mut self) -> Task<DaemonMsg> {
         self.shot_vis = false;
         self.shot.clear();
-        Task::batch([
-            Task::done(DaemonMsg::SizeChange {
-                id: self.shot_id,
-                size: (1, 1),
-            }),
-            park_surface(self.shot_id, -1, Some((0, 0, 0, 0)), true),
-        ])
+        close_overlay(&mut self.shot_id)
     }
 
     fn hide_clipboard(&mut self) -> Task<DaemonMsg> {
         self.clip_vis = false;
         self.clip_studio.free_thumbs();
-        Task::batch([
-            Task::done(DaemonMsg::SizeChange {
-                id: self.clip_id,
-                size: (1, 1),
-            }),
-            park_surface(self.clip_id, -1, Some((0, 0, 0, 0)), true),
-        ])
+        close_overlay(&mut self.clip_id)
     }
 
     fn fetch_clipboard_studio_task() -> Task<DaemonMsg> {
@@ -1151,15 +1039,16 @@ impl WibuUiDaemon {
         let close_others = self.close_competing_overlays("clipboard");
         self.clip_vis = true;
         self.clip_studio.start_open();
-        let show = show_surface(
-            self.clip_id,
+        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+        let (id, show) = spawn_overlay(
+            SCRIM_SZ,
+            full_anchor,
+            (0, 0, 0, 0),
             Layer::Overlay,
             KeyboardInteractivity::Exclusive,
-            SCRIM_SZ,
-            -1,
-            (0, 0, 0, 0),
-            true,
+            false,
         );
+        self.clip_id = Some(id);
         Task::batch([
             close_others,
             show,
@@ -1171,13 +1060,7 @@ impl WibuUiDaemon {
     fn hide_wallpapers(&mut self) -> Task<DaemonMsg> {
         self.wall_vis = false;
         self.wall_studio.free_thumbs();
-        Task::batch([
-            Task::done(DaemonMsg::SizeChange {
-                id: self.wall_id,
-                size: (1, 1),
-            }),
-            park_surface(self.wall_id, -1, Some((0, 0, 0, 0)), true),
-        ])
+        close_overlay(&mut self.wall_id)
     }
 
     fn fetch_wallpapers_task() -> Task<DaemonMsg> {
@@ -1205,27 +1088,22 @@ impl WibuUiDaemon {
         self.wall_vis = true;
         self.wall_studio.busy = true;
         self.wall_studio.start_open();
-        let show = show_surface(
-            self.wall_id,
+        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+        let (id, show) = spawn_overlay(
+            SCRIM_SZ,
+            full_anchor,
+            (0, 0, 0, 0),
             Layer::Overlay,
             KeyboardInteractivity::OnDemand,
-            SCRIM_SZ,
-            -1,
-            (0, 0, 0, 0),
-            true,
+            false,
         );
+        self.wall_id = Some(id);
         Task::batch([close_others, show, Self::fetch_wallpapers_task()])
     }
 
     fn hide_settings(&mut self) -> Task<DaemonMsg> {
         self.settings_vis = false;
-        Task::batch([
-            Task::done(DaemonMsg::SizeChange {
-                id: self.settings_id,
-                size: (1, 1),
-            }),
-            park_surface(self.settings_id, -1, Some((0, 0, 0, 0)), true),
-        ])
+        close_overlay(&mut self.settings_id)
     }
 
     fn fetch_config_task() -> Task<DaemonMsg> {
@@ -1301,15 +1179,16 @@ impl WibuUiDaemon {
         self.settings_vis = true;
         self.settings_studio.config = self.shell_cfg.clone();
         self.settings_studio.start_open();
-        let show = show_surface(
-            self.settings_id,
+        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+        let (id, show) = spawn_overlay(
+            SCRIM_SZ,
+            full_anchor,
+            (0, 0, 0, 0),
             Layer::Overlay,
             KeyboardInteractivity::OnDemand,
-            SCRIM_SZ,
-            -1,
-            (0, 0, 0, 0),
-            true,
+            false,
         );
+        self.settings_id = Some(id);
         Task::batch([
             close_others,
             show,
@@ -1324,24 +1203,18 @@ impl WibuUiDaemon {
         }
         self.hud_vis = visible;
         if visible {
-            let show = show_surface(
-                self.hud_id,
+            let (id, show) = spawn_overlay(
+                HUD_SZ,
+                Anchor::Top | Anchor::Right,
+                (64, 16, 0, 0),
                 Layer::Overlay,
                 KeyboardInteractivity::None,
-                HUD_SZ,
-                -1,
-                (64, 16, 0, 0),
-                false,
+                true,
             );
+            self.hud_id = Some(id);
             Task::batch([show, self.refresh_extras_task(), Self::fetch_smart_modes_task()])
         } else {
-            Task::batch([
-                Task::done(DaemonMsg::SizeChange {
-                    id: self.hud_id,
-                    size: (1, 1),
-                }),
-                park_surface(self.hud_id, -1, Some((64, 16, 0, 0)), false),
-            ])
+            close_overlay(&mut self.hud_id)
         }
     }
 
@@ -1358,13 +1231,7 @@ impl WibuUiDaemon {
     fn hide_shot_preview(&mut self) -> Task<DaemonMsg> {
         self.shot_preview_vis = false;
         self.shot_preview.hide_instant();
-        Task::batch([
-            Task::done(DaemonMsg::SizeChange {
-                id: self.shot_preview_id,
-                size: (1, 1),
-            }),
-            park_surface(self.shot_preview_id, -1, Some((0, 18, 18, 0)), true),
-        ])
+        close_overlay(&mut self.shot_preview_id)
     }
 
     fn run_shot_action(&mut self, action: ShotAction) -> Task<DaemonMsg> {
@@ -1444,13 +1311,7 @@ impl WibuUiDaemon {
     fn hide_osd(&mut self) -> Task<DaemonMsg> {
         self.osd_vis = false;
         self.osd_cache.clear();
-        Task::batch([
-            Task::done(DaemonMsg::SizeChange {
-                id: self.osd_id,
-                size: (1, 1),
-            }),
-            park_surface(self.osd_id, -1, Some((0, 0, 0, 0)), false),
-        ])
+        close_overlay(&mut self.osd_id)
     }
 
     fn refresh_active_icon(&mut self) {
@@ -1485,10 +1346,7 @@ impl WibuUiDaemon {
         self.bar_close_started = None;
         self.bar_margin_top = BAR_HIDDEN_TOP;
         Task::batch([
-            Task::done(DaemonMsg::SizeChange {
-                id: self.bar_id,
-                size: BAR_SZ,
-            }),
+            close_overlay(&mut self.bar_popup_id),
             park_surface(self.bar_id, 0, Some((BAR_HIDDEN_TOP, 0, 0, 0)), true),
         ])
     }
@@ -1646,31 +1504,237 @@ impl WibuUiDaemon {
         Task::none()
     }
 
+    fn step_all_animations(&mut self, now: Instant) -> Task<DaemonMsg> {
+        // Deduplicate multi-surface RedrawRequested events arriving in the same compositor cycle
+        // so 2-3 open windows advance animations EXACTLY ONCE per native VSync refresh (144Hz/60Hz).
+        if now.saturating_duration_since(self.last_frame_step) < Duration::from_millis(3) {
+            return Task::none();
+        }
+        self.last_frame_step = now;
+
+        let mut tasks = Vec::new();
+        if self.launcher_vis && self.launcher.has_active_animation() {
+            let was_trans = self.launcher.is_transitioning();
+            let res = self.launcher.step_animations(now, &self.palette);
+            if res.changed_chassis {
+                self.launcher_cache.clear();
+            }
+            if res.finished_close {
+                tasks.push(self.hide_launcher());
+            } else if was_trans && !self.launcher.is_transitioning() && self.launcher_dirty {
+                self.launcher_dirty = false;
+                self.launcher.redraw_screen(&self.palette);
+            }
+        }
+        if self.hub_vis && self.hub.has_active_animation() {
+            let was_trans = self.hub.is_transitioning();
+            let (changed, finished) = self.hub.step_animations(now);
+            if changed {
+                self.hub_cache.clear();
+            }
+            if finished {
+                tasks.push(self.hide_hub());
+            } else if was_trans && !self.hub.is_transitioning() && self.hub_dirty {
+                self.hub_dirty = false;
+                self.redraw_hub();
+            }
+        }
+        if self.power_vis && self.power.has_active_animation() {
+            let was_trans = self.power.is_transitioning();
+            let (changed, finished) = self.power.step_animations(now);
+            if changed {
+                self.power_cache.clear();
+            }
+            if finished {
+                tasks.push(self.hide_power());
+            } else if was_trans && !self.power.is_transitioning() && self.power_dirty {
+                self.power_dirty = false;
+                self.power.redraw(&self.palette, &self.laptop);
+            }
+        }
+        if self.mc_vis && self.mc.has_active_animation() {
+            let was_direct = self.mc.is_direct();
+            let (changed, finished) = self.mc.step_animations(now, &self.palette);
+            if changed {
+                self.mc_cache.clear();
+            }
+            if finished {
+                tasks.push(self.hide_mc());
+            } else if was_direct
+                && self.mc.is_flat_ready()
+                && self.mc.auto_scroll
+                && self.mc.tab == crate::mc_tablet::McTab::Console
+            {
+                tasks.push(McTabletState::scroll_console_to_bottom());
+            }
+        }
+        if self.osd_vis && self.osd.has_active_animation() {
+            let (changed, finished) = self.osd.step_animations(now);
+            if changed {
+                self.osd_cache.clear();
+            }
+            if finished {
+                tasks.push(self.hide_osd());
+            }
+        }
+        if self.scrim_anim.is_animating() {
+            let _ = self.scrim_anim.tick(now);
+        }
+        if let Some(t0) = self.bar_open_started {
+            let t = (now.saturating_duration_since(t0).as_secs_f32() / BAR_OPEN_SECS).clamp(0.0, 1.0);
+            let k = ease_out_back(t, 0.95);
+            let top = (BAR_HIDDEN_TOP as f32 + k * ((BAR_ACTIVE_TOP - BAR_HIDDEN_TOP) as f32)).round() as i32;
+            if top != self.bar_margin_top {
+                self.bar_margin_top = top;
+                tasks.push(Task::done(DaemonMsg::MarginChange {
+                    id: self.bar_id,
+                    margin: (top, 0, 0, 0),
+                }));
+            }
+            if t >= 1.0 {
+                self.bar_open_started = None;
+                self.bar_margin_top = BAR_ACTIVE_TOP;
+                tasks.push(Task::done(DaemonMsg::MarginChange {
+                    id: self.bar_id,
+                    margin: (BAR_ACTIVE_TOP, 0, 0, 0),
+                }));
+            }
+        } else if let Some(t0) = self.bar_close_started {
+            let t = (now.saturating_duration_since(t0).as_secs_f32() / BAR_CLOSE_SECS).clamp(0.0, 1.0);
+            let k = ease_in_cubic(t);
+            let top = (BAR_ACTIVE_TOP as f32 + k * ((BAR_HIDDEN_TOP - BAR_ACTIVE_TOP) as f32)).round() as i32;
+            if top != self.bar_margin_top {
+                self.bar_margin_top = top;
+                tasks.push(Task::done(DaemonMsg::MarginChange {
+                    id: self.bar_id,
+                    margin: (top, 0, 0, 0),
+                }));
+            }
+            if t >= 1.0 {
+                tasks.push(self.hide_bar());
+            }
+        }
+        if self.bar_popup_anim.is_animating() {
+            let pop_res = self.bar_popup_anim.tick(now);
+            if let Some(opened) = pop_res.just_opened {
+                tasks.push(self.fetch_bar_popup_data(opened));
+            }
+            if pop_res.just_closed {
+                tasks.push(self.shrink_bar_to_strip());
+            }
+        }
+        if self.dock_vis && self.dock.has_active_animation() {
+            let out = self.dock.step_animation(now);
+            if out.popup_just_opened == Some(DockPopup::Clipboard) {
+                tasks.push(Self::fetch_cliphist_task());
+            }
+            if out.popup_just_closed {
+                tasks.push(self.sync_dock_popup_surface());
+            }
+            if out.sank_to_hidden && self.dock_input_full {
+                self.dock_input_full = false;
+                let sz = self.dock.surface_size();
+                tasks.push(Task::done(DaemonMsg::SetInputRegion {
+                    id: self.dock_id,
+                    callback: bottom_strip_region(sz.0 as i32, sz.1 as i32, DOCK_HOT_STRIP_H),
+                }));
+            }
+        }
+        if self.notify_vis && self.notify.has_active_animation() {
+            let (_changed, empty) = self.notify.tick(now);
+            if empty {
+                tasks.push(self.hide_notify());
+            } else {
+                let h = self.notify.used_height();
+                if h != self.notify_region_h {
+                    self.notify_region_h = h;
+                    if let Some(nid) = self.notify_id {
+                        tasks.push(Task::done(DaemonMsg::SetInputRegion {
+                            id: nid,
+                            callback: top_region(NOTIFY_SZ.0 as i32, h),
+                        }));
+                    }
+                }
+            }
+        }
+        if self.polkit_vis && self.polkit.has_active_animation() && self.polkit.step_animation(now) {
+            tasks.push(self.hide_polkit());
+        }
+        if self.clip_vis && self.clip_studio.has_active_anim() && self.clip_studio.step_anim(now) {
+            tasks.push(self.hide_clipboard());
+        }
+        if self.wall_vis && self.wall_studio.has_active_anim() && self.wall_studio.step_anim(now) {
+            tasks.push(self.hide_wallpapers());
+        }
+        if self.settings_vis
+            && self.settings_studio.has_active_anim()
+            && self.settings_studio.step_anim(now)
+        {
+            tasks.push(self.hide_settings());
+        }
+        if self.shot_preview_vis
+            && self.shot_preview.has_active_animation()
+            && self.shot_preview.tick(now)
+        {
+            tasks.push(self.hide_shot_preview());
+        }
+        Task::batch(tasks)
+    }
+
     fn update(&mut self, message: DaemonMsg) -> Task<DaemonMsg> {
         match message {
             DaemonMsg::Noop => Task::none(),
             DaemonMsg::WindowOpened(id) => {
-                self.ready.insert(id);
                 let now = Instant::now();
-                if id == self.launcher_id && self.launcher_vis {
+                if self.launcher_id == Some(id) && self.launcher_vis {
                     self.launcher.notify_surface_ready(now);
+                    self.launcher_cache.clear();
                     return Task::none();
                 }
-                if id == self.hub_id && self.hub_vis {
+                if self.hub_id == Some(id) && self.hub_vis {
                     self.hub.notify_surface_ready(now);
+                    self.hub_cache.clear();
                     return Task::none();
                 }
-                if id == self.power_id && self.power_vis {
+                if self.power_id == Some(id) && self.power_vis {
                     self.power.notify_surface_ready(now);
+                    self.power_cache.clear();
                     return Task::none();
                 }
-                if id == self.mc_id && self.mc_vis {
+                if self.mc_id == Some(id) && self.mc_vis {
                     self.mc.notify_surface_ready(now);
+                    self.mc_cache.clear();
                     return Task::none();
                 }
-                if id == self.osd_id && self.osd_vis {
+                if self.osd_id == Some(id) && self.osd_vis {
                     self.osd.notify_surface_ready(now);
+                    self.osd_cache.clear();
                     return Task::none();
+                }
+                if self.clip_id == Some(id) && self.clip_vis {
+                    self.clip_studio.notify_surface_ready(now);
+                    return focus(WidgetId::new(CLIP_SEARCH_ID));
+                }
+                if self.wall_id == Some(id) && self.wall_vis {
+                    self.wall_studio.notify_surface_ready(now);
+                    return Task::none();
+                }
+                if self.settings_id == Some(id) && self.settings_vis {
+                    self.settings_studio.notify_surface_ready(now);
+                    return Task::none();
+                }
+                if self.bar_popup_id == Some(id) {
+                    self.bar_popup_anim.reset_open_clock(now);
+                    return Task::none();
+                }
+                if self.polkit_id == Some(id) && self.polkit_vis {
+                    return PolkitUiState::focus_input();
+                }
+                if self.notify_id == Some(id) && self.notify_vis {
+                    return Task::done(DaemonMsg::SetInputRegion {
+                        id,
+                        callback: top_region(NOTIFY_SZ.0 as i32, self.notify_region_h),
+                    });
                 }
                 if id == self.dock_id && self.dock_vis && self.dock.hidden {
                     self.dock_input_full = false;
@@ -1680,15 +1744,11 @@ impl WibuUiDaemon {
                         callback: bottom_strip_region(sz.0 as i32, sz.1 as i32, DOCK_HOT_STRIP_H),
                     });
                 }
-                // Make freshly booted hidden surfaces immediately click-through while parked
                 if !self.is_visible(id) {
-                    let interactive = id != self.osd_id && id != self.hud_id;
-                    if interactive {
-                        return Task::done(DaemonMsg::SetInputRegion {
-                            id,
-                            callback: empty_region(),
-                        });
-                    }
+                    return Task::done(DaemonMsg::SetInputRegion {
+                        id,
+                        callback: empty_region(),
+                    });
                 }
                 Task::none()
             }
@@ -1704,36 +1764,31 @@ impl WibuUiDaemon {
                         }
                         let close_others = self.close_competing_overlays("launcher");
                         self.launcher_vis = true;
+                        self.launcher_dirty = false;
                         self.launcher.niri = self.niri.clone();
                         self.launcher.clips = self.clip_studio.snapshot.items.clone();
                         self.launcher.tr_cache = None;
                         self.launcher.tr_loading = false;
-                        let ready = self.ready.contains(&self.launcher_id);
-                        self.launcher.start_open_animation(&self.palette, ready);
+                        self.launcher.start_open_animation(&self.palette, false);
                         self.launcher_cache.clear();
                         let scrim = self.sync_scrim();
-                        let show = show_surface(
-                            self.launcher_id,
+                        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+                        let (id, show) = spawn_overlay(
+                            SCRIM_SZ,
+                            full_anchor,
+                            (0, 0, 0, 0),
                             Layer::Overlay,
                             KeyboardInteractivity::Exclusive,
-                            SCRIM_SZ,
-                            -1,
-                            (0, 0, 0, 0),
-                            true,
+                            false,
                         );
-                        let refresh_data = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
-                            DaemonMsg::DataLoaded(p, l, n)
-                        });
-                        let refresh_apps =
-                            Task::perform(async { fetch_apps_sync() }, DaemonMsg::AppsRefreshed);
-                        let refresh_clips = Self::fetch_clipboard_studio_task();
+                        self.launcher_id = Some(id);
                         Task::batch([
                             close_others,
                             scrim,
                             show,
-                            refresh_data,
-                            refresh_apps,
-                            refresh_clips,
+                            fetch_all_task(),
+                            fetch_apps_task(),
+                            Self::fetch_clipboard_studio_task(),
                         ])
                     }
                     "control" | "hub" | "phone" => {
@@ -1758,7 +1813,7 @@ impl WibuUiDaemon {
                         }
                         let close_others = self.close_competing_overlays("hub");
                         self.hub_vis = true;
-                        let ready = self.ready.contains(&self.hub_id);
+                        self.hub_dirty = false;
                         self.hub.start_open_animation(
                             HubData {
                                 palette: &self.palette,
@@ -1769,27 +1824,25 @@ impl WibuUiDaemon {
                                 sysctl: &self.sysctl,
                                 notifs: &self.notify.snapshot,
                             },
-                            ready,
+                            false,
                         );
                         self.hub_cache.clear();
                         let scrim = self.sync_scrim();
-                        let show = show_surface(
-                            self.hub_id,
+                        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+                        let (id, show) = spawn_overlay(
+                            SCRIM_SZ,
+                            full_anchor,
+                            (0, 0, 0, 0),
                             Layer::Overlay,
                             KeyboardInteractivity::OnDemand,
-                            SCRIM_SZ,
-                            -1,
-                            (0, 0, 0, 0),
-                            true,
+                            false,
                         );
-                        let refresh = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
-                            DaemonMsg::DataLoaded(p, l, n)
-                        });
+                        self.hub_id = Some(id);
                         Task::batch([
                             close_others,
                             scrim,
                             show,
-                            refresh,
+                            fetch_all_task(),
                             self.refresh_extras_task(),
                             Self::fetch_audio_task(),
                             Self::fetch_sysctl_task(),
@@ -1811,24 +1864,22 @@ impl WibuUiDaemon {
                         }
                         let close_others = self.close_competing_overlays("power");
                         self.power_vis = true;
+                        self.power_dirty = false;
                         self.power_opened_at = Some(Instant::now());
-                        let ready = self.ready.contains(&self.power_id);
-                        self.power.start_open_animation(&self.palette, &self.laptop, ready);
+                        self.power.start_open_animation(&self.palette, &self.laptop, false);
                         self.power_cache.clear();
                         let scrim = self.sync_scrim();
-                        let show = show_surface(
-                            self.power_id,
+                        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+                        let (id, show) = spawn_overlay(
+                            SCRIM_SZ,
+                            full_anchor,
+                            (0, 0, 0, 0),
                             Layer::Overlay,
                             KeyboardInteractivity::Exclusive,
-                            SCRIM_SZ,
-                            -1,
-                            (0, 0, 0, 0),
-                            true,
+                            false,
                         );
-                        let refresh = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
-                            DaemonMsg::DataLoaded(p, l, n)
-                        });
-                        Task::batch([close_others, scrim, show, refresh])
+                        self.power_id = Some(id);
+                        Task::batch([close_others, scrim, show, fetch_all_task()])
                     }
                     "mc" | "mctablet" | "tablet" => {
                         if self.mc_vis {
@@ -1840,19 +1891,19 @@ impl WibuUiDaemon {
                         }
                         let close_others = self.close_competing_overlays("mc");
                         self.mc_vis = true;
-                        let ready = self.ready.contains(&self.mc_id);
-                        self.mc.start_open_animation(&self.palette, ready);
+                        self.mc.start_open_animation(&self.palette, false);
                         self.mc_cache.clear();
                         let scrim = self.sync_scrim();
-                        let show = show_surface(
-                            self.mc_id,
+                        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+                        let (id, show) = spawn_overlay(
+                            SCRIM_SZ,
+                            full_anchor,
+                            (0, 0, 0, 0),
                             Layer::Overlay,
                             KeyboardInteractivity::OnDemand,
-                            SCRIM_SZ,
-                            -1,
-                            (0, 0, 0, 0),
-                            true,
+                            false,
                         );
+                        self.mc_id = Some(id);
                         let jobs: Vec<Task<DaemonMsg>> = self
                             .mc
                             .initial_jobs()
@@ -1937,10 +1988,7 @@ impl WibuUiDaemon {
                             (0, 0, 0, 0),
                             true,
                         );
-                        let refresh = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
-                            DaemonMsg::DataLoaded(p, l, n)
-                        });
-                        Task::batch([show, refresh])
+                        Task::batch([show, fetch_all_task()])
                     }
                     "clipboard" | "dock-clipboard" => self.toggle_clipboard_studio(),
                     "wallpapers" | "wallpaper" => self.toggle_wallpapers(),
@@ -2014,9 +2062,9 @@ impl WibuUiDaemon {
                             self.refresh_active_icon();
                             tasks.push(show_surface(
                                 self.bar_id,
-                                Layer::Overlay,
-                                KeyboardInteractivity::OnDemand,
-                                (BAR_SZ.0, BAR_POPUP_H),
+                                Layer::Top,
+                                KeyboardInteractivity::None,
+                                BAR_SZ,
                                 52,
                                 (BAR_ACTIVE_TOP, 0, 0, 0),
                                 true,
@@ -2045,22 +2093,18 @@ impl WibuUiDaemon {
                             (BAR_HIDDEN_TOP, 0, 0, 0),
                             true,
                         );
-                        let refresh = Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
-                            DaemonMsg::DataLoaded(p, l, n)
-                        });
-                        Task::batch([show, refresh, self.refresh_extras_task()])
+                        Task::batch([show, fetch_all_task(), self.refresh_extras_task()])
                     }
                     "osd" => {
-                        let already_open = self.osd_vis;
+                        let already_open = self.osd_vis && self.osd_id.is_some();
                         self.osd_vis = true;
                         self.osd_seq = self.osd_seq.wrapping_add(1);
                         let seq = self.osd_seq;
-                        let ready = self.ready.contains(&self.osd_id);
                         self.osd.trigger(
                             title.unwrap_or_else(|| "Volume".into()),
                             value,
                             already_open,
-                            ready,
+                            already_open,
                         );
                         self.osd_cache.clear();
                         let ms = self.ui_cfg.osd_timeout_ms;
@@ -2070,15 +2114,15 @@ impl WibuUiDaemon {
                         if already_open {
                             timer
                         } else {
-                            let show = show_surface(
-                                self.osd_id,
+                            let (id, show) = spawn_overlay(
+                                OSD_SZ,
+                                Anchor::Top,
+                                (0, 0, 0, 0),
                                 Layer::Overlay,
                                 KeyboardInteractivity::None,
-                                OSD_SZ,
-                                -1,
-                                (0, 0, 0, 0),
-                                false,
+                                true,
                             );
+                            self.osd_id = Some(id);
                             Task::batch([show, timer])
                         }
                     }
@@ -2131,65 +2175,13 @@ impl WibuUiDaemon {
                 }
                 Task::none()
             }
-            DaemonMsg::AnimTick(now) => {
-                let mut tasks = Vec::new();
-                if self.launcher_vis {
-                    let res = self.launcher.step_animations(now, &self.palette);
-                    if res.changed_chassis {
-                        self.launcher_cache.clear();
-                    }
-                    if res.finished_close {
-                        tasks.push(self.hide_launcher());
-                    }
+            DaemonMsg::FrameTick(now) => self.step_all_animations(now),
+            DaemonMsg::FallbackTick => {
+                if self.last_frame_step.elapsed() >= Duration::from_millis(28) {
+                    self.step_all_animations(Instant::now())
+                } else {
+                    Task::none()
                 }
-                if self.hub_vis {
-                    let (changed, finished) = self.hub.step_animations(now);
-                    if changed {
-                        self.hub_cache.clear();
-                    }
-                    if finished {
-                        tasks.push(self.hide_hub());
-                    }
-                }
-                if self.power_vis {
-                    let (changed, finished) = self.power.step_animations(now);
-                    if changed {
-                        self.power_cache.clear();
-                    }
-                    if finished {
-                        tasks.push(self.hide_power());
-                    }
-                }
-                if self.mc_vis {
-                    let was_direct = self.mc.is_direct();
-                    let (changed, finished) = self.mc.step_animations(now, &self.palette);
-                    if changed {
-                        self.mc_cache.clear();
-                    }
-                    if finished {
-                        tasks.push(self.hide_mc());
-                    } else if was_direct
-                        && self.mc.is_flat_ready()
-                        && self.mc.auto_scroll
-                        && self.mc.tab == crate::mc_tablet::McTab::Console
-                    {
-                        tasks.push(McTabletState::scroll_console_to_bottom());
-                    }
-                }
-                if self.osd_vis {
-                    let (changed, finished) = self.osd.step_animations(now);
-                    if changed {
-                        self.osd_cache.clear();
-                    }
-                    if finished {
-                        tasks.push(self.hide_osd());
-                    }
-                }
-                Task::batch(tasks)
-            }
-            DaemonMsg::ScrimTick => {
-                let _ = self.scrim_anim.tick(Instant::now());
-                Task::none()
             }
             DaemonMsg::ClickOutside => {
                 let mut tasks = Vec::new();
@@ -2224,74 +2216,6 @@ impl WibuUiDaemon {
                 tasks.push(self.sync_scrim());
                 Task::batch(tasks)
             }
-            DaemonMsg::BarTick => {
-                let now = Instant::now();
-                let mut tasks = Vec::new();
-                if let Some(t0) = self.bar_open_started {
-                    let t = (now.saturating_duration_since(t0).as_secs_f32() / BAR_OPEN_SECS).clamp(0.0, 1.0);
-                    let k = ease_out_back(t, 0.95);
-                    let top = (BAR_HIDDEN_TOP as f32 + k * ((BAR_ACTIVE_TOP - BAR_HIDDEN_TOP) as f32)).round() as i32;
-                    if top != self.bar_margin_top {
-                        self.bar_margin_top = top;
-                        tasks.push(Task::done(DaemonMsg::MarginChange {
-                            id: self.bar_id,
-                            margin: (top, 0, 0, 0),
-                        }));
-                    }
-                    if t >= 1.0 {
-                        self.bar_open_started = None;
-                        self.bar_margin_top = BAR_ACTIVE_TOP;
-                        tasks.push(Task::done(DaemonMsg::MarginChange {
-                            id: self.bar_id,
-                            margin: (BAR_ACTIVE_TOP, 0, 0, 0),
-                        }));
-                    }
-                } else if let Some(t0) = self.bar_close_started {
-                    let t = (now.saturating_duration_since(t0).as_secs_f32() / BAR_CLOSE_SECS).clamp(0.0, 1.0);
-                    let k = ease_in_cubic(t);
-                    let top = (BAR_ACTIVE_TOP as f32 + k * ((BAR_HIDDEN_TOP - BAR_ACTIVE_TOP) as f32)).round() as i32;
-                    if top != self.bar_margin_top {
-                        self.bar_margin_top = top;
-                        tasks.push(Task::done(DaemonMsg::MarginChange {
-                            id: self.bar_id,
-                            margin: (top, 0, 0, 0),
-                        }));
-                    }
-                    if t >= 1.0 {
-                        tasks.push(self.hide_bar());
-                    }
-                }
-                let pop_res = self.bar_popup_anim.tick(now);
-                if let Some(opened) = pop_res.just_opened {
-                    tasks.push(self.fetch_bar_popup_data(opened));
-                }
-                if pop_res.just_closed {
-                    tasks.push(self.shrink_bar_to_strip());
-                }
-                Task::batch(tasks)
-            }
-            DaemonMsg::DockTick => {
-                if self.dock_vis {
-                    let out = self.dock.step_animation(Instant::now());
-                    let mut tasks = Vec::new();
-                    if out.popup_just_opened == Some(DockPopup::Clipboard) {
-                        tasks.push(Self::fetch_cliphist_task());
-                    }
-                    if out.popup_just_closed {
-                        tasks.push(self.sync_dock_popup_surface());
-                    }
-                    if out.sank_to_hidden && self.dock_input_full {
-                        self.dock_input_full = false;
-                        let sz = self.dock.surface_size();
-                        tasks.push(Task::done(DaemonMsg::SetInputRegion {
-                            id: self.dock_id,
-                            callback: bottom_strip_region(sz.0 as i32, sz.1 as i32, DOCK_HOT_STRIP_H),
-                        }));
-                    }
-                    return Task::batch(tasks);
-                }
-                Task::none()
-            }
             DaemonMsg::DockClockTick(dt_ms) => {
                 if let Some((summary, body)) = self.dock.timer.advance(dt_ms) {
                     Self::send_toast_bg(summary, body);
@@ -2315,7 +2239,11 @@ impl WibuUiDaemon {
                 self.launcher.clips = snap.items.clone();
                 self.clip_studio.set_snapshot(snap);
                 if self.launcher_vis && self.launcher.omni_mode() {
-                    self.launcher.redraw_screen(&self.palette);
+                    if self.launcher.is_transitioning() {
+                        self.launcher_dirty = true;
+                    } else {
+                        self.launcher.redraw_screen(&self.palette);
+                    }
                 }
                 Task::none()
             }
@@ -2340,12 +2268,6 @@ impl WibuUiDaemon {
                 let want_hud = m.hud_visible;
                 self.modes = m;
                 self.set_hud_visible(want_hud)
-            }
-            DaemonMsg::WallStudioTick => {
-                if self.wall_vis && self.wall_studio.step_anim(Instant::now()) {
-                    return self.hide_wallpapers();
-                }
-                Task::none()
             }
             DaemonMsg::WallpapersLoaded(snap) => {
                 self.wall_studio.set_snapshot(snap);
@@ -2491,12 +2413,6 @@ impl WibuUiDaemon {
                     )
                 }
             },
-            DaemonMsg::SettingsTick => {
-                if self.settings_vis && self.settings_studio.step_anim(Instant::now()) {
-                    return self.hide_settings();
-                }
-                Task::none()
-            }
             DaemonMsg::SettingsCmdDone(msg) => {
                 self.settings_studio.set_status(msg);
                 Task::none()
@@ -2695,12 +2611,6 @@ impl WibuUiDaemon {
                     Task::none()
                 }
             },
-            DaemonMsg::ClipStudioTick => {
-                if self.clip_vis && self.clip_studio.step_anim(Instant::now()) {
-                    return self.hide_clipboard();
-                }
-                Task::none()
-            }
             DaemonMsg::ClipStudio(msg) => match msg {
                 ClipStudioMsg::Noop => Task::none(),
                 ClipStudioMsg::Close => {
@@ -3048,10 +2958,12 @@ impl WibuUiDaemon {
                     let h = self.notify.used_height();
                     if h != self.notify_region_h {
                         self.notify_region_h = h;
-                        return Task::done(DaemonMsg::SetInputRegion {
-                            id: self.notify_id,
-                            callback: top_region(NOTIFY_SZ.0 as i32, h),
-                        });
+                        if let Some(nid) = self.notify_id {
+                            return Task::done(DaemonMsg::SetInputRegion {
+                                id: nid,
+                                callback: top_region(NOTIFY_SZ.0 as i32, h),
+                            });
+                        }
                     }
                 }
                 Task::none()
@@ -3061,29 +2973,25 @@ impl WibuUiDaemon {
                 if has_toasts {
                     let h = self.notify.used_height();
                     self.notify_region_h = h;
-                    if !self.notify_vis {
+                    if !self.notify_vis || self.notify_id.is_none() {
                         self.notify_vis = true;
-                        let show = show_surface(
-                            self.notify_id,
+                        let (id, show) = spawn_overlay(
+                            NOTIFY_SZ,
+                            Anchor::Top | Anchor::Right,
+                            (64, 14, 0, 0),
                             Layer::Overlay,
                             KeyboardInteractivity::None,
-                            NOTIFY_SZ,
-                            -1,
-                            (64, 14, 0, 0),
                             false,
                         );
-                        return Task::batch([
-                            show,
-                            Task::done(DaemonMsg::SetInputRegion {
-                                id: self.notify_id,
-                                callback: top_region(NOTIFY_SZ.0 as i32, h),
-                            }),
-                        ]);
+                        self.notify_id = Some(id);
+                        return show;
                     }
-                    return Task::done(DaemonMsg::SetInputRegion {
-                        id: self.notify_id,
-                        callback: top_region(NOTIFY_SZ.0 as i32, h),
-                    });
+                    if let Some(nid) = self.notify_id {
+                        return Task::done(DaemonMsg::SetInputRegion {
+                            id: nid,
+                            callback: top_region(NOTIFY_SZ.0 as i32, h),
+                        });
+                    }
                 } else if self.notify_vis && self.notify.is_empty() {
                     return self.hide_notify();
                 }
@@ -3100,26 +3008,20 @@ impl WibuUiDaemon {
                 }
                 Task::none()
             }
-            DaemonMsg::PolkitTick => {
-                if self.polkit_vis && self.polkit.step_animation(Instant::now()) {
-                    return self.hide_polkit();
-                }
-                Task::none()
-            }
             DaemonMsg::PolkitLoaded(opt) => {
                 if opt.is_some() {
                     self.polkit.set_prompt(opt);
-                    if !self.polkit_vis {
+                    if !self.polkit_vis || self.polkit_id.is_none() {
                         self.polkit_vis = true;
-                        let show = show_surface(
-                            self.polkit_id,
+                        let (id, show) = spawn_overlay(
+                            POLKIT_SZ,
+                            Anchor::empty(),
+                            (0, 0, 0, 0),
                             Layer::Overlay,
                             KeyboardInteractivity::Exclusive,
-                            POLKIT_SZ,
-                            -1,
-                            (0, 0, 0, 0),
-                            true,
+                            false,
                         );
+                        self.polkit_id = Some(id);
                         return Task::batch([show, PolkitUiState::focus_input()]);
                     }
                     return PolkitUiState::focus_input();
@@ -3191,12 +3093,7 @@ impl WibuUiDaemon {
                 }
                 Task::none()
             }
-            DaemonMsg::RefreshHub => Task::batch([
-                Task::perform(async { fetch_all_sync() }, |(p, l, n)| {
-                    DaemonMsg::DataLoaded(p, l, n)
-                }),
-                Self::fetch_smart_modes_task(),
-            ]),
+            DaemonMsg::RefreshHub => Task::batch([fetch_all_task(), Self::fetch_smart_modes_task()]),
             DaemonMsg::RefreshSysCtl => Self::fetch_sysctl_task(),
             DaemonMsg::RefreshExtras => self.refresh_extras_task(),
             DaemonMsg::RefreshWeather => Task::perform(
@@ -3276,10 +3173,18 @@ impl WibuUiDaemon {
                 self.refresh_active_icon();
                 self.dock.rebuild_items(&self.launcher.apps, &self.niri);
                 if self.launcher_vis {
-                    self.launcher.redraw_screen(&self.palette);
+                    if self.launcher.is_transitioning() {
+                        self.launcher_dirty = true;
+                    } else {
+                        self.launcher.redraw_screen(&self.palette);
+                    }
                 }
                 if self.hub_vis {
-                    self.redraw_hub();
+                    if self.hub.is_transitioning() {
+                        self.hub_dirty = true;
+                    } else {
+                        self.redraw_hub();
+                    }
                 }
                 Task::none()
             }
@@ -3291,13 +3196,25 @@ impl WibuUiDaemon {
                 self.refresh_active_icon();
                 self.dock.rebuild_items(&self.launcher.apps, &self.niri);
                 if self.launcher_vis {
-                    self.launcher.redraw_screen(&self.palette);
+                    if self.launcher.is_transitioning() {
+                        self.launcher_dirty = true;
+                    } else {
+                        self.launcher.redraw_screen(&self.palette);
+                    }
                 }
                 if self.hub_vis {
-                    self.redraw_hub();
+                    if self.hub.is_transitioning() {
+                        self.hub_dirty = true;
+                    } else {
+                        self.redraw_hub();
+                    }
                 }
                 if self.power_vis {
-                    self.power.redraw(&self.palette, &self.laptop);
+                    if self.power.is_transitioning() {
+                        self.power_dirty = true;
+                    } else {
+                        self.power.redraw(&self.palette, &self.laptop);
+                    }
                 }
                 if self.osd_vis {
                     self.osd_cache.clear();
@@ -3307,7 +3224,11 @@ impl WibuUiDaemon {
             DaemonMsg::AudioLoaded(a) => {
                 self.audio = a;
                 if self.hub_vis {
-                    self.redraw_hub();
+                    if self.hub.is_transitioning() {
+                        self.hub_dirty = true;
+                    } else {
+                        self.redraw_hub();
+                    }
                 }
                 Task::none()
             }
@@ -3315,7 +3236,11 @@ impl WibuUiDaemon {
                 self.sysctl = s;
                 self.hub.busy_banner = None;
                 if self.hub_vis {
-                    self.redraw_hub();
+                    if self.hub.is_transitioning() {
+                        self.hub_dirty = true;
+                    } else {
+                        self.redraw_hub();
+                    }
                 }
                 Task::none()
             }
@@ -3331,16 +3256,25 @@ impl WibuUiDaemon {
                 }
                 self.extras = ex;
                 if self.hub_vis {
-                    self.redraw_hub();
+                    if self.hub.is_transitioning() {
+                        self.hub_dirty = true;
+                    } else {
+                        self.redraw_hub();
+                    }
                 }
                 Task::none()
             }
             DaemonMsg::AppsRefreshed(apps) => {
-                self.launcher.set_apps(apps, &self.palette);
-                self.active_icon_cache.clear();
-                self.dock.clear_icon_cache();
-                self.refresh_active_icon();
-                self.dock.rebuild_items(&self.launcher.apps, &self.niri);
+                if self.launcher.is_transitioning() {
+                    self.launcher.apps = apps;
+                    self.launcher_dirty = true;
+                } else {
+                    self.launcher.set_apps(apps, &self.palette);
+                    self.active_icon_cache.clear();
+                    self.dock.clear_icon_cache();
+                    self.refresh_active_icon();
+                    self.dock.rebuild_items(&self.launcher.apps, &self.niri);
+                }
                 Task::none()
             }
             DaemonMsg::Action(act) => self.handle_view_action(act),
@@ -3562,15 +3496,17 @@ impl WibuUiDaemon {
                     self.shot.select_fullscreen();
                 }
                 self.shot_vis = true;
-                show_surface(
-                    self.shot_id,
+                let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+                let (id, show) = spawn_overlay(
+                    self.shot.surface_size(),
+                    full_anchor,
+                    (0, 0, 0, 0),
                     Layer::Overlay,
                     KeyboardInteractivity::Exclusive,
-                    self.shot.surface_size(),
-                    -1,
-                    (0, 0, 0, 0),
-                    true,
-                )
+                    false,
+                );
+                self.shot_id = Some(id);
+                show
             }
             DaemonMsg::Shot(msg) => {
                 if !self.shot_vis {
@@ -3615,15 +3551,16 @@ impl WibuUiDaemon {
                 if res.show_preview {
                     self.shot_preview.show(res);
                     self.shot_preview_vis = true;
-                    show_surface(
-                        self.shot_preview_id,
+                    let (id, show) = spawn_overlay(
+                        SHOT_PREVIEW_SZ,
+                        Anchor::Bottom | Anchor::Right,
+                        (0, 18, 18, 0),
                         Layer::Overlay,
                         KeyboardInteractivity::None,
-                        SHOT_PREVIEW_SZ,
-                        -1,
-                        (0, 18, 18, 0),
-                        true,
-                    )
+                        false,
+                    );
+                    self.shot_preview_id = Some(id);
+                    show
                 } else {
                     Task::none()
                 }
@@ -4038,10 +3975,14 @@ impl WibuUiDaemon {
                             notifs: &self.notify.snapshot,
                         },
                     );
-                    Task::done(DaemonMsg::KeyboardInteractivityChange {
-                        id: self.hub_id,
-                        keyboard_interactivity: KeyboardInteractivity::Exclusive,
-                    })
+                    if let Some(hid) = self.hub_id {
+                        Task::done(DaemonMsg::KeyboardInteractivityChange {
+                            id: hid,
+                            keyboard_interactivity: KeyboardInteractivity::Exclusive,
+                        })
+                    } else {
+                        Task::none()
+                    }
                 }
             }
             HubHit::WifiPwToggleShow => {
@@ -4059,10 +4000,14 @@ impl WibuUiDaemon {
                     sysctl: &self.sysctl,
                     notifs: &self.notify.snapshot,
                 });
-                Task::done(DaemonMsg::KeyboardInteractivityChange {
-                    id: self.hub_id,
-                    keyboard_interactivity: KeyboardInteractivity::OnDemand,
-                })
+                if let Some(hid) = self.hub_id {
+                    Task::done(DaemonMsg::KeyboardInteractivityChange {
+                        id: hid,
+                        keyboard_interactivity: KeyboardInteractivity::OnDemand,
+                    })
+                } else {
+                    Task::none()
+                }
             }
             HubHit::WifiPwSubmit => {
                 let Some(ssid) = self.hub.wifi_pw_ssid.take() else {
@@ -4072,16 +4017,17 @@ impl WibuUiDaemon {
                 self.hub.wifi_pw_show = false;
                 self.hub.busy_banner = Some(format!("Menghubungkan {ssid}..."));
                 self.redraw_hub();
-                Task::batch([
-                    Task::done(DaemonMsg::KeyboardInteractivityChange {
-                        id: self.hub_id,
+                let mut tasks = vec![Self::sysctl_rpc_task(Request::WifiConnect {
+                    ssid,
+                    password: Some(pw),
+                })];
+                if let Some(hid) = self.hub_id {
+                    tasks.push(Task::done(DaemonMsg::KeyboardInteractivityChange {
+                        id: hid,
                         keyboard_interactivity: KeyboardInteractivity::OnDemand,
-                    }),
-                    Self::sysctl_rpc_task(Request::WifiConnect {
-                        ssid,
-                        password: Some(pw),
-                    }),
-                ])
+                    }));
+                }
+                Task::batch(tasks)
             }
             HubHit::WifiDisconnect => {
                 self.hub.busy_banner = Some("Memutus Wi-Fi...".into());
@@ -4949,7 +4895,7 @@ impl WibuUiDaemon {
     fn view(&self, id: Id) -> Element<'_, DaemonMsg> {
         let dim_a = self.scrim_anim.alpha.clamp(0.0, 0.22);
 
-        if id == self.launcher_id && self.launcher_vis {
+        if self.launcher_id == Some(id) && self.launcher_vis {
             wrap_with_scrim(
                 self.launcher
                     .view(&self.palette, &self.launcher_cache)
@@ -4960,7 +4906,7 @@ impl WibuUiDaemon {
                 Padding::ZERO,
                 dim_a,
             )
-        } else if id == self.hub_id && self.hub_vis {
+        } else if self.hub_id == Some(id) && self.hub_vis {
             wrap_with_scrim(
                 self.hub
                     .view(&self.palette, &self.hub_cache)
@@ -4976,7 +4922,7 @@ impl WibuUiDaemon {
                 },
                 dim_a,
             )
-        } else if id == self.power_id && self.power_vis {
+        } else if self.power_id == Some(id) && self.power_vis {
             wrap_with_scrim(
                 self.power
                     .view(&self.palette, &self.power_cache)
@@ -4987,7 +4933,7 @@ impl WibuUiDaemon {
                 Padding::ZERO,
                 dim_a,
             )
-        } else if id == self.mc_id && self.mc_vis {
+        } else if self.mc_id == Some(id) && self.mc_vis {
             wrap_with_scrim(
                 self.mc
                     .view(&self.palette, &self.mc_cache)
@@ -5002,38 +4948,38 @@ impl WibuUiDaemon {
             self.dock
                 .view(&self.palette, &self.extras, self.album_art.as_ref())
                 .map(DaemonMsg::Dock)
-        } else if id == self.notify_id && self.notify_vis {
+        } else if self.notify_id == Some(id) && self.notify_vis {
             self.notify.view_toasts(&self.palette).map(DaemonMsg::Notify)
-        } else if id == self.polkit_id && self.polkit_vis {
+        } else if self.polkit_id == Some(id) && self.polkit_vis {
             self.polkit.view(&self.palette).map(DaemonMsg::Polkit)
-        } else if id == self.shot_id && self.shot_vis {
+        } else if self.shot_id == Some(id) && self.shot_vis {
             self.shot.view(&self.palette).map(DaemonMsg::Shot)
-        } else if id == self.shot_preview_id && self.shot_preview_vis {
+        } else if self.shot_preview_id == Some(id) && self.shot_preview_vis {
             self.shot_preview
                 .view(&self.palette)
                 .map(DaemonMsg::ShotPreview)
-        } else if id == self.clip_id && self.clip_vis {
+        } else if self.clip_id == Some(id) && self.clip_vis {
             self.clip_studio
                 .view(&self.palette)
                 .map(DaemonMsg::ClipStudio)
-        } else if id == self.wall_id && self.wall_vis {
+        } else if self.wall_id == Some(id) && self.wall_vis {
             self.wall_studio
                 .view(&self.palette)
                 .map(DaemonMsg::WallStudio)
-        } else if id == self.settings_id && self.settings_vis {
+        } else if self.settings_id == Some(id) && self.settings_vis {
             self.settings_studio
                 .view(&self.palette, &self.modes)
                 .map(DaemonMsg::Settings)
-        } else if id == self.hud_id && self.hud_vis {
+        } else if self.hud_id == Some(id) && self.hud_vis {
             view_game_hud(&self.palette, &self.laptop, &self.extras, &self.modes)
-        } else if id == self.osd_id && self.osd_vis {
+        } else if self.osd_id == Some(id) && self.osd_vis {
             view_osd(&self.palette, &self.osd, &self.osd_cache)
-        } else if id == self.bar_id && self.bar_vis {
+        } else if self.bar_popup_id == Some(id) && self.bar_popup_anim.is_active() {
             let pop_vis = self.bar_popup_anim.visible().unwrap_or(BarPopup::None);
             let pop_hi = self.bar_popup_anim.highlighted().unwrap_or(BarPopup::None);
             let pop_y = self.bar_popup_anim.slide_y(-52.0);
             let pop_prog = self.bar_popup_anim.progress;
-            view_bar(
+            view_bar_popup(
                 BarViewArgs {
                     palette: &self.palette,
                     laptop: &self.laptop,
@@ -5047,6 +4993,40 @@ impl WibuUiDaemon {
                     popup_highlighted: pop_hi,
                     popup_y: pop_y,
                     popup_progress: pop_prog,
+                    audio: &self.audio,
+                    spectrum_bars: &self.spectrum.bars,
+                    spectrum_peaks: &self.spectrum.peaks,
+                    caffeine_on: self.extras.caffeine_on,
+                    night_light_on: self.extras.night_light_on,
+                    modes: &self.modes,
+                    clock_24h: self.shell_cfg.clock_24h,
+                    clock_seconds: self.shell_cfg.clock_seconds,
+                    media_eq_open: self.media_eq_open,
+                    media_eq_tab: self.media_eq_tab,
+                    media_preset_query: &self.media_preset_query,
+                    media_preset_cat: self.media_preset_cat,
+                    weather_tab: self.weather_tab,
+                    weather_hourly: self.weather_hourly,
+                    cal_month_offset: self.cal_month_offset,
+                },
+                DaemonMsg::Action,
+            )
+        } else if id == self.bar_id && self.bar_vis {
+            let pop_hi = self.bar_popup_anim.highlighted().unwrap_or(BarPopup::None);
+            view_bar(
+                BarViewArgs {
+                    palette: &self.palette,
+                    laptop: &self.laptop,
+                    niri: &self.niri,
+                    extras: &self.extras,
+                    notifications: &self.notify.snapshot,
+                    active_icon: &self.active_icon,
+                    album_art: self.album_art.as_ref(),
+                    eq_phase: self.eq_phase,
+                    popup_visible: BarPopup::None,
+                    popup_highlighted: pop_hi,
+                    popup_y: 0.0,
+                    popup_progress: 0.0,
                     audio: &self.audio,
                     spectrum_bars: &self.spectrum.bars,
                     spectrum_peaks: &self.spectrum.peaks,

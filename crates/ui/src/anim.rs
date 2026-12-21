@@ -177,6 +177,18 @@ impl<T: Copy + Eq> PopupAnim<T> {
         self.progress = 0.0;
     }
 
+    /// Anchors the open spring clock right when the Wayland surface maps (`WindowOpened`)
+    /// so zero opening frames are dropped during swapchain creation.
+    pub fn reset_open_clock(&mut self, now: Instant) {
+        if let PopupPhase::Opening { active, .. } = self.phase {
+            self.phase = PopupPhase::Opening {
+                active,
+                started: now,
+            };
+            self.progress = 0.0;
+        }
+    }
+
     pub fn tick(&mut self, now: Instant) -> PopupTickResult<T> {
         match self.phase {
             PopupPhase::Closed => PopupTickResult {
