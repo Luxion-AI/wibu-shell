@@ -165,7 +165,7 @@ wibu-lock                                    # lock session immediately
 
 Wibu-Shell owes its visual direction, workflow ideas, and wallpaper/theming integration to these awesome open-source projects:
 
-- **[SekaiPop](https://github.com/Blapples/SekaiPop)** by **Blapples** *(GPL-3.0)* — the original desktop shell UI/UX inspiration (Dark-Enamel & halftone SekaiPlate visual language, ROG Phone launcher/control center aesthetic, Pterodactyl MC Tablet concept, OSD, and Material You / Matugen workflow).
+- **[SekaiPop](https://github.com/Blapples/SekaiPop)** by **Blapples** *(GPL-3.0)* — the original desktop shell UI/UX inspiration (Dark-Enamel & halftone SekaiPlate visual language, OSD, and Material You / Matugen workflow).
 - **[skwd-wall](https://github.com/liixini/skwd-wall)** by **liixini** *(MIT)* — animated Wayland wallpaper selector & daemon driving Matugen `externalMatugenCommand` palette updates.
 - **[iced](https://github.com/iced-rs/iced)** & **[iced_layershell](https://github.com/waycrate/exwlshelleventloop)** — Rust GUI, Wayland layer-shell, and session-lock integration.
 - **[Niri](https://github.com/YaLTeR/niri)** — scrollable-tiling Wayland compositor & clean JSON IPC.
