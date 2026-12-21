@@ -24,10 +24,13 @@ pub const DOCK_BOTTOM_SZ: (u32, u32) = (1520, 152);
 pub const DOCK_SIDE_SZ: (u32, u32) = (280, 920);
 /// Full-screen click-outside area while a Dock popup (Clipboard / Timer) is visible.
 pub const DOCK_POPUP_SZ: (u32, u32) = (1920, 1080);
-pub const DOCK_HOT_STRIP_H: i32 = 14;
-pub const DOCK_HOT_STRIP_W: i32 = 14;
-/// Tight interactive width of the vertical side dock pill so apps past x=92 stay 100% clickable.
-pub const DOCK_SIDE_PILL_W: i32 = 92;
+pub const DOCK_HOT_STRIP_H: i32 = 6;
+pub const DOCK_HOT_STRIP_W: i32 = 6;
+/// Tight interactive width of the vertical side dock pill so apps past x=88 stay 100% clickable.
+pub const DOCK_SIDE_PILL_W: i32 = 88;
+/// Exclusive zone reserved in Niri when the Dock is explicitly pinned so tiled windows never sit under it.
+pub const DOCK_SIDE_EXCLUSIVE_W: i32 = 88;
+pub const DOCK_BOTTOM_EXCLUSIVE_H: i32 = 82;
 const DOCK_HIDDEN_Y: f32 = 104.0;
 const AUTO_HIDE_GRACE: Duration = Duration::from_millis(950);
 
@@ -363,6 +366,91 @@ impl DockState {
             DOCK_POPUP_SZ
         } else {
             self.position.base_size()
+        }
+    }
+
+    /// Exact `(x, y, w, h)` bounding rectangle of the visible Dock pill inside its layer surface.
+    /// Keeps every pixel above, below, and beside the pill 100% click-through!
+    pub fn pill_rect(&self, has_media: bool) -> (i32, i32, i32, i32) {
+        let (sw, sh) = self.position.base_size();
+        let (sw_i, sh_i) = (sw as i32, sh as i32);
+        match self.position {
+            DockPosition::Left | DockPosition::Right => {
+                let shown_apps = self.items.len().min(SIDE_MAX_APPS);
+                let n_slots = 6 + shown_apps + 1;
+                let n_divs = 1 + usize::from(shown_apps > 0) + usize::from(has_media);
+                let n_children = n_slots + n_divs + usize::from(has_media);
+                let spacing = n_children.saturating_sub(1) as f32 * 2.0;
+                let media_h = if has_media { 82.0 } else { 0.0 };
+                // 32px vertical chrome (outer/inner borders & padding) + 8px tiny corner/shadow cushion
+                let pill_h = (32.0
+                    + (n_slots as f32) * SIDE_SLOT_H
+                    + (n_divs as f32) * 10.0
+                    + media_h
+                    + spacing
+                    + 8.0)
+                    .ceil()
+                    .clamp(120.0, sh as f32) as i32;
+                let y0 = ((sh_i - pill_h) / 2).max(0);
+                let pw = DOCK_SIDE_PILL_W.min(sw_i);
+                let x0 = if self.position == DockPosition::Left {
+                    0
+                } else {
+                    (sw_i - pw).max(0)
+                };
+                (x0, y0, pw, pill_h)
+            }
+            DockPosition::Bottom => {
+                let n_slots = 6 + self.items.len() + 1;
+                let n_divs = 1 + usize::from(!self.items.is_empty()) + usize::from(has_media);
+                let n_children = n_slots + n_divs + usize::from(has_media);
+                let spacing = n_children.saturating_sub(1) as f32 * 4.0;
+                let media_w = if has_media { 276.0 } else { 0.0 };
+                let pill_w = (44.0
+                    + (n_slots as f32) * SLOT_W
+                    + (n_divs as f32) * 10.0
+                    + media_w
+                    + spacing
+                    + 12.0)
+                    .ceil()
+                    .clamp(240.0, sw as f32) as i32;
+                let x0 = ((sw_i - pill_w) / 2).max(0);
+                let ph = 88.min(sh_i);
+                let y0 = (sh_i - ph).max(0);
+                (x0, y0, pill_w, ph)
+            }
+        }
+    }
+
+    /// Exact Wayland `wl_region` input rectangle for the current Dock state:
+    /// - Popup open -> full popup surface (click-outside dismiss)
+    /// - Hidden -> razor-thin 6px edge trigger bounded tightly to the pill span
+    /// - Revealed -> exact visible pill bounds ONLY (above/below/beside pass clicks straight through!)
+    pub fn desired_input_rect(&self, has_media: bool) -> (i32, i32, i32, i32) {
+        if self.has_popup() {
+            return (0, 0, DOCK_POPUP_SZ.0 as i32, DOCK_POPUP_SZ.1 as i32);
+        }
+        let (px, py, pw, ph) = self.pill_rect(has_media);
+        if self.hidden {
+            let (sw, sh) = self.position.base_size();
+            match self.position {
+                DockPosition::Left => (0, py, DOCK_HOT_STRIP_W, ph),
+                DockPosition::Right => ((sw as i32 - DOCK_HOT_STRIP_W).max(0), py, DOCK_HOT_STRIP_W, ph),
+                DockPosition::Bottom => (px, (sh as i32 - DOCK_HOT_STRIP_H).max(0), pw, DOCK_HOT_STRIP_H),
+            }
+        } else {
+            (px, py, pw, ph)
+        }
+    }
+
+    pub fn exclusive_zone(&self, visible: bool) -> i32 {
+        if !visible || !self.pinned {
+            return 0;
+        }
+        if self.position.is_vertical() {
+            DOCK_SIDE_EXCLUSIVE_W
+        } else {
+            DOCK_BOTTOM_EXCLUSIVE_H
         }
     }
 
@@ -2830,5 +2918,18 @@ mod tests {
 
         assert!(d.set_position(DockPosition::Bottom));
         assert_eq!(d.surface_size(), DOCK_BOTTOM_SZ);
+
+        // Input rect must stay strictly bounded to pill height (never full 920px height)
+        let mut s = DockState::new();
+        let (hx, hy, hw, hh) = s.desired_input_rect(false);
+        assert_eq!(hx, 0);
+        assert_eq!(hw, DOCK_HOT_STRIP_W);
+        assert!(hy > 100 && hh < DOCK_SIDE_SZ.1 as i32 - 200);
+        s.start_reveal();
+        let (rx, ry, rw, rh) = s.desired_input_rect(false);
+        assert_eq!((rx, ry, rw, rh), (0, hy, DOCK_SIDE_PILL_W, hh));
+        assert_eq!(s.exclusive_zone(true), 0);
+        s.toggle_pin();
+        assert_eq!(s.exclusive_zone(true), DOCK_SIDE_EXCLUSIVE_W);
     }
 }

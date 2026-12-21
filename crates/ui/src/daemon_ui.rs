@@ -11,9 +11,8 @@ use crate::desktop_info::{
     refresh_weather_cache_if_stale,
 };
 use crate::dock::{
-    ClipEntry, DOCK_HOT_STRIP_H, DOCK_HOT_STRIP_W, DOCK_SIDE_PILL_W, DockMsg, DockPopup,
-    DockPosition, DockState, PomoPhase, copy_cliphist_entry, delete_cliphist_entry,
-    load_cliphist_sync,
+    ClipEntry, DockMsg, DockPopup, DockPosition, DockState, PomoPhase, copy_cliphist_entry,
+    delete_cliphist_entry, load_cliphist_sync,
 };
 use crate::eq_widget::PresetCategory;
 use crate::game_hud::{HUD_SZ, view_game_hud};
@@ -194,7 +193,7 @@ struct WibuUiDaemon {
     pocket_vis: bool,
     mc_vis: bool,
     dock_vis: bool,
-    dock_input_full: bool,
+    dock_last_region: Option<(i32, i32, i32, i32)>,
     notify_vis: bool,
     notify_region_h: i32,
     polkit_vis: bool,
@@ -237,21 +236,27 @@ struct WibuUiDaemon {
     osd_cache: canvas::Cache,
 }
 
+/// Maximum coordinate wipe for `iced_layershell`'s shared `wl_input_region` so stale
+/// rectangles from larger surfaces (Top Bar / fullscreen overlays) NEVER leak onto smaller surfaces!
+const REGION_WIPE_EXTENT: i32 = 16_384;
+
 fn empty_region() -> ActionCallback {
-    ActionCallback::new(|_region| {})
+    ActionCallback::new(|region| {
+        region.subtract(0, 0, REGION_WIPE_EXTENT, REGION_WIPE_EXTENT);
+    })
+}
+
+fn rect_region(x: i32, y: i32, w: i32, h: i32) -> ActionCallback {
+    ActionCallback::new(move |region| {
+        region.subtract(0, 0, REGION_WIPE_EXTENT, REGION_WIPE_EXTENT);
+        if w > 0 && h > 0 {
+            region.add(x, y, w, h);
+        }
+    })
 }
 
 fn full_region(w: i32, h: i32) -> ActionCallback {
-    ActionCallback::new(move |region| {
-        region.add(0, 0, w, h);
-    })
-}
-
-fn bottom_strip_region(w: i32, h: i32, strip_h: i32) -> ActionCallback {
-    let y = (h - strip_h).max(0);
-    ActionCallback::new(move |region| {
-        region.add(0, y, w, strip_h);
-    })
+    rect_region(0, 0, w, h)
 }
 
 fn dock_anchor(pos: DockPosition) -> Anchor {
@@ -262,44 +267,8 @@ fn dock_anchor(pos: DockPosition) -> Anchor {
     }
 }
 
-fn dock_hidden_region(pos: DockPosition, sz: (u32, u32)) -> ActionCallback {
-    let (w, h) = (sz.0 as i32, sz.1 as i32);
-    match pos {
-        DockPosition::Left => ActionCallback::new(move |region| {
-            region.add(0, 0, DOCK_HOT_STRIP_W.min(w), h);
-        }),
-        DockPosition::Right => ActionCallback::new(move |region| {
-            let sw = DOCK_HOT_STRIP_W.min(w);
-            region.add((w - sw).max(0), 0, sw, h);
-        }),
-        DockPosition::Bottom => bottom_strip_region(w, h, DOCK_HOT_STRIP_H),
-    }
-}
-
-fn dock_active_region(pos: DockPosition, sz: (u32, u32), has_popup: bool) -> ActionCallback {
-    let (w, h) = (sz.0 as i32, sz.1 as i32);
-    if has_popup {
-        return full_region(w, h);
-    }
-    match pos {
-        DockPosition::Left => ActionCallback::new(move |region| {
-            region.add(0, 0, DOCK_SIDE_PILL_W.min(w), h);
-        }),
-        DockPosition::Right => ActionCallback::new(move |region| {
-            let pw = DOCK_SIDE_PILL_W.min(w);
-            region.add((w - pw).max(0), 0, pw, h);
-        }),
-        DockPosition::Bottom => full_region(w, h),
-    }
-}
-
 fn top_region(w: i32, h: i32) -> ActionCallback {
-    let h = h.max(0);
-    ActionCallback::new(move |region| {
-        if h > 0 {
-            region.add(0, 0, w, h);
-        }
-    })
+    rect_region(0, 0, w, h.max(0))
 }
 
 fn spawn_overlay(
@@ -571,7 +540,7 @@ impl WibuUiDaemon {
                 pocket_vis: false,
                 mc_vis: false,
                 dock_vis: auto_dock,
-                dock_input_full: false,
+                dock_last_region: None,
                 notify_vis: false,
                 notify_region_h: 0,
                 polkit_vis: false,
@@ -1026,9 +995,35 @@ impl WibuUiDaemon {
         Task::batch([close_overlay(&mut self.mc_id), self.sync_scrim()])
     }
 
+    fn dock_has_media(&self) -> bool {
+        !self.extras.media_title.trim().is_empty()
+    }
+
+    fn sync_dock_input_region(&mut self, force: bool) -> Task<DaemonMsg> {
+        if !self.dock_vis {
+            if force || self.dock_last_region != Some((0, 0, 0, 0)) {
+                self.dock_last_region = Some((0, 0, 0, 0));
+                return Task::done(DaemonMsg::SetInputRegion {
+                    id: self.dock_id,
+                    callback: empty_region(),
+                });
+            }
+            return Task::none();
+        }
+        let rect = self.dock.desired_input_rect(self.dock_has_media());
+        if !force && self.dock_last_region == Some(rect) {
+            return Task::none();
+        }
+        self.dock_last_region = Some(rect);
+        Task::done(DaemonMsg::SetInputRegion {
+            id: self.dock_id,
+            callback: rect_region(rect.0, rect.1, rect.2, rect.3),
+        })
+    }
+
     fn hide_dock(&mut self) -> Task<DaemonMsg> {
         self.dock_vis = false;
-        self.dock_input_full = false;
+        self.dock_last_region = Some((0, 0, 0, 0));
         self.dock.close_popup();
         Task::batch([
             Task::done(DaemonMsg::SizeChange {
@@ -1039,7 +1034,7 @@ impl WibuUiDaemon {
         ])
     }
 
-    fn sync_dock_popup_surface(&self) -> Task<DaemonMsg> {
+    fn sync_dock_popup_surface(&mut self) -> Task<DaemonMsg> {
         let sz = self.dock.surface_size();
         let has_popup = self.dock.has_popup();
         let kbd = if has_popup {
@@ -1047,11 +1042,7 @@ impl WibuUiDaemon {
         } else {
             KeyboardInteractivity::None
         };
-        let region = if !has_popup && self.dock.hidden {
-            dock_hidden_region(self.dock.position, sz)
-        } else {
-            dock_active_region(self.dock.position, sz, has_popup)
-        };
+        let region_task = self.sync_dock_input_region(true);
         Task::batch([
             Task::done(DaemonMsg::KeyboardInteractivityChange {
                 id: self.dock_id,
@@ -1061,22 +1052,14 @@ impl WibuUiDaemon {
                 id: self.dock_id,
                 size: sz,
             }),
-            Task::done(DaemonMsg::SetInputRegion {
-                id: self.dock_id,
-                callback: region,
-            }),
+            region_task,
         ])
     }
 
-    fn reposition_dock_surface(&self) -> Task<DaemonMsg> {
+    fn reposition_dock_surface(&mut self) -> Task<DaemonMsg> {
         let sz = self.dock.surface_size();
-        let region = if !self.dock_vis {
-            empty_region()
-        } else if self.dock.hidden && !self.dock.has_popup() {
-            dock_hidden_region(self.dock.position, sz)
-        } else {
-            dock_active_region(self.dock.position, sz, self.dock.has_popup())
-        };
+        let ez = self.dock.exclusive_zone(self.dock_vis);
+        let region_task = self.sync_dock_input_region(true);
         Task::batch([
             Task::done(DaemonMsg::AnchorChange {
                 id: self.dock_id,
@@ -1086,14 +1069,15 @@ impl WibuUiDaemon {
                 id: self.dock_id,
                 size: sz,
             }),
+            Task::done(DaemonMsg::ExclusiveZoneChange {
+                id: self.dock_id,
+                zone_size: ez,
+            }),
             Task::done(DaemonMsg::MarginChange {
                 id: self.dock_id,
                 margin: (0, 0, 0, 0),
             }),
-            Task::done(DaemonMsg::SetInputRegion {
-                id: self.dock_id,
-                callback: region,
-            }),
+            region_task,
         ])
     }
 
@@ -1790,13 +1774,8 @@ impl WibuUiDaemon {
             if out.popup_just_closed {
                 tasks.push(self.sync_dock_popup_surface());
             }
-            if out.sank_to_hidden && self.dock_input_full {
-                self.dock_input_full = false;
-                let sz = self.dock.surface_size();
-                tasks.push(Task::done(DaemonMsg::SetInputRegion {
-                    id: self.dock_id,
-                    callback: dock_hidden_region(self.dock.position, sz),
-                }));
+            if out.sank_to_hidden {
+                tasks.push(self.sync_dock_input_region(true));
             }
         }
         if self.notify_vis && self.notify.has_active_animation() {
@@ -1900,13 +1879,8 @@ impl WibuUiDaemon {
                         callback: top_region(NOTIFY_SZ.0 as i32, self.notify_region_h),
                     });
                 }
-                if id == self.dock_id && self.dock_vis && self.dock.hidden {
-                    self.dock_input_full = false;
-                    let sz = self.dock.surface_size();
-                    return Task::done(DaemonMsg::SetInputRegion {
-                        id: self.dock_id,
-                        callback: dock_hidden_region(self.dock.position, sz),
-                    });
+                if id == self.dock_id && self.dock_vis {
+                    return self.sync_dock_input_region(true);
                 }
                 if !self.is_visible(id) {
                     return Task::done(DaemonMsg::SetInputRegion {
@@ -2210,23 +2184,20 @@ impl WibuUiDaemon {
                             return self.hide_dock();
                         }
                         self.dock_vis = true;
-                        self.dock_input_full = true;
                         self.dock.rebuild_items(&self.launcher.apps, &self.niri);
                         self.dock.start_reveal();
                         let sz = self.dock.surface_size();
+                        let ez = self.dock.exclusive_zone(true);
                         let show = show_surface(
                             self.dock_id,
                             Layer::Top,
                             KeyboardInteractivity::None,
                             sz,
-                            0,
+                            ez,
                             (0, 0, 0, 0),
                             false,
                         );
-                        let region = Task::done(DaemonMsg::SetInputRegion {
-                            id: self.dock_id,
-                            callback: dock_active_region(self.dock.position, sz, self.dock.has_popup()),
-                        });
+                        let region = self.sync_dock_input_region(true);
                         Task::batch([show, region, fetch_all_task()])
                     }
                     "clipboard" | "dock-clipboard" => self.toggle_clipboard_studio(),
@@ -2245,18 +2216,20 @@ impl WibuUiDaemon {
                         let mut tasks = vec![self.close_competing_overlays("dock_popup")];
                         if !self.dock_vis {
                             self.dock_vis = true;
-                            self.dock_input_full = true;
                             self.dock.rebuild_items(&self.launcher.apps, &self.niri);
                             self.dock.set_popup(target);
+                            let sz = self.dock.surface_size();
+                            let ez = self.dock.exclusive_zone(true);
                             tasks.push(show_surface(
                                 self.dock_id,
                                 Layer::Top,
                                 KeyboardInteractivity::OnDemand,
-                                self.dock.surface_size(),
-                                0,
+                                sz,
+                                ez,
                                 (0, 0, 0, 0),
-                                true,
+                                false,
                             ));
+                            tasks.push(self.sync_dock_input_region(true));
                         } else {
                             self.dock.set_popup(target);
                             tasks.push(self.sync_dock_popup_surface());
@@ -2723,7 +2696,6 @@ impl WibuUiDaemon {
                     let mut tasks = vec![Self::save_config_task(cfg)];
                     if self.dock_vis {
                         self.dock.start_reveal();
-                        self.dock_input_full = true;
                         tasks.push(self.reposition_dock_surface());
                     }
                     Task::batch(tasks)
@@ -3049,18 +3021,7 @@ impl WibuUiDaemon {
                     DockMsg::Noop => {}
                     DockMsg::PointerEnter => {
                         self.dock.on_pointer_enter();
-                        if !self.dock_input_full {
-                            self.dock_input_full = true;
-                            let sz = self.dock.surface_size();
-                            return Task::done(DaemonMsg::SetInputRegion {
-                                id: self.dock_id,
-                                callback: dock_active_region(
-                                    self.dock.position,
-                                    sz,
-                                    self.dock.has_popup(),
-                                ),
-                            });
-                        }
+                        return self.sync_dock_input_region(false);
                     }
                     DockMsg::PointerExit => {
                         self.dock.on_pointer_exit();
@@ -3207,18 +3168,15 @@ impl WibuUiDaemon {
                     }
                     DockMsg::TogglePin => {
                         self.dock.toggle_pin();
-                        if !self.dock_input_full {
-                            self.dock_input_full = true;
-                            let sz = self.dock.surface_size();
-                            return Task::done(DaemonMsg::SetInputRegion {
+                        let ez = self.dock.exclusive_zone(self.dock_vis);
+                        let region = self.sync_dock_input_region(true);
+                        return Task::batch([
+                            Task::done(DaemonMsg::ExclusiveZoneChange {
                                 id: self.dock_id,
-                                callback: dock_active_region(
-                                    self.dock.position,
-                                    sz,
-                                    self.dock.has_popup(),
-                                ),
-                            });
-                        }
+                                zone_size: ez,
+                            }),
+                            region,
+                        ]);
                     }
                     DockMsg::MediaToggle => {
                         return self.handle_view_action(ViewAction::MediaToggle);
@@ -3473,7 +3431,7 @@ impl WibuUiDaemon {
                         self.redraw_hub();
                     }
                 }
-                Task::none()
+                self.sync_dock_input_region(false)
             }
             DaemonMsg::DataLoaded(p, l, n) => {
                 self.palette = p;
@@ -3513,7 +3471,7 @@ impl WibuUiDaemon {
                 if self.osd_vis {
                     self.osd_cache.clear();
                 }
-                Task::none()
+                self.sync_dock_input_region(false)
             }
             DaemonMsg::AudioLoaded(a) => {
                 self.audio = a;
@@ -3563,7 +3521,7 @@ impl WibuUiDaemon {
                         self.redraw_pocket();
                     }
                 }
-                Task::none()
+                self.sync_dock_input_region(false)
             }
             DaemonMsg::AppsRefreshed(apps) => {
                 if self.launcher.is_transitioning() {
