@@ -18,11 +18,16 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use wibu_proto::{AppEntry, NiriSnapshot, ThemePalette};
 
-/// Generous width & headroom so the inline album-art media strip + tooltip strip + wave hover never clip.
-pub const DOCK_SZ: (u32, u32) = (1520, 152);
+/// Generous width & headroom for bottom mode so the inline media strip + tooltip + wave hover never clip.
+pub const DOCK_BOTTOM_SZ: (u32, u32) = (1520, 152);
+/// Vertical Side Dock surface: 92px pill input strip + 8px gap + 180px click-through tooltip headroom.
+pub const DOCK_SIDE_SZ: (u32, u32) = (280, 920);
 /// Full-screen click-outside area while a Dock popup (Clipboard / Timer) is visible.
 pub const DOCK_POPUP_SZ: (u32, u32) = (1920, 1080);
 pub const DOCK_HOT_STRIP_H: i32 = 14;
+pub const DOCK_HOT_STRIP_W: i32 = 14;
+/// Tight interactive width of the vertical side dock pill so apps past x=92 stay 100% clickable.
+pub const DOCK_SIDE_PILL_W: i32 = 92;
 const DOCK_HIDDEN_Y: f32 = 104.0;
 const AUTO_HIDE_GRACE: Duration = Duration::from_millis(950);
 
@@ -30,6 +35,42 @@ const BASE_KEY: f32 = 44.0;
 const SLOT_W: f32 = 54.0;
 const SLOT_H: f32 = 64.0;
 const MAX_LIFT: f32 = 6.0;
+
+const SIDE_BASE_KEY: f32 = 40.0;
+const SIDE_SLOT_W: f32 = 60.0;
+const SIDE_SLOT_H: f32 = 46.0;
+const SIDE_MAX_LIFT: f32 = 5.0;
+const SIDE_MAX_APPS: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DockPosition {
+    #[default]
+    Left,
+    Right,
+    Bottom,
+}
+
+impl DockPosition {
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "right" => Self::Right,
+            "bottom" => Self::Bottom,
+            _ => Self::Left,
+        }
+    }
+
+    pub fn is_vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    pub fn base_size(self) -> (u32, u32) {
+        if self.is_vertical() {
+            DOCK_SIDE_SZ
+        } else {
+            DOCK_BOTTOM_SZ
+        }
+    }
+}
 
 const MS_FONT: iced::Font = iced::Font {
     family: iced::font::Family::Name("Material Symbols Rounded"),
@@ -247,6 +288,7 @@ pub struct DockTickOutcome {
 }
 
 pub struct DockState {
+    pub position: DockPosition,
     pub pinned: bool,
     pub hovering: bool,
     pub hovered_key: Option<String>,
@@ -274,6 +316,7 @@ impl Default for DockState {
 impl DockState {
     pub fn new() -> Self {
         Self {
+            position: DockPosition::Left,
             pinned: false,
             hovering: false,
             hovered_key: None,
@@ -305,11 +348,21 @@ impl DockState {
         self.popup_anim.is_active()
     }
 
+    pub fn set_position(&mut self, pos: DockPosition) -> bool {
+        if self.position == pos {
+            return false;
+        }
+        self.position = pos;
+        self.hovered_key = None;
+        self.lifts.clear();
+        true
+    }
+
     pub fn surface_size(&self) -> (u32, u32) {
         if self.popup_anim.is_active() {
             DOCK_POPUP_SZ
         } else {
-            DOCK_SZ
+            self.position.base_size()
         }
     }
 
@@ -419,6 +472,7 @@ impl DockState {
             "tool:search".to_string(),
             "tool:files".to_string(),
             "tool:mc".to_string(),
+            "tool:pocket".to_string(),
             "tool:clipboard".to_string(),
             "tool:timer".to_string(),
         ];
@@ -618,6 +672,790 @@ impl DockState {
     }
 
     pub fn view<'a>(
+        &'a self,
+        palette: &'a ThemePalette,
+        extras: &'a DesktopExtras,
+        album_art: Option<&'a iced::widget::image::Handle>,
+    ) -> Element<'a, DockMsg> {
+        if self.position.is_vertical() {
+            self.view_vertical(palette, extras, album_art)
+        } else {
+            self.view_bottom(palette, extras, album_art)
+        }
+    }
+
+    fn hovered_tooltip_label(&self, extras: &DesktopExtras) -> Option<String> {
+        self.hovered_key.as_deref().and_then(|hk| match hk {
+            "tool:search" => Some("Launcher".into()),
+            "tool:files" => Some("Files".into()),
+            "tool:mc" => Some("MC Tablet".into()),
+            "tool:pocket" => Some("WibuPhone".into()),
+            "tool:clipboard" => Some("Clipboard".into()),
+            "tool:timer" => Some(
+                self.timer
+                    .active_short_status()
+                    .map(|t| format!("Timer · {t}"))
+                    .unwrap_or_else(|| "Timer & Pomodoro".into()),
+            ),
+            "tool:pin" => Some(if self.pinned { "Pinned" } else { "Auto-Hide" }.into()),
+            "tool:media" => {
+                let title = compact_name(extras.media_title.trim(), 20);
+                if title.is_empty() {
+                    None
+                } else {
+                    let sym = if extras.media_playing { "▶" } else { "⏸" };
+                    Some(format!("{sym} {title}"))
+                }
+            }
+            other => self.items.iter().find(|it| it.key == other).map(|it| {
+                if it.window_ids.len() > 1 {
+                    format!("{} ({})", compact_name(&it.label, 18), it.window_ids.len())
+                } else {
+                    compact_name(&it.label, 18)
+                }
+            }),
+        })
+    }
+
+    fn side_tooltip_y_offset(&self, has_media: bool) -> f32 {
+        let Some(hk) = self.hovered_key.as_deref() else {
+            return 0.0;
+        };
+        let n_tools = 6usize;
+        let shown_apps = self.items.len().min(SIDE_MAX_APPS);
+        let step = SIDE_SLOT_H + 2.0; // 48px per tile
+        let div_h = 10.0;
+        let media_h = if has_media { 88.0 } else { 0.0 };
+
+        let mut y = 0.0_f32;
+        let mut target_y: Option<f32> = None;
+
+        for (i, id) in [
+            "tool:search",
+            "tool:files",
+            "tool:mc",
+            "tool:pocket",
+            "tool:clipboard",
+            "tool:timer",
+        ]
+        .iter()
+        .enumerate()
+        {
+            if *id == hk {
+                target_y = Some(y + SIDE_SLOT_H * 0.5);
+            }
+            y += if i + 1 < n_tools { step } else { SIDE_SLOT_H };
+        }
+        if shown_apps > 0 {
+            y += div_h;
+            for (i, it) in self.items.iter().take(shown_apps).enumerate() {
+                if it.key == hk {
+                    target_y = Some(y + SIDE_SLOT_H * 0.5);
+                }
+                y += if i + 1 < shown_apps { step } else { SIDE_SLOT_H };
+            }
+        }
+        y += div_h;
+        if hk == "tool:pin" {
+            target_y = Some(y + SIDE_SLOT_H * 0.5);
+        }
+        y += SIDE_SLOT_H;
+        if has_media {
+            y += div_h;
+            if hk == "tool:media" {
+                target_y = Some(y + media_h * 0.45);
+            }
+            y += media_h;
+        }
+        let center = y * 0.5;
+        target_y.map(|ty| (ty - center).clamp(-390.0, 390.0)).unwrap_or(0.0)
+    }
+
+    fn view_vertical<'a>(
+        &'a self,
+        palette: &'a ThemePalette,
+        extras: &'a DesktopExtras,
+        album_art: Option<&'a iced::widget::image::Handle>,
+    ) -> Element<'a, DockMsg> {
+        let c = SekaiPalette::from_theme(palette);
+        let is_left = self.position == DockPosition::Left;
+        let mut bar_col = column![].spacing(2).align_x(Alignment::Center);
+
+        bar_col = bar_col.push(self.tool_key_side(
+            "tool:search",
+            "\u{e8b6}",
+            c.accent_mint,
+            false,
+            c,
+            DockMsg::ToolSearch,
+        ));
+        bar_col = bar_col.push(self.tool_key_side(
+            "tool:files",
+            "\u{e2c7}",
+            c.yellow,
+            false,
+            c,
+            DockMsg::ToolFiles,
+        ));
+        bar_col = bar_col.push(self.tool_key_side(
+            "tool:mc",
+            "\u{e875}",
+            c.accent_alt,
+            false,
+            c,
+            DockMsg::ToolMcTablet,
+        ));
+        bar_col = bar_col.push(self.tool_key_side(
+            "tool:pocket",
+            "\u{e32c}",
+            c.lavender,
+            false,
+            c,
+            DockMsg::ToolPocketPhone,
+        ));
+        let active_pop = self.active_popup();
+        bar_col = bar_col.push(self.tool_key_side(
+            "tool:clipboard",
+            "\u{e14d}",
+            c.pink,
+            active_pop == DockPopup::Clipboard,
+            c,
+            DockMsg::ToolClipboard,
+        ));
+        bar_col = bar_col.push(self.tool_key_side(
+            "tool:timer",
+            "\u{e425}",
+            c.green,
+            active_pop == DockPopup::Timer || self.timer.any_running(),
+            c,
+            DockMsg::ToolTimer,
+        ));
+
+        if !self.items.is_empty() {
+            bar_col = bar_col.push(side_divider(c.surface_divider));
+        }
+
+        for item in self.items.iter().take(SIDE_MAX_APPS) {
+            let hovered = self.hovered_key.as_deref() == Some(item.key.as_str());
+            let lift = self.lifts.get(&item.key).copied().unwrap_or(0.0);
+            let running = !item.window_ids.is_empty();
+            let count = item.window_ids.len();
+            let key_clone = item.key.clone();
+            let msg = DockMsg::ClickApp {
+                window_ids: item.window_ids.clone(),
+                launch_id: item.launch_id.clone(),
+            };
+
+            let icon_sz = 23.0 + lift * 2.5;
+            let icon_el: Element<'a, DockMsg> = match &item.icon {
+                ActiveAppIcon::Png(h) => image(h.clone())
+                    .width(icon_sz)
+                    .height(icon_sz)
+                    .content_fit(ContentFit::Contain)
+                    .into(),
+                ActiveAppIcon::Svg(h) => svg(h.clone())
+                    .width(icon_sz)
+                    .height(icon_sz)
+                    .content_fit(ContentFit::Contain)
+                    .into(),
+                ActiveAppIcon::None => text(
+                    item.label
+                        .chars()
+                        .next()
+                        .unwrap_or('?')
+                        .to_ascii_uppercase()
+                        .to_string(),
+                )
+                .font(BOLD_FONT)
+                .size(16.5 + lift * 1.3)
+                .color(if item.is_focused { c.on_accent } else { c.ink })
+                .into(),
+            };
+
+            let key_sz = SIDE_BASE_KEY + lift * 2.5;
+            let inner_bg = if item.is_focused {
+                v_grad(c.accent_mint, c.accent_cyan)
+            } else if hovered {
+                v_grad(mix(c.surface_hover, c.accent_cyan, 0.38), c.surface_hover)
+            } else if running {
+                v_grad(mix(c.surface_hover, c.accent_cyan, 0.18), c.chip_fill)
+            } else {
+                v_grad(mix(c.surface_hover, c.chip_fill, 0.35), c.chip_fill)
+            };
+            let ring_col = if item.is_focused || hovered {
+                c.ring_white
+            } else if running {
+                Color { a: 0.88, ..c.ring_white }
+            } else {
+                Color { a: 0.78, ..c.ring_white }
+            };
+
+            let cap_face = container(icon_el)
+                .width(key_sz - 4.0)
+                .height(key_sz - 4.0)
+                .center_x(key_sz - 4.0)
+                .center_y(key_sz - 4.0)
+                .style(move |_| container::Style {
+                    background: Some(inner_bg),
+                    border: Border {
+                        color: ring_col,
+                        width: 1.8,
+                        radius: 11.0.into(),
+                    },
+                    ..Default::default()
+                });
+
+            let cap_inner = button(cap_face)
+                .padding(1.6)
+                .on_press(msg)
+                .style(move |_, st| {
+                    let pressed = matches!(st, button::Status::Pressed);
+                    button::Style {
+                        background: Some(Background::Color(c.line)),
+                        border: Border {
+                            color: c.line,
+                            width: 1.4,
+                            radius: 13.0.into(),
+                        },
+                        shadow: Shadow {
+                            color: c.line_shadow,
+                            offset: Vector::new(
+                                if is_left { 2.0 } else { -2.0 },
+                                if pressed || item.is_focused { 1.0 } else { 2.8 },
+                            ),
+                            blur_radius: 0.0,
+                        },
+                        text_color: c.ink,
+                        ..Default::default()
+                    }
+                });
+
+            let cap_visual: Element<'a, DockMsg> = if count > 1 {
+                let sheet = container(Space::new().width(key_sz - 6.0).height(key_sz - 6.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c.accent_mint)),
+                        border: Border {
+                            color: c.line,
+                            width: 1.4,
+                            radius: 10.0.into(),
+                        },
+                        ..Default::default()
+                    });
+                let offset_sheet = float(sheet).translate(move |_, _| {
+                    Vector::new(if is_left { 3.0 } else { -3.0 }, -3.0)
+                });
+                iced::widget::stack![offset_sheet, cap_inner].into()
+            } else {
+                cap_inner.into()
+            };
+
+            let dot_el: Element<'a, DockMsg> = Canvas::new(RunDiamondCanvas {
+                mode: if item.is_focused {
+                    RunDotMode::Focused
+                } else if running {
+                    RunDotMode::Running
+                } else {
+                    RunDotMode::None
+                },
+                focused_col: c.accent_mint,
+                running_col: c.green,
+                rim: c.ring_white,
+            })
+            .width(Length::Fixed(10.0))
+            .height(Length::Fixed(12.0))
+            .into();
+
+            let tile_row = if is_left {
+                row![dot_el, cap_visual]
+                    .spacing(2)
+                    .align_y(Alignment::Center)
+            } else {
+                row![cap_visual, dot_el]
+                    .spacing(2)
+                    .align_y(Alignment::Center)
+            };
+
+            let lift_pad = (lift * SIDE_MAX_LIFT).max(0.0);
+            let lifted = container(tile_row).padding(iced::Padding {
+                top: 0.0,
+                right: if is_left { 0.0 } else { lift_pad },
+                bottom: 0.0,
+                left: if is_left { lift_pad } else { 0.0 },
+            });
+
+            let slot = container(lifted)
+                .width(SIDE_SLOT_W)
+                .height(SIDE_SLOT_H)
+                .align_x(if is_left {
+                    iced::alignment::Horizontal::Left
+                } else {
+                    iced::alignment::Horizontal::Right
+                })
+                .align_y(iced::alignment::Vertical::Center);
+
+            bar_col = bar_col.push(
+                mouse_area(slot)
+                    .on_enter(DockMsg::HoverKey(Some(key_clone)))
+                    .on_exit(DockMsg::HoverKey(None)),
+            );
+        }
+
+        bar_col = bar_col.push(side_divider(c.surface_divider));
+
+        bar_col = bar_col.push(self.tool_key_side(
+            "tool:pin",
+            if self.pinned { "\u{f10d}" } else { "\u{f026}" },
+            c.accent_mint,
+            self.pinned,
+            c,
+            DockMsg::TogglePin,
+        ));
+
+        let has_media = !extras.media_title.trim().is_empty();
+        if has_media {
+            bar_col = bar_col.push(side_divider(c.surface_divider));
+            bar_col = bar_col.push(self.side_media_strip(extras, album_art, c));
+        }
+
+        let pill_body = container(bar_col)
+            .padding(iced::Padding {
+                top: 10.0,
+                right: if is_left { 5.0 } else { 4.0 },
+                bottom: 10.0,
+                left: if is_left { 4.0 } else { 5.0 },
+            })
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.surface)),
+                border: Border {
+                    color: c.ring_white,
+                    width: 2.2,
+                    radius: 22.0.into(),
+                },
+                ..Default::default()
+            });
+
+        let pill = container(pill_body)
+            .padding(2.0)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.line)),
+                border: Border {
+                    color: c.line,
+                    width: 1.8,
+                    radius: 24.0.into(),
+                },
+                shadow: Shadow {
+                    color: c.line_shadow,
+                    offset: Vector::new(if is_left { 4.0 } else { -4.0 }, 4.0),
+                    blur_radius: 0.0,
+                },
+                ..Default::default()
+            });
+
+        let vis_pop = self.visible_popup();
+        let popup_el: Option<Element<'a, DockMsg>> = match vis_pop {
+            DockPopup::None => None,
+            DockPopup::Clipboard => Some(
+                mouse_area(self.view_clipboard_popup(c))
+                    .on_press(DockMsg::Noop)
+                    .into(),
+            ),
+            DockPopup::Timer => Some(
+                mouse_area(self.view_timer_popup(c))
+                    .on_press(DockMsg::Noop)
+                    .into(),
+            ),
+        };
+
+        let companion: Element<'a, DockMsg> = if let Some(card) = popup_el {
+            let slide = self.popup_anim.slide_y(44.0);
+            let px = if is_left { -slide } else { slide };
+            float(card).translate(move |_, _| Vector::new(px, 0.0)).into()
+        } else if let Some(lbl) = self.hovered_tooltip_label(extras) {
+            let tip_y = self.side_tooltip_y_offset(has_media);
+            let chip = sekai_chip_pill(
+                text(lbl).size(10.5).font(BOLD_FONT).color(c.ring_white).into(),
+                Background::Color(c.chip_fill),
+                12.0,
+                [4, 11],
+                c,
+            );
+            float(
+                container(chip)
+                    .width(Length::Fixed(176.0))
+                    .align_x(if is_left {
+                        iced::alignment::Horizontal::Left
+                    } else {
+                        iced::alignment::Horizontal::Right
+                    }),
+            )
+            .translate(move |_, _| Vector::new(0.0, tip_y))
+            .into()
+        } else {
+            Space::new().width(1.0).height(1.0).into()
+        };
+
+        let dx = if is_left { -self.y_offset } else { self.y_offset };
+        let pill_wrapped: Element<'a, DockMsg> = if self.popup_anim.is_active() {
+            mouse_area(pill)
+                .on_press(DockMsg::Noop)
+                .on_enter(DockMsg::PointerEnter)
+                .on_exit(DockMsg::PointerExit)
+                .into()
+        } else {
+            pill.into()
+        };
+
+        let dock_row = if is_left {
+            row![pill_wrapped, companion]
+                .spacing(8)
+                .align_y(Alignment::Center)
+        } else {
+            row![companion, pill_wrapped]
+                .spacing(8)
+                .align_y(Alignment::Center)
+        };
+
+        let dock_wrap = float(
+            container(dock_row)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(if is_left {
+                    iced::alignment::Horizontal::Left
+                } else {
+                    iced::alignment::Horizontal::Right
+                })
+                .align_y(iced::alignment::Vertical::Center)
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: if is_left { 0.0 } else { 6.0 },
+                    bottom: 0.0,
+                    left: if is_left { 6.0 } else { 0.0 },
+                }),
+        )
+        .translate(move |_, _| Vector::new(dx, 0.0));
+
+        if self.popup_anim.is_active() {
+            let dim_a = 0.12 * self.popup_anim.progress.clamp(0.0, 1.0);
+            let dismiss_bg = mouse_area(
+                container(Space::new().width(Length::Fill).height(Length::Fill)).style(move |_| {
+                    container::Style {
+                        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, dim_a))),
+                        ..Default::default()
+                    }
+                }),
+            )
+            .on_press(DockMsg::ClosePopup)
+            .on_right_press(DockMsg::ClosePopup);
+
+            stack![dismiss_bg, dock_wrap]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            mouse_area(
+                container(dock_wrap)
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_enter(DockMsg::PointerEnter)
+            .on_exit(DockMsg::PointerExit)
+            .into()
+        }
+    }
+
+    fn tool_key_side<'a>(
+        &'a self,
+        id: &'static str,
+        icon_cp: &'static str,
+        accent: Color,
+        active: bool,
+        c: SekaiPalette,
+        msg: DockMsg,
+    ) -> Element<'a, DockMsg> {
+        let is_left = self.position == DockPosition::Left;
+        let hovered = self.hovered_key.as_deref() == Some(id);
+        let lift = self.lifts.get(id).copied().unwrap_or(0.0);
+        let key_sz = SIDE_BASE_KEY + lift * 2.5;
+        let lit = active || hovered;
+
+        let face = container(
+            text(icon_cp)
+                .font(MS_FONT)
+                .size(19.5 + lift * 1.5)
+                .color(if lit { c.on_accent } else { accent })
+                .line_height(1.0)
+                .align_x(iced::alignment::Horizontal::Center)
+                .align_y(iced::alignment::Vertical::Center),
+        )
+        .width(key_sz - 4.0)
+        .height(key_sz - 4.0)
+        .center_x(key_sz - 4.0)
+        .center_y(key_sz - 4.0)
+        .style(move |_| container::Style {
+            background: Some(if lit {
+                v_grad(mix(accent, c.ring_white, 0.28), accent)
+            } else {
+                v_grad(mix(c.surface_hover, c.chip_fill, 0.35), c.chip_fill)
+            }),
+            border: Border {
+                color: if lit {
+                    c.ring_white
+                } else {
+                    Color { a: 0.78, ..c.ring_white }
+                },
+                width: 1.8,
+                radius: 11.0.into(),
+            },
+            ..Default::default()
+        });
+
+        let btn = button(face)
+            .padding(1.6)
+            .on_press(msg)
+            .style(move |_, st| {
+                let pressed = matches!(st, button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(c.line)),
+                    border: Border {
+                        color: c.line,
+                        width: 1.4,
+                        radius: 13.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: c.line_shadow,
+                        offset: Vector::new(
+                            if is_left { 2.0 } else { -2.0 },
+                            if pressed || active { 1.0 } else { 2.8 },
+                        ),
+                        blur_radius: 0.0,
+                    },
+                    text_color: c.ink,
+                    ..Default::default()
+                }
+            });
+
+        let dot_el: Element<'a, DockMsg> = Canvas::new(RunDiamondCanvas {
+            mode: if active {
+                RunDotMode::Focused
+            } else {
+                RunDotMode::None
+            },
+            focused_col: accent,
+            running_col: accent,
+            rim: c.ring_white,
+        })
+        .width(Length::Fixed(10.0))
+        .height(Length::Fixed(12.0))
+        .into();
+
+        let r = if is_left {
+            row![dot_el, btn].spacing(2).align_y(Alignment::Center)
+        } else {
+            row![btn, dot_el].spacing(2).align_y(Alignment::Center)
+        };
+        let lift_pad = (lift * SIDE_MAX_LIFT).max(0.0);
+        let lifted = container(r).padding(iced::Padding {
+            top: 0.0,
+            right: if is_left { 0.0 } else { lift_pad },
+            bottom: 0.0,
+            left: if is_left { lift_pad } else { 0.0 },
+        });
+
+        let slot = container(lifted)
+            .width(SIDE_SLOT_W)
+            .height(SIDE_SLOT_H)
+            .align_x(if is_left {
+                iced::alignment::Horizontal::Left
+            } else {
+                iced::alignment::Horizontal::Right
+            })
+            .align_y(iced::alignment::Vertical::Center);
+        mouse_area(slot)
+            .on_enter(DockMsg::HoverKey(Some(id.to_string())))
+            .on_exit(DockMsg::HoverKey(None))
+            .into()
+    }
+
+    fn side_media_strip<'a>(
+        &'a self,
+        extras: &'a DesktopExtras,
+        album_art: Option<&'a iced::widget::image::Handle>,
+        c: SekaiPalette,
+    ) -> Element<'a, DockMsg> {
+        let art_box: Element<'a, DockMsg> = if let Some(h) = album_art {
+            container(
+                container(
+                    image((*h).clone())
+                        .width(38.0)
+                        .height(38.0)
+                        .content_fit(ContentFit::Cover),
+                )
+                .width(38.0)
+                .height(38.0)
+                .clip(true)
+                .style(|_| container::Style {
+                    border: Border {
+                        radius: 9.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .padding(1.6)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(if extras.media_playing {
+                    c.accent_mint
+                } else {
+                    c.ring_white
+                })),
+                border: Border {
+                    color: c.line,
+                    width: 1.4,
+                    radius: 11.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+        } else {
+            container(
+                Canvas::new(MiniEqCanvas {
+                    phase: self.eq_phase,
+                    color: c.on_accent,
+                })
+                .width(Length::Fixed(18.0))
+                .height(Length::Fixed(18.0)),
+            )
+            .width(41.0)
+            .height(41.0)
+            .center_x(41.0)
+            .center_y(41.0)
+            .style(move |_| container::Style {
+                background: Some(v_grad(c.accent_mint, c.accent_cyan)),
+                border: Border {
+                    color: c.ring_white,
+                    width: 1.6,
+                    radius: 11.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+        };
+
+        let badge = container(
+            text(if extras.media_playing { "\u{e034}" } else { "\u{e037}" })
+                .font(MS_FONT)
+                .size(11.5)
+                .color(c.on_accent)
+                .line_height(1.0),
+        )
+        .width(18.0)
+        .height(18.0)
+        .center_x(18.0)
+        .center_y(18.0)
+        .style(move |_| container::Style {
+            background: Some(v_grad(c.accent_mint, c.accent_cyan)),
+            border: Border {
+                color: c.ring_white,
+                width: 1.3,
+                radius: 9.0.into(),
+            },
+            ..Default::default()
+        });
+
+        let art_with_badge = stack![
+            art_box,
+            container(badge)
+                .width(42.0)
+                .height(42.0)
+                .align_x(iced::alignment::Horizontal::Right)
+                .align_y(iced::alignment::Vertical::Bottom),
+        ];
+
+        let art_btn = button(art_with_badge)
+            .padding(0)
+            .on_press(DockMsg::MediaToggle)
+            .style(|_, _| button::Style {
+                background: None,
+                ..Default::default()
+            });
+
+        let step_btn = |cp: &'static str, msg: DockMsg| -> Element<'a, DockMsg> {
+            button(
+                container(
+                    text(cp)
+                        .font(MS_FONT)
+                        .size(13.5)
+                        .color(c.ring_white)
+                        .line_height(1.0),
+                )
+                .width(22.0)
+                .height(20.0)
+                .center_x(22.0)
+                .center_y(20.0),
+            )
+            .padding(0)
+            .on_press(msg)
+            .style(move |_, st| {
+                let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(if hov {
+                        mix(c.surface_hover, c.accent_cyan, 0.35)
+                    } else {
+                        c.chip_fill
+                    })),
+                    border: Border {
+                        color: if hov {
+                            c.ring_white
+                        } else {
+                            Color { a: 0.48, ..c.ring_white }
+                        },
+                        width: 1.2,
+                        radius: 8.0.into(),
+                    },
+                    text_color: c.ink,
+                    ..Default::default()
+                }
+            })
+            .into()
+        };
+
+        let pod = container(
+            column![
+                art_btn,
+                row![
+                    step_btn("\u{e045}", DockMsg::MediaPrev),
+                    step_btn("\u{e044}", DockMsg::MediaNext),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(5)
+            .align_x(Alignment::Center),
+        )
+        .width(Length::Fixed(54.0))
+        .padding([6, 3])
+        .align_x(iced::alignment::Horizontal::Center)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c.surface_hover)),
+            border: Border {
+                color: Color { a: 0.42, ..c.surface_divider },
+                width: 1.3,
+                radius: 14.0.into(),
+            },
+            ..Default::default()
+        });
+
+        mouse_area(
+            container(pod)
+                .width(SIDE_SLOT_W)
+                .align_x(iced::alignment::Horizontal::Center),
+        )
+        .on_enter(DockMsg::HoverKey(Some("tool:media".into())))
+        .on_exit(DockMsg::HoverKey(None))
+        .into()
+    }
+
+    fn view_bottom<'a>(
         &'a self,
         palette: &'a ThemePalette,
         extras: &'a DesktopExtras,
@@ -887,26 +1725,7 @@ impl DockState {
             });
 
         // Floating tooltip strip cleanly above the pill (FIXED 34px height when no popup -> zero vertical jump!)
-        let hovered_label: Option<String> = self.hovered_key.as_deref().and_then(|hk| match hk {
-            "tool:search" => Some("Launcher".into()),
-            "tool:files" => Some("Files".into()),
-            "tool:mc" => Some("MC Tablet".into()),
-            "tool:clipboard" => Some("Clipboard".into()),
-            "tool:timer" => Some(
-                self.timer
-                    .active_short_status()
-                    .map(|t| format!("Timer · {t}"))
-                    .unwrap_or_else(|| "Timer & Pomodoro".into()),
-            ),
-            "tool:pin" => Some(if self.pinned { "Pinned" } else { "Auto-Hide" }.into()),
-            other => self.items.iter().find(|it| it.key == other).map(|it| {
-                if it.window_ids.len() > 1 {
-                    format!("{} ({})", compact_name(&it.label, 18), it.window_ids.len())
-                } else {
-                    compact_name(&it.label, 18)
-                }
-            }),
-        });
+        let hovered_label: Option<String> = self.hovered_tooltip_label(extras);
 
         let vis_pop = self.visible_popup();
         let popup_el: Option<Element<'a, DockMsg>> = match vis_pop {
@@ -1823,6 +2642,23 @@ fn divider<'a, M: 'a>(accent: Color) -> Element<'a, M> {
     .into()
 }
 
+fn side_divider<'a, M: 'a>(accent: Color) -> Element<'a, M> {
+    container(
+        container(Space::new().width(28.0).height(2.0)).style(move |_| container::Style {
+            background: Some(Background::Color(Color { a: 0.38, ..accent })),
+            border: Border {
+                radius: 2.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    )
+    .padding([4, 0])
+    .width(SIDE_SLOT_W)
+    .align_x(iced::alignment::Horizontal::Center)
+    .into()
+}
+
 fn compact_name(s: &str, max_chars: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= max_chars {
@@ -1974,5 +2810,25 @@ mod tests {
         assert!(pomo_done.is_some());
         assert_eq!(t.pomo_completed, 1);
         assert_eq!(t.pomo_phase, PomoPhase::ShortBreak);
+    }
+
+    #[test]
+    fn side_dock_position_sizes_and_tooltip_offsets() {
+        assert_eq!(DockPosition::from_str_lossy("left"), DockPosition::Left);
+        assert_eq!(DockPosition::from_str_lossy("RIGHT"), DockPosition::Right);
+        assert_eq!(DockPosition::from_str_lossy("bottom"), DockPosition::Bottom);
+        assert_eq!(DockPosition::from_str_lossy("unknown"), DockPosition::Left);
+
+        let mut d = DockState::new();
+        assert_eq!(d.position, DockPosition::Left);
+        assert_eq!(d.surface_size(), DOCK_SIDE_SZ);
+        d.hovered_key = Some("tool:search".into());
+        let top_y = d.side_tooltip_y_offset(true);
+        d.hovered_key = Some("tool:media".into());
+        let bot_y = d.side_tooltip_y_offset(true);
+        assert!(top_y < 0.0 && bot_y > 0.0 && top_y < bot_y);
+
+        assert!(d.set_position(DockPosition::Bottom));
+        assert_eq!(d.surface_size(), DOCK_BOTTOM_SZ);
     }
 }

@@ -11,8 +11,9 @@ use crate::desktop_info::{
     refresh_weather_cache_if_stale,
 };
 use crate::dock::{
-    ClipEntry, DOCK_HOT_STRIP_H, DOCK_SZ, DockMsg, DockPopup, DockState, PomoPhase,
-    copy_cliphist_entry, delete_cliphist_entry, load_cliphist_sync,
+    ClipEntry, DOCK_HOT_STRIP_H, DOCK_HOT_STRIP_W, DOCK_SIDE_PILL_W, DockMsg, DockPopup,
+    DockPosition, DockState, PomoPhase, copy_cliphist_entry, delete_cliphist_entry,
+    load_cliphist_sync,
 };
 use crate::eq_widget::PresetCategory;
 use crate::game_hud::{HUD_SZ, view_game_hud};
@@ -253,6 +254,45 @@ fn bottom_strip_region(w: i32, h: i32, strip_h: i32) -> ActionCallback {
     })
 }
 
+fn dock_anchor(pos: DockPosition) -> Anchor {
+    match pos {
+        DockPosition::Left => Anchor::Left,
+        DockPosition::Right => Anchor::Right,
+        DockPosition::Bottom => Anchor::Bottom,
+    }
+}
+
+fn dock_hidden_region(pos: DockPosition, sz: (u32, u32)) -> ActionCallback {
+    let (w, h) = (sz.0 as i32, sz.1 as i32);
+    match pos {
+        DockPosition::Left => ActionCallback::new(move |region| {
+            region.add(0, 0, DOCK_HOT_STRIP_W.min(w), h);
+        }),
+        DockPosition::Right => ActionCallback::new(move |region| {
+            let sw = DOCK_HOT_STRIP_W.min(w);
+            region.add((w - sw).max(0), 0, sw, h);
+        }),
+        DockPosition::Bottom => bottom_strip_region(w, h, DOCK_HOT_STRIP_H),
+    }
+}
+
+fn dock_active_region(pos: DockPosition, sz: (u32, u32), has_popup: bool) -> ActionCallback {
+    let (w, h) = (sz.0 as i32, sz.1 as i32);
+    if has_popup {
+        return full_region(w, h);
+    }
+    match pos {
+        DockPosition::Left => ActionCallback::new(move |region| {
+            region.add(0, 0, DOCK_SIDE_PILL_W.min(w), h);
+        }),
+        DockPosition::Right => ActionCallback::new(move |region| {
+            let pw = DOCK_SIDE_PILL_W.min(w);
+            region.add((w - pw).max(0), 0, pw, h);
+        }),
+        DockPosition::Bottom => full_region(w, h),
+    }
+}
+
 fn top_region(w: i32, h: i32) -> ActionCallback {
     let h = h.max(0);
     ActionCallback::new(move |region| {
@@ -406,6 +446,7 @@ impl WibuUiDaemon {
         let pocket = PocketPhoneState::new(flat);
         let mc = McTabletState::new(flat);
         let mut dock = DockState::new();
+        dock.set_position(DockPosition::from_str_lossy(&ui_cfg.dock_position));
         dock.rebuild_items(&launcher.apps, &niri);
         let polkit = PolkitUiState::new();
         let shot = ScreenshotState::new();
@@ -445,8 +486,8 @@ impl WibuUiDaemon {
         let init_tasks = Task::batch([
             mk_spawn(
                 dock_id,
-                DOCK_SZ,
-                Anchor::Bottom,
+                dock.surface_size(),
+                dock_anchor(dock.position),
                 (0, 0, 0, 0),
                 if auto_dock { Layer::Top } else { Layer::Background },
                 0,
@@ -992,7 +1033,7 @@ impl WibuUiDaemon {
         Task::batch([
             Task::done(DaemonMsg::SizeChange {
                 id: self.dock_id,
-                size: DOCK_SZ,
+                size: self.dock.position.base_size(),
             }),
             park_surface(self.dock_id, 0, Some((0, 0, 0, 0)), true),
         ])
@@ -1000,10 +1041,16 @@ impl WibuUiDaemon {
 
     fn sync_dock_popup_surface(&self) -> Task<DaemonMsg> {
         let sz = self.dock.surface_size();
-        let kbd = if self.dock.has_popup() {
+        let has_popup = self.dock.has_popup();
+        let kbd = if has_popup {
             KeyboardInteractivity::OnDemand
         } else {
             KeyboardInteractivity::None
+        };
+        let region = if !has_popup && self.dock.hidden {
+            dock_hidden_region(self.dock.position, sz)
+        } else {
+            dock_active_region(self.dock.position, sz, has_popup)
         };
         Task::batch([
             Task::done(DaemonMsg::KeyboardInteractivityChange {
@@ -1016,7 +1063,36 @@ impl WibuUiDaemon {
             }),
             Task::done(DaemonMsg::SetInputRegion {
                 id: self.dock_id,
-                callback: full_region(sz.0 as i32, sz.1 as i32),
+                callback: region,
+            }),
+        ])
+    }
+
+    fn reposition_dock_surface(&self) -> Task<DaemonMsg> {
+        let sz = self.dock.surface_size();
+        let region = if !self.dock_vis {
+            empty_region()
+        } else if self.dock.hidden && !self.dock.has_popup() {
+            dock_hidden_region(self.dock.position, sz)
+        } else {
+            dock_active_region(self.dock.position, sz, self.dock.has_popup())
+        };
+        Task::batch([
+            Task::done(DaemonMsg::AnchorChange {
+                id: self.dock_id,
+                anchor: dock_anchor(self.dock.position),
+            }),
+            Task::done(DaemonMsg::SizeChange {
+                id: self.dock_id,
+                size: sz,
+            }),
+            Task::done(DaemonMsg::MarginChange {
+                id: self.dock_id,
+                margin: (0, 0, 0, 0),
+            }),
+            Task::done(DaemonMsg::SetInputRegion {
+                id: self.dock_id,
+                callback: region,
             }),
         ])
     }
@@ -1271,14 +1347,19 @@ impl WibuUiDaemon {
         }
     }
 
-    fn apply_shell_config(&mut self, cfg: ShellConfig) {
+    fn apply_shell_config(&mut self, cfg: ShellConfig) -> bool {
         self.ui_cfg.depth_effect = cfg.depth_effect.clone();
         self.ui_cfg.osd_timeout_ms = cfg.osd_timeout_ms;
         self.ui_cfg.auto_show_bar = cfg.auto_show_bar;
         self.ui_cfg.auto_show_dock = cfg.auto_show_dock;
+        self.ui_cfg.dock_position = cfg.dock_position.clone();
+        let pos_changed = self
+            .dock
+            .set_position(DockPosition::from_str_lossy(&cfg.dock_position));
         self.clip_studio.auto_paste = cfg.clip_auto_paste;
         self.settings_studio.config = cfg.clone();
         self.shell_cfg = cfg;
+        pos_changed
     }
 
     fn hide_shot_preview(&mut self) -> Task<DaemonMsg> {
@@ -1714,7 +1795,7 @@ impl WibuUiDaemon {
                 let sz = self.dock.surface_size();
                 tasks.push(Task::done(DaemonMsg::SetInputRegion {
                     id: self.dock_id,
-                    callback: bottom_strip_region(sz.0 as i32, sz.1 as i32, DOCK_HOT_STRIP_H),
+                    callback: dock_hidden_region(self.dock.position, sz),
                 }));
             }
         }
@@ -1824,7 +1905,7 @@ impl WibuUiDaemon {
                     let sz = self.dock.surface_size();
                     return Task::done(DaemonMsg::SetInputRegion {
                         id: self.dock_id,
-                        callback: bottom_strip_region(sz.0 as i32, sz.1 as i32, DOCK_HOT_STRIP_H),
+                        callback: dock_hidden_region(self.dock.position, sz),
                     });
                 }
                 if !self.is_visible(id) {
@@ -2132,16 +2213,21 @@ impl WibuUiDaemon {
                         self.dock_input_full = true;
                         self.dock.rebuild_items(&self.launcher.apps, &self.niri);
                         self.dock.start_reveal();
+                        let sz = self.dock.surface_size();
                         let show = show_surface(
                             self.dock_id,
                             Layer::Top,
                             KeyboardInteractivity::None,
-                            self.dock.surface_size(),
+                            sz,
                             0,
                             (0, 0, 0, 0),
-                            true,
+                            false,
                         );
-                        Task::batch([show, fetch_all_task()])
+                        let region = Task::done(DaemonMsg::SetInputRegion {
+                            id: self.dock_id,
+                            callback: dock_active_region(self.dock.position, sz, self.dock.has_popup()),
+                        });
+                        Task::batch([show, region, fetch_all_task()])
                     }
                     "clipboard" | "dock-clipboard" => self.toggle_clipboard_studio(),
                     "wallpapers" | "wallpaper" => self.toggle_wallpapers(),
@@ -2422,7 +2508,9 @@ impl WibuUiDaemon {
             }
             DaemonMsg::ClockTick => Task::none(),
             DaemonMsg::ConfigLoaded(cfg) => {
-                self.apply_shell_config(cfg);
+                if self.apply_shell_config(cfg) {
+                    return self.reposition_dock_surface();
+                }
                 Task::none()
             }
             DaemonMsg::SmartModeLoaded(m) => {
@@ -2620,6 +2708,25 @@ impl WibuUiDaemon {
                     self.apply_shell_config(cfg.clone());
                     self.settings_studio.set_status("Auto-show Dock diperbarui");
                     Self::save_config_task(cfg)
+                }
+                SettingsMsg::SetDockPosition(pos) => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.dock_position = pos.clone();
+                    self.apply_shell_config(cfg.clone());
+                    let label = match pos.as_str() {
+                        "right" => "Samping Kanan",
+                        "bottom" => "Bawah",
+                        _ => "Samping Kiri",
+                    };
+                    self.settings_studio
+                        .set_status(format!("Posisi Dock dipindah ke {label}"));
+                    let mut tasks = vec![Self::save_config_task(cfg)];
+                    if self.dock_vis {
+                        self.dock.start_reveal();
+                        self.dock_input_full = true;
+                        tasks.push(self.reposition_dock_surface());
+                    }
+                    Task::batch(tasks)
                 }
                 SettingsMsg::ToggleClock24h => {
                     let mut cfg = self.shell_cfg.clone();
@@ -2947,7 +3054,11 @@ impl WibuUiDaemon {
                             let sz = self.dock.surface_size();
                             return Task::done(DaemonMsg::SetInputRegion {
                                 id: self.dock_id,
-                                callback: full_region(sz.0 as i32, sz.1 as i32),
+                                callback: dock_active_region(
+                                    self.dock.position,
+                                    sz,
+                                    self.dock.has_popup(),
+                                ),
                             });
                         }
                     }
@@ -3101,7 +3212,11 @@ impl WibuUiDaemon {
                             let sz = self.dock.surface_size();
                             return Task::done(DaemonMsg::SetInputRegion {
                                 id: self.dock_id,
-                                callback: full_region(sz.0 as i32, sz.1 as i32),
+                                callback: dock_active_region(
+                                    self.dock.position,
+                                    sz,
+                                    self.dock.has_popup(),
+                                ),
                             });
                         }
                     }

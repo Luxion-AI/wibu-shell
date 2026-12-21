@@ -33,6 +33,7 @@ pub enum SettingsMsg {
     SetOsdMs(u64),
     ToggleAutoBar,
     ToggleAutoDock,
+    SetDockPosition(String),
     ToggleClock24h,
     ToggleClockSec,
     ToggleClipAutoPaste,
@@ -313,10 +314,22 @@ impl SettingsStudioState {
         );
         let dock_row = toggle_row(
             "Tampilkan Dock saat Boot",
-            "Auto-hide Dock di tepi bawah layar",
+            "Auto-hide Dock di tepi layar",
             cfg.auto_show_dock,
             c,
             SettingsMsg::ToggleAutoDock,
+        );
+        let dock_pos_row = setting_row(
+            "Posisi Dock",
+            "Tempel di tepi kiri, kanan, atau bawah layar",
+            row![
+                choice_btn("Kiri", cfg.dock_position == "left", c, SettingsMsg::SetDockPosition("left".into())),
+                choice_btn("Kanan", cfg.dock_position == "right", c, SettingsMsg::SetDockPosition("right".into())),
+                choice_btn("Bawah", cfg.dock_position == "bottom", c, SettingsMsg::SetDockPosition("bottom".into())),
+            ]
+            .spacing(5)
+            .into(),
+            c,
         );
         let clk_row = setting_row(
             "Format Jam Top Bar",
@@ -337,7 +350,7 @@ impl SettingsStudioState {
             SettingsMsg::ToggleClipAutoPaste,
         );
 
-        column![depth_row, osd_row, bar_row, dock_row, clk_row, clip_row]
+        column![depth_row, osd_row, bar_row, dock_row, dock_pos_row, clk_row, clip_row]
             .spacing(7)
             .into()
     }

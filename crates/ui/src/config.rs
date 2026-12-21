@@ -4,6 +4,7 @@ pub struct UiConfig {
     pub osd_timeout_ms: u64,
     pub auto_show_bar: bool,
     pub auto_show_dock: bool,
+    pub dock_position: String,
 }
 
 impl Default for UiConfig {
@@ -13,6 +14,7 @@ impl Default for UiConfig {
             osd_timeout_ms: 1600,
             auto_show_bar: true,
             auto_show_dock: true,
+            dock_position: "left".into(),
         }
     }
 }
@@ -53,6 +55,12 @@ pub fn load_ui_config() -> UiConfig {
                 }
                 "auto_show_dock" => {
                     cfg.auto_show_dock = matches!(val.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
+                }
+                "dock_position" if !val.is_empty() => {
+                    let p = val.to_ascii_lowercase();
+                    if matches!(p.as_str(), "left" | "right" | "bottom") {
+                        cfg.dock_position = p;
+                    }
                 }
                 _ => {}
             }
