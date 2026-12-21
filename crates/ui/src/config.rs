@@ -5,6 +5,9 @@ pub struct UiConfig {
     pub auto_show_bar: bool,
     pub auto_show_dock: bool,
     pub dock_position: String,
+    pub bar_style: String,
+    pub bar_show_updates: bool,
+    pub updates_check_aur: bool,
 }
 
 impl Default for UiConfig {
@@ -15,6 +18,9 @@ impl Default for UiConfig {
             auto_show_bar: true,
             auto_show_dock: true,
             dock_position: "left".into(),
+            bar_style: "float".into(),
+            bar_show_updates: true,
+            updates_check_aur: true,
         }
     }
 }
@@ -61,6 +67,18 @@ pub fn load_ui_config() -> UiConfig {
                     if matches!(p.as_str(), "left" | "right" | "bottom") {
                         cfg.dock_position = p;
                     }
+                }
+                "bar_style" if !val.is_empty() => {
+                    let s = val.to_ascii_lowercase();
+                    if matches!(s.as_str(), "float" | "capsule" | "straight" | "transparent") {
+                        cfg.bar_style = s;
+                    }
+                }
+                "bar_show_updates" => {
+                    cfg.bar_show_updates = matches!(val.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
+                }
+                "updates_check_aur" => {
+                    cfg.updates_check_aur = matches!(val.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
                 }
                 _ => {}
             }

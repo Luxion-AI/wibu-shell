@@ -194,6 +194,9 @@ pub fn main() -> Result<(), iced_layershell::Error> {
                 | "bar-resources"
                 | "bar-notifications"
                 | "bar-workspaces"
+                | "bar-tray"
+                | "bar-privacy"
+                | "bar-updates"
         )
     {
         let sub = std::env::args().nth(2);
@@ -1050,7 +1053,14 @@ impl WibuApp {
                 | ViewAction::MediaPresetCategory(_)
                 | ViewAction::MediaOpenEasyEffects
                 | ViewAction::MediaToggleAutoEq
-                | ViewAction::MediaBindAutoEqCurrent => Task::none(),
+                | ViewAction::MediaBindAutoEqCurrent
+                | ViewAction::TrayActivate { .. }
+                | ViewAction::TrayOpenMenu { .. }
+                | ViewAction::TrayMenuClick { .. }
+                | ViewAction::TrayMenuBack
+                | ViewAction::TrayTogglePin(_)
+                | ViewAction::UpdatesRefresh
+                | ViewAction::UpdatesUpgrade => Task::none(),
                 ViewAction::Close => {
                     if matches!(self.mode, UiMode::PowerMenu) {
                         self.power.start_close_animation();
@@ -1180,6 +1190,15 @@ impl WibuApp {
             UiMode::Dock | UiMode::Bar => {
                 static DEFAULT_MODES: std::sync::LazyLock<wibu_proto::SmartModeSnapshot> =
                     std::sync::LazyLock::new(Default::default);
+                static DEFAULT_TRAY: std::sync::LazyLock<wibu_proto::TraySnapshot> =
+                    std::sync::LazyLock::new(Default::default);
+                static DEFAULT_TRAY_ICONS: std::sync::LazyLock<
+                    std::collections::HashMap<String, ActiveAppIcon>,
+                > = std::sync::LazyLock::new(Default::default);
+                static DEFAULT_PRIVACY: std::sync::LazyLock<wibu_proto::PrivacySnapshot> =
+                    std::sync::LazyLock::new(Default::default);
+                static DEFAULT_UPDATES: std::sync::LazyLock<wibu_proto::UpdatesSnapshot> =
+                    std::sync::LazyLock::new(Default::default);
                 view_bar(
                     BarViewArgs {
                         palette: &self.palette,
@@ -1209,6 +1228,14 @@ impl WibuApp {
                         weather_tab: 0,
                         weather_hourly: false,
                         cal_month_offset: 0,
+                        tray: &DEFAULT_TRAY,
+                        tray_icons: &DEFAULT_TRAY_ICONS,
+                        tray_menu_target: None,
+                        tray_menu_entries: &[],
+                        privacy: &DEFAULT_PRIVACY,
+                        updates: &DEFAULT_UPDATES,
+                        bar_show_updates: true,
+                        bar_style: "float",
                     },
                     Message::Action,
                 )

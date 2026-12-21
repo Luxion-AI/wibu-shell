@@ -106,6 +106,27 @@ pub enum Request {
     PolkitRespond { cookie: String, response: String },
     PolkitCancel { cookie: String },
     PolkitDemo,
+    TrayList,
+    TrayActivate {
+        service: String,
+        path: String,
+        secondary: bool,
+    },
+    TrayGetMenu {
+        service: String,
+        menu_path: String,
+    },
+    TrayMenuClick {
+        service: String,
+        menu_path: String,
+        id: i32,
+    },
+    TrayTogglePin {
+        id: String,
+    },
+    PrivacyStatus,
+    UpdatesStatus,
+    UpdatesRefresh,
     UiShow { panel: String, title: Option<String>, value: Option<u8> },
     UiClose { panel: Option<String> },
 }
@@ -126,6 +147,14 @@ pub enum Response {
     Config(ShellConfig),
     Notifications(NotificationSnapshot),
     PolkitStatus { prompt: Option<PolkitPromptInfo> },
+    Tray(TraySnapshot),
+    TrayMenu {
+        service: String,
+        menu_path: String,
+        entries: Vec<TrayMenuEntry>,
+    },
+    Privacy(PrivacySnapshot),
+    Updates(UpdatesSnapshot),
     Ok { message: String },
     Error { message: String },
 }
@@ -350,6 +379,69 @@ pub struct WallpaperStudioSnapshot {
     pub rgb_sync_wallpaper: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrayItem {
+    pub service: String,
+    pub path: String,
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub icon_name: String,
+    pub icon_path: Option<String>,
+    pub menu_path: Option<String>,
+    pub item_is_menu: bool,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrayMenuEntry {
+    pub id: i32,
+    pub label: String,
+    pub enabled: bool,
+    pub is_separator: bool,
+    pub toggle_type: String,
+    pub toggle_state: i32,
+    pub children: Vec<TrayMenuEntry>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TraySnapshot {
+    pub items: Vec<TrayItem>,
+    pub pinned_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PrivacySnapshot {
+    pub mic_apps: Vec<String>,
+    pub audio_apps: Vec<String>,
+    pub screen_apps: Vec<String>,
+    pub mic_muted: bool,
+}
+
+impl PrivacySnapshot {
+    pub fn any_live(&self) -> bool {
+        !self.mic_apps.is_empty() || !self.audio_apps.is_empty() || !self.screen_apps.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PackageUpdate {
+    pub name: String,
+    pub old_ver: String,
+    pub new_ver: String,
+    pub is_aur: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdatesSnapshot {
+    pub check_state: String,
+    pub repo_count: u32,
+    pub aur_count: u32,
+    pub total: u32,
+    pub packages: Vec<PackageUpdate>,
+    pub checked_at: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ShellConfig {
@@ -358,6 +450,9 @@ pub struct ShellConfig {
     pub auto_show_bar: bool,
     pub auto_show_dock: bool,
     pub dock_position: String,
+    pub bar_style: String,
+    pub bar_show_updates: bool,
+    pub updates_check_aur: bool,
     pub clock_24h: bool,
     pub clock_seconds: bool,
     pub clip_auto_paste: bool,
@@ -380,6 +475,9 @@ impl Default for ShellConfig {
             auto_show_bar: true,
             auto_show_dock: true,
             dock_position: "left".into(),
+            bar_style: "float".into(),
+            bar_show_updates: true,
+            updates_check_aur: true,
             clock_24h: true,
             clock_seconds: false,
             clip_auto_paste: true,
@@ -602,5 +700,27 @@ mod tests {
                 prompt: Some(PolkitPromptInfo { cookie, .. })
             } if cookie == "c1"
         ));
+
+        let upd = Response::Updates(UpdatesSnapshot {
+            check_state: "ok".into(),
+            repo_count: 3,
+            aur_count: 1,
+            total: 4,
+            packages: vec![],
+            checked_at: 123,
+        });
+        let ju = serde_json::to_string(&upd).expect("serialize updates");
+        let ru: Response = serde_json::from_str(&ju).expect("deserialize updates");
+        assert!(matches!(ru, Response::Updates(u) if u.check_state == "ok" && u.total == 4));
+
+        let tr = Response::Tray(TraySnapshot::default());
+        let jt = serde_json::to_string(&tr).expect("serialize tray");
+        let rt: Response = serde_json::from_str(&jt).expect("deserialize tray");
+        assert!(matches!(rt, Response::Tray(_)));
+
+        let pr = Response::Privacy(PrivacySnapshot::default());
+        let jp = serde_json::to_string(&pr).expect("serialize privacy");
+        let rp: Response = serde_json::from_str(&jp).expect("deserialize privacy");
+        assert!(matches!(rp, Response::Privacy(_)));
     }
 }

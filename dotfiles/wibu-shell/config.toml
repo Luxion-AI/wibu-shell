@@ -8,6 +8,10 @@ auto_show_bar = true
 auto_show_dock = true
 # "left", "right", or "bottom"
 dock_position = "left"
+# "float", "capsule", "straight", or "transparent"
+bar_style = "float"
+bar_show_updates = true
+updates_check_aur = true
 clock_24h = true
 clock_seconds = false
 renderer = "tiny-skia"

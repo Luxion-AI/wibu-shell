@@ -60,8 +60,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use wibu_proto::{
     AppEntry, AudioSnapshot, ClipboardSnapshot, LaptopStatus, NiriSnapshot, NotificationSnapshot,
-    PolkitPromptInfo, Request, Response, ShellConfig, SmartModeSnapshot, SystemControlSnapshot,
-    ThemePalette, WallpaperStudioSnapshot, ui_socket_path,
+    PolkitPromptInfo, PrivacySnapshot, Request, Response, ShellConfig, SmartModeSnapshot,
+    SystemControlSnapshot, ThemePalette, TrayMenuEntry, TraySnapshot, UpdatesSnapshot,
+    WallpaperStudioSnapshot, ui_socket_path,
 };
 
 const LAUNCHER_SZ: (u32, u32) = (740, 840);
@@ -105,6 +106,11 @@ enum DaemonMsg {
     RefreshSysCtl,
     RefreshExtras,
     RefreshWeather,
+    RefreshWaveA,
+    WaveALoaded(TraySnapshot, PrivacySnapshot, UpdatesSnapshot),
+    TrayLoaded(TraySnapshot),
+    TrayMenuLoaded(String, String, Vec<TrayMenuEntry>),
+    UpdatesLoaded(UpdatesSnapshot),
     ThemeChanged,
     ThemeLoaded(ThemePalette),
     NiriEvent,
@@ -147,6 +153,12 @@ struct WibuUiDaemon {
     niri: NiriSnapshot,
     audio: AudioSnapshot,
     sysctl: SystemControlSnapshot,
+    tray: TraySnapshot,
+    tray_icons: HashMap<String, ActiveAppIcon>,
+    tray_menu_target: Option<(String, String, String)>,
+    tray_menu_entries: Vec<TrayMenuEntry>,
+    privacy: PrivacySnapshot,
+    updates: UpdatesSnapshot,
     extras: DesktopExtras,
     launcher: LauncherState,
     hub: HubPhoneState,
@@ -427,6 +439,11 @@ impl WibuUiDaemon {
 
         let auto_bar = ui_cfg.auto_show_bar;
         let auto_dock = ui_cfg.auto_show_dock;
+        let bar_top_active = if ui_cfg.bar_style == "straight" {
+            0
+        } else {
+            BAR_ACTIVE_TOP
+        };
 
         // Allocate ONLY Top Bar & Dock on boot (2 surfaces instead of 15 -> 7.5x fewer Vulkan presents!).
         let mk_spawn = |id: Id,
@@ -466,7 +483,7 @@ impl WibuUiDaemon {
                 bar_id,
                 BAR_SZ,
                 Anchor::Top | Anchor::Left | Anchor::Right,
-                (if auto_bar { BAR_ACTIVE_TOP } else { BAR_HIDDEN_TOP }, 0, 0, 0),
+                (if auto_bar { bar_top_active } else { BAR_HIDDEN_TOP }, 0, 0, 0),
                 if auto_bar { Layer::Top } else { Layer::Background },
                 if auto_bar { 52 } else { 0 },
                 false,
@@ -485,6 +502,7 @@ impl WibuUiDaemon {
             ),
             Self::fetch_config_task(),
             Self::fetch_smart_modes_task(),
+            Self::fetch_wave_a_task(),
         ]);
 
         let mut app = Self {
@@ -496,6 +514,12 @@ impl WibuUiDaemon {
                 niri,
                 audio,
                 sysctl,
+                tray: TraySnapshot::default(),
+                tray_icons: HashMap::new(),
+                tray_menu_target: None,
+                tray_menu_entries: Vec::new(),
+                privacy: PrivacySnapshot::default(),
+                updates: UpdatesSnapshot::default(),
                 extras,
                 launcher,
                 hub,
@@ -566,7 +590,7 @@ impl WibuUiDaemon {
                 weather_tab: 0,
                 weather_hourly: false,
                 cal_month_offset: 0,
-                bar_margin_top: if auto_bar { BAR_ACTIVE_TOP } else { BAR_HIDDEN_TOP },
+                bar_margin_top: if auto_bar { bar_top_active } else { BAR_HIDDEN_TOP },
                 bar_open_started: None,
                 bar_close_started: None,
                 active_icon_cache: HashMap::new(),
@@ -728,6 +752,9 @@ impl WibuUiDaemon {
                     .map(|_| DaemonMsg::RefreshExtras),
             );
         }
+        if self.bar_vis {
+            subs.push(iced::time::every(Duration::from_secs(4)).map(|_| DaemonMsg::RefreshWaveA));
+        }
         if self.hub_vis && self.hub.tab == HubTab::Net && self.sysctl.bt_scanning {
             subs.push(iced::time::every(Duration::from_millis(1600)).map(|_| DaemonMsg::RefreshSysCtl));
         }
@@ -748,6 +775,52 @@ impl WibuUiDaemon {
             },
             DaemonMsg::ExtrasLoaded,
         )
+    }
+
+    fn fetch_wave_a_task() -> Task<DaemonMsg> {
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| {
+                    let tray = match rpc(&Request::TrayList) {
+                        Ok(Response::Tray(t)) => t,
+                        _ => TraySnapshot::default(),
+                    };
+                    let priv_s = match rpc(&Request::PrivacyStatus) {
+                        Ok(Response::Privacy(p)) => p,
+                        _ => PrivacySnapshot::default(),
+                    };
+                    let upd = match rpc(&Request::UpdatesStatus) {
+                        Ok(Response::Updates(u)) => u,
+                        _ => UpdatesSnapshot::default(),
+                    };
+                    (tray, priv_s, upd)
+                })
+                .await
+                .unwrap_or_default()
+            },
+            |(t, p, u)| DaemonMsg::WaveALoaded(t, p, u),
+        )
+    }
+
+    fn sync_tray_icon_cache(&mut self) {
+        for it in &self.tray.items {
+            if let Some(path) = &it.icon_path
+                && !self.tray_icons.contains_key(path)
+            {
+                let handle = load_app_icon_handle(path);
+                if !matches!(handle, ActiveAppIcon::None) {
+                    self.tray_icons.insert(path.clone(), handle);
+                }
+            }
+        }
+    }
+
+    fn bar_active_top(&self) -> i32 {
+        if self.shell_cfg.bar_style == "straight" {
+            0
+        } else {
+            BAR_ACTIVE_TOP
+        }
     }
 
     fn fetch_audio_task() -> Task<DaemonMsg> {
@@ -929,6 +1002,7 @@ impl WibuUiDaemon {
                 },
                 DaemonMsg::ExtrasLoaded,
             ),
+            BarPopup::Tray | BarPopup::Privacy | BarPopup::Updates => Self::fetch_wave_a_task(),
             BarPopup::None => Task::none(),
             _ => self.refresh_extras_task(),
         }
@@ -1337,6 +1411,9 @@ impl WibuUiDaemon {
         self.ui_cfg.auto_show_bar = cfg.auto_show_bar;
         self.ui_cfg.auto_show_dock = cfg.auto_show_dock;
         self.ui_cfg.dock_position = cfg.dock_position.clone();
+        self.ui_cfg.bar_style = cfg.bar_style.clone();
+        self.ui_cfg.bar_show_updates = cfg.bar_show_updates;
+        self.ui_cfg.updates_check_aur = cfg.updates_check_aur;
         let pos_changed = self
             .dock
             .set_position(DockPosition::from_str_lossy(&cfg.dock_position));
@@ -2237,7 +2314,8 @@ impl WibuUiDaemon {
                         Task::batch(tasks)
                     }
                     "bar-media" | "bar-weather" | "bar-calendar" | "bar-battery"
-                    | "bar-resources" | "bar-notifications" | "bar-workspaces" => {
+                    | "bar-resources" | "bar-notifications" | "bar-workspaces"
+                    | "bar-tray" | "bar-privacy" | "bar-updates" => {
                         let target = match panel.as_str() {
                             "bar-media" => {
                                 if let Some(sub) = title.as_deref() {
@@ -2263,6 +2341,9 @@ impl WibuUiDaemon {
                             "bar-battery" => BarPopup::Battery,
                             "bar-resources" => BarPopup::Resources,
                             "bar-workspaces" => BarPopup::Workspaces,
+                            "bar-tray" => BarPopup::Tray,
+                            "bar-privacy" => BarPopup::Privacy,
+                            "bar-updates" => BarPopup::Updates,
                             _ => BarPopup::Notifications,
                         };
                         let mut tasks = Vec::new();
@@ -2699,6 +2780,44 @@ impl WibuUiDaemon {
                         tasks.push(self.reposition_dock_surface());
                     }
                     Task::batch(tasks)
+                }
+                SettingsMsg::SetBarStyle(style) => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.bar_style = style.clone();
+                    self.apply_shell_config(cfg.clone());
+                    let label = match style.as_str() {
+                        "capsule" => "Capsule",
+                        "straight" => "Straight",
+                        "transparent" => "Transparan",
+                        _ => "Float",
+                    };
+                    self.settings_studio
+                        .set_status(format!("Gaya Top Bar diubah ke {label}"));
+                    let mut tasks = vec![Self::save_config_task(cfg)];
+                    if self.bar_vis {
+                        let top = self.bar_active_top();
+                        self.bar_margin_top = top;
+                        tasks.push(Task::done(DaemonMsg::MarginChange {
+                            id: self.bar_id,
+                            margin: (top, 0, 0, 0),
+                        }));
+                    }
+                    Task::batch(tasks)
+                }
+                SettingsMsg::ToggleBarUpdates => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.bar_show_updates = !cfg.bar_show_updates;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio
+                        .set_status("Badge Arch/AUR Updates diperbarui");
+                    Task::batch([Self::save_config_task(cfg), Self::fetch_wave_a_task()])
+                }
+                SettingsMsg::ToggleUpdatesAur => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.updates_check_aur = !cfg.updates_check_aur;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio.set_status("Pengecekan AUR diperbarui");
+                    Self::save_config_task(cfg)
                 }
                 SettingsMsg::ToggleClock24h => {
                     let mut cfg = self.shell_cfg.clone();
@@ -3348,6 +3467,32 @@ impl WibuUiDaemon {
                 },
                 DaemonMsg::ExtrasLoaded,
             ),
+            DaemonMsg::RefreshWaveA => Self::fetch_wave_a_task(),
+            DaemonMsg::WaveALoaded(t, p, u) => {
+                self.tray = t;
+                self.sync_tray_icon_cache();
+                self.privacy = p;
+                self.updates = u;
+                Task::none()
+            }
+            DaemonMsg::TrayLoaded(t) => {
+                self.tray = t;
+                self.sync_tray_icon_cache();
+                Task::none()
+            }
+            DaemonMsg::TrayMenuLoaded(svc, mpath, entries) => {
+                if let Some((cur_s, cur_m, _)) = &self.tray_menu_target
+                    && cur_s == &svc
+                    && cur_m == &mpath
+                {
+                    self.tray_menu_entries = entries;
+                }
+                Task::none()
+            }
+            DaemonMsg::UpdatesLoaded(u) => {
+                self.updates = u;
+                Task::none()
+            }
             DaemonMsg::ThemeChanged => Task::perform(
                 async {
                     tokio::task::spawn_blocking(|| match rpc(&Request::ThemePalette) {
@@ -4603,6 +4748,8 @@ impl WibuUiDaemon {
         match act {
             ViewAction::Noop => Task::none(),
             ViewAction::CloseBarPopup => {
+                self.tray_menu_target = None;
+                self.tray_menu_entries.clear();
                 self.bar_popup_anim.close(Instant::now());
                 Task::none()
             }
@@ -5054,6 +5201,129 @@ impl WibuUiDaemon {
                 self.cal_month_offset = 0;
                 Task::none()
             }
+            ViewAction::TrayActivate {
+                service,
+                path,
+                secondary,
+            } => {
+                if self.bar_popup_anim.is_open_or_opening() {
+                    self.bar_popup_anim.close(Instant::now());
+                }
+                Task::perform(
+                    async move {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = rpc(&Request::TrayActivate {
+                                service,
+                                path,
+                                secondary,
+                            });
+                        })
+                        .await;
+                    },
+                    |()| DaemonMsg::Noop,
+                )
+            }
+            ViewAction::TrayOpenMenu {
+                service,
+                menu_path,
+                title,
+            } => {
+                self.tray_menu_target = Some((service.clone(), menu_path.clone(), title));
+                self.tray_menu_entries.clear();
+                let mut tasks = Vec::new();
+                if self.bar_popup_anim.highlighted() != Some(BarPopup::Tray) {
+                    tasks.push(self.handle_view_action(ViewAction::ToggleBarPopup(BarPopup::Tray)));
+                }
+                let s2 = service.clone();
+                let m2 = menu_path.clone();
+                tasks.push(Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || match rpc(&Request::TrayGetMenu {
+                            service: s2.clone(),
+                            menu_path: m2.clone(),
+                        }) {
+                            Ok(Response::TrayMenu {
+                                service,
+                                menu_path,
+                                entries,
+                            }) => (service, menu_path, entries),
+                            _ => (s2, m2, Vec::new()),
+                        })
+                        .await
+                        .unwrap_or_else(|_| (service, menu_path, Vec::new()))
+                    },
+                    |(s, m, e)| DaemonMsg::TrayMenuLoaded(s, m, e),
+                ));
+                Task::batch(tasks)
+            }
+            ViewAction::TrayMenuClick {
+                service,
+                menu_path,
+                id,
+            } => {
+                self.tray_menu_target = None;
+                self.tray_menu_entries.clear();
+                if self.bar_popup_anim.is_open_or_opening() {
+                    self.bar_popup_anim.close(Instant::now());
+                }
+                Task::perform(
+                    async move {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = rpc(&Request::TrayMenuClick {
+                                service,
+                                menu_path,
+                                id,
+                            });
+                        })
+                        .await;
+                    },
+                    |()| DaemonMsg::Noop,
+                )
+            }
+            ViewAction::TrayMenuBack => {
+                self.tray_menu_target = None;
+                self.tray_menu_entries.clear();
+                Task::none()
+            }
+            ViewAction::TrayTogglePin(id) => Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || match rpc(&Request::TrayTogglePin { id }) {
+                        Ok(Response::Tray(t)) => t,
+                        _ => TraySnapshot::default(),
+                    })
+                    .await
+                    .unwrap_or_default()
+                },
+                DaemonMsg::TrayLoaded,
+            ),
+            ViewAction::UpdatesRefresh => {
+                self.updates.check_state = "checking".into();
+                Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| match rpc(&Request::UpdatesRefresh) {
+                            Ok(Response::Updates(u)) => u,
+                            _ => UpdatesSnapshot::default(),
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::UpdatesLoaded,
+                )
+            }
+            ViewAction::UpdatesUpgrade => {
+                if self.bar_popup_anim.is_open_or_opening() {
+                    self.bar_popup_anim.close(Instant::now());
+                }
+                let _ = Command::new("alacritty")
+                    .args([
+                        "-e",
+                        "sh",
+                        "-c",
+                        "if command -v paru >/dev/null 2>&1; then paru -Syu; elif command -v yay >/dev/null 2>&1; then yay -Syu; else sudo pacman -Syu; fi; wibu-ctl updates refresh >/dev/null 2>&1 || true; echo ''; printf 'Selesai — tekan Enter untuk menutup... '; read _",
+                    ])
+                    .spawn();
+                Task::none()
+            }
             ViewAction::RunCommand(cmd) => {
                 if cmd == "screenshot" {
                     return self.update(DaemonMsg::IpcRequest(Request::UiShow {
@@ -5324,6 +5594,17 @@ impl WibuUiDaemon {
                     weather_tab: self.weather_tab,
                     weather_hourly: self.weather_hourly,
                     cal_month_offset: self.cal_month_offset,
+                    tray: &self.tray,
+                    tray_icons: &self.tray_icons,
+                    tray_menu_target: self
+                        .tray_menu_target
+                        .as_ref()
+                        .map(|(s, m, t)| (s.as_str(), m.as_str(), t.as_str())),
+                    tray_menu_entries: &self.tray_menu_entries,
+                    privacy: &self.privacy,
+                    updates: &self.updates,
+                    bar_show_updates: self.shell_cfg.bar_show_updates,
+                    bar_style: &self.shell_cfg.bar_style,
                 },
                 DaemonMsg::Action,
             )
@@ -5358,6 +5639,14 @@ impl WibuUiDaemon {
                     weather_tab: self.weather_tab,
                     weather_hourly: self.weather_hourly,
                     cal_month_offset: self.cal_month_offset,
+                    tray: &self.tray,
+                    tray_icons: &self.tray_icons,
+                    tray_menu_target: None,
+                    tray_menu_entries: &[],
+                    privacy: &self.privacy,
+                    updates: &self.updates,
+                    bar_show_updates: self.shell_cfg.bar_show_updates,
+                    bar_style: &self.shell_cfg.bar_style,
                 },
                 DaemonMsg::Action,
             )

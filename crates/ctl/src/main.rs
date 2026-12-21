@@ -364,6 +364,9 @@ fn usage() -> i32 {
            sys status | wifi-scan | wifi-connect <ssid> [password] | bt-scan <bool> |\n\
                night-light <off|kelvin> | caffeine <bool>\n\
            mode status | game <bool> | cinema <bool> | hud <bool>\n\
+           tray list | pin <id>\n\
+           privacy status\n\
+           updates status | refresh\n\
            clip list | clear\n\
            theme palette | sync | apply <wallpaper-path>\n\
            launcher list | launch <id>\n\
@@ -374,7 +377,8 @@ fn usage() -> i32 {
            ui launcher | panel [quick|audio|net|power] | pocket [sub] | clipboard |\n\
               wallpapers | settings | hud | mc | dock | dock-clipboard | dock-timer |\n\
               bar | bar-media [eq|presets] | bar-weather | bar-calendar | bar-battery |\n\
-              bar-resources | bar-notifications | bar-workspaces | powermenu |\n\
+              bar-resources | bar-notifications | bar-workspaces | bar-tray |\n\
+              bar-privacy | bar-updates | powermenu |\n\
               screenshot | osd <title> [value] | close [panel]"
     );
     2
@@ -546,6 +550,11 @@ fn run() -> Result<i32> {
         ),
         ["clip", "list"] => (Request::ClipList, false),
         ["clip", "clear"] => (Request::ClipClearUnpinned, false),
+        ["tray", "list"] => (Request::TrayList, false),
+        ["tray", "pin", id] => (Request::TrayTogglePin { id: (*id).into() }, false),
+        ["privacy", "status"] => (Request::PrivacyStatus, false),
+        ["updates", "status"] => (Request::UpdatesStatus, false),
+        ["updates", "refresh"] => (Request::UpdatesRefresh, false),
         ["mode", "status"] => (Request::SmartModeStatus, false),
         ["mode", "game", v] => (
             Request::SmartModeSet {
@@ -679,7 +688,7 @@ fn run() -> Result<i32> {
             },
             false,
         ),
-        ["ui", p @ ("bar-media" | "bar-weather" | "bar-calendar" | "bar-battery" | "bar-resources" | "bar-notifications" | "bar-workspaces")] => (
+        ["ui", p @ ("bar-media" | "bar-weather" | "bar-calendar" | "bar-battery" | "bar-resources" | "bar-notifications" | "bar-workspaces" | "bar-tray" | "bar-privacy" | "bar-updates")] => (
             Request::UiShow { panel: (*p).into(), title: None, value: None },
             false,
         ),

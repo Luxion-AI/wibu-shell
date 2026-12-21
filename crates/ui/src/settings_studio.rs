@@ -34,6 +34,9 @@ pub enum SettingsMsg {
     ToggleAutoBar,
     ToggleAutoDock,
     SetDockPosition(String),
+    SetBarStyle(String),
+    ToggleBarUpdates,
+    ToggleUpdatesAur,
     ToggleClock24h,
     ToggleClockSec,
     ToggleClipAutoPaste,
@@ -331,6 +334,30 @@ impl SettingsStudioState {
             .into(),
             c,
         );
+        let bar_style_row = setting_row(
+            "Gaya Top Bar",
+            "Tampilan Top Bar: Float, Capsule, Straight, Transparan",
+            row![
+                choice_btn("Float", cfg.bar_style == "float", c, SettingsMsg::SetBarStyle("float".into())),
+                choice_btn("Capsule", cfg.bar_style == "capsule", c, SettingsMsg::SetBarStyle("capsule".into())),
+                choice_btn("Straight", cfg.bar_style == "straight", c, SettingsMsg::SetBarStyle("straight".into())),
+                choice_btn("Transp", cfg.bar_style == "transparent", c, SettingsMsg::SetBarStyle("transparent".into())),
+            ]
+            .spacing(4)
+            .into(),
+            c,
+        );
+        let upd_row = setting_row(
+            "Badge Update Arch / AUR",
+            "Pantau checkupdates & paru/yay di Top Bar",
+            row![
+                choice_btn(if cfg.bar_show_updates { "ON" } else { "OFF" }, cfg.bar_show_updates, c, SettingsMsg::ToggleBarUpdates),
+                choice_btn(if cfg.updates_check_aur { "AUR ON" } else { "AUR OFF" }, cfg.updates_check_aur, c, SettingsMsg::ToggleUpdatesAur),
+            ]
+            .spacing(5)
+            .into(),
+            c,
+        );
         let clk_row = setting_row(
             "Format Jam Top Bar",
             "24-jam / 12-jam & tampilkan detik",
@@ -350,8 +377,8 @@ impl SettingsStudioState {
             SettingsMsg::ToggleClipAutoPaste,
         );
 
-        column![depth_row, osd_row, bar_row, dock_row, dock_pos_row, clk_row, clip_row]
-            .spacing(7)
+        column![depth_row, osd_row, bar_row, bar_style_row, dock_row, dock_pos_row, upd_row, clk_row, clip_row]
+            .spacing(6)
             .into()
     }
 

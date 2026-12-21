@@ -8,8 +8,11 @@ mod net;
 mod niri;
 mod notifications;
 mod polkit;
+mod privacy;
 mod smart_modes;
 mod theming;
+mod tray;
+mod updates;
 
 use anyhow::Result;
 use audio::AudioStore;
@@ -23,13 +26,20 @@ use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::RwLock;
-use wibu_proto::{NiriSnapshot, Request, Response, ShellConfig, daemon_socket_path, ui_socket_path};
+use tray::TrayStore;
+use wibu_proto::{
+    NiriSnapshot, PrivacySnapshot, Request, Response, ShellConfig, UpdatesSnapshot,
+    daemon_socket_path, ui_socket_path,
+};
 
 #[derive(Clone)]
 struct DaemonCtx {
     niri: Arc<RwLock<NiriSnapshot>>,
     notifs: Arc<RwLock<NotifyStore>>,
     polkit: Arc<RwLock<PolkitStore>>,
+    tray: Arc<RwLock<TrayStore>>,
+    privacy: Arc<RwLock<PrivacySnapshot>>,
+    updates: Arc<RwLock<UpdatesSnapshot>>,
     audio: Arc<Mutex<AudioStore>>,
     sysctl: Arc<Mutex<SysControlStore>>,
     config: Arc<RwLock<ShellConfig>>,
@@ -51,6 +61,12 @@ async fn main() -> Result<()> {
         niri: Arc::new(RwLock::new(NiriSnapshot::default())),
         notifs: Arc::new(RwLock::new(NotifyStore::load())),
         polkit: Arc::new(RwLock::new(PolkitStore::default())),
+        tray: Arc::new(RwLock::new(TrayStore::load())),
+        privacy: Arc::new(RwLock::new(PrivacySnapshot::default())),
+        updates: Arc::new(RwLock::new(UpdatesSnapshot {
+            check_state: "idle".into(),
+            ..Default::default()
+        })),
         audio: Arc::new(Mutex::new(AudioStore::default())),
         sysctl: Arc::new(Mutex::new(SysControlStore::default())),
         config: Arc::new(RwLock::new(config::load_config())),
@@ -60,6 +76,13 @@ async fn main() -> Result<()> {
     tokio::spawn(niri::run_event_loop(ctx.niri.clone()));
     tokio::spawn(notifications::run_dbus_service(ctx.notifs.clone()));
     tokio::spawn(polkit::run_polkit_agent(ctx.polkit.clone()));
+    tokio::spawn(tray::run_tray_watcher(ctx.tray.clone()));
+    tokio::spawn(privacy::run_privacy_loop(ctx.privacy.clone()));
+    tokio::spawn(updates::run_updates_loop(
+        ctx.updates.clone(),
+        ctx.config.clone(),
+        ctx.notifs.clone(),
+    ));
     tokio::spawn(clipboard::run_watcher_supervisor());
     tokio::spawn(audio::run_auto_eq_watcher(
         ctx.audio.clone(),
@@ -729,6 +752,49 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
             let info = ctx.polkit.write().await.start_demo();
             tokio::spawn(polkit::trigger_ui_polkit(true));
             Response::PolkitStatus { prompt: Some(info) }
+        }
+        Request::TrayList => Response::Tray(ctx.tray.read().await.snapshot()),
+        Request::TrayActivate {
+            service,
+            path,
+            secondary,
+        } => match tray::activate_tray_item(&service, &path, secondary).await {
+            Ok(message) => Response::Ok { message },
+            Err(e) => Response::Error {
+                message: e.to_string(),
+            },
+        },
+        Request::TrayGetMenu { service, menu_path } => {
+            match tray::fetch_tray_menu(&service, &menu_path).await {
+                Ok(entries) => Response::TrayMenu {
+                    service,
+                    menu_path,
+                    entries,
+                },
+                Err(e) => Response::Error {
+                    message: e.to_string(),
+                },
+            }
+        }
+        Request::TrayMenuClick {
+            service,
+            menu_path,
+            id,
+        } => match tray::click_tray_menu(&service, &menu_path, id).await {
+            Ok(message) => Response::Ok { message },
+            Err(e) => Response::Error {
+                message: e.to_string(),
+            },
+        },
+        Request::TrayTogglePin { id } => {
+            let snap = ctx.tray.write().await.toggle_pin(&id);
+            Response::Tray(snap)
+        }
+        Request::PrivacyStatus => Response::Privacy(ctx.privacy.read().await.clone()),
+        Request::UpdatesStatus => Response::Updates(ctx.updates.read().await.clone()),
+        Request::UpdatesRefresh => {
+            let snap = updates::refresh_now(&ctx.updates, &ctx.config).await;
+            Response::Updates(snap)
         }
         req @ (Request::UiShow { .. } | Request::UiClose { .. }) => forward_to_ui(&req).await,
     }

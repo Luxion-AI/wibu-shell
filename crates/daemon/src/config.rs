@@ -53,6 +53,14 @@ pub fn parse_toml_str(raw: &str) -> ShellConfig {
                     cfg.dock_position = p;
                 }
             }
+            "bar_style" if !val.is_empty() => {
+                let s = val.to_ascii_lowercase();
+                if matches!(s.as_str(), "float" | "capsule" | "straight" | "transparent") {
+                    cfg.bar_style = s;
+                }
+            }
+            "bar_show_updates" => cfg.bar_show_updates = parse_bool(val),
+            "updates_check_aur" => cfg.updates_check_aur = parse_bool(val),
             "clock_24h" => cfg.clock_24h = parse_bool(val),
             "clock_seconds" => cfg.clock_seconds = parse_bool(val),
             "clip_auto_paste" => cfg.clip_auto_paste = parse_bool(val),
@@ -118,6 +126,9 @@ osd_timeout_ms = {}\n\
 auto_show_bar = {}\n\
 auto_show_dock = {}\n\
 dock_position = \"{}\"\n\
+bar_style = \"{}\"\n\
+bar_show_updates = {}\n\
+updates_check_aur = {}\n\
 clock_24h = {}\n\
 clock_seconds = {}\n\
 renderer = \"tiny-skia\"\n\n\
@@ -143,6 +154,9 @@ local_dir = \"{}\"\n",
         cfg.auto_show_bar,
         cfg.auto_show_dock,
         cfg.dock_position,
+        cfg.bar_style,
+        cfg.bar_show_updates,
+        cfg.updates_check_aur,
         cfg.clock_24h,
         cfg.clock_seconds,
         cfg.clip_auto_paste,
@@ -186,6 +200,9 @@ mod tests {
             auto_show_bar: true,
             auto_show_dock: false,
             dock_position: "right".into(),
+            bar_style: "capsule".into(),
+            bar_show_updates: false,
+            updates_check_aur: false,
             clock_24h: false,
             clock_seconds: true,
             clip_auto_paste: false,
@@ -205,6 +222,9 @@ mod tests {
         assert_eq!(parsed.osd_timeout_ms, 2200);
         assert!(!parsed.auto_show_dock);
         assert_eq!(parsed.dock_position, "right");
+        assert_eq!(parsed.bar_style, "capsule");
+        assert!(!parsed.bar_show_updates);
+        assert!(!parsed.updates_check_aur);
         assert!(!parsed.clock_24h);
         assert!(parsed.clock_seconds);
         assert!(!parsed.clip_auto_paste);

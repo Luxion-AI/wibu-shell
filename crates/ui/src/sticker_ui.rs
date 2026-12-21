@@ -19,10 +19,11 @@ use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Point, Radians,
     Rectangle, Shadow, Size, Vector,
 };
+use std::collections::HashMap;
 use std::time::Instant;
 use wibu_proto::{
-    AudioSnapshot, LaptopStatus, NiriSnapshot, NotificationSnapshot, SmartModeSnapshot,
-    ThemePalette,
+    AudioSnapshot, LaptopStatus, NiriSnapshot, NotificationSnapshot, PrivacySnapshot,
+    SmartModeSnapshot, ThemePalette, TrayMenuEntry, TraySnapshot, UpdatesSnapshot,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -47,6 +48,9 @@ pub enum BarPopup {
     Battery,
     Notifications,
     Workspaces,
+    Tray,
+    Privacy,
+    Updates,
 }
 
 #[derive(Debug, Clone)]
@@ -102,6 +106,25 @@ pub enum ViewAction {
     WeatherRefresh,
     CalMonthDelta(i32),
     CalMonthReset,
+    TrayActivate {
+        service: String,
+        path: String,
+        secondary: bool,
+    },
+    TrayOpenMenu {
+        service: String,
+        menu_path: String,
+        title: String,
+    },
+    TrayMenuClick {
+        service: String,
+        menu_path: String,
+        id: i32,
+    },
+    TrayMenuBack,
+    TrayTogglePin(String),
+    UpdatesRefresh,
+    UpdatesUpgrade,
     Close,
 }
 
@@ -745,8 +768,12 @@ struct PillStyle {
     border: Color,
     shadow: Color,
     inner_rim: Color,
+    ring_col: Color,
     ring_hover: Color,
     ring: f32,
+    border_w: f32,
+    height: f32,
+    shadow_y: f32,
     pad_x: u16,
     radius: f32,
 }
@@ -756,8 +783,8 @@ fn sekai_pill<'a, M: Clone + 'a>(
     st: PillStyle,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    let height = 39.0_f32;
-    let border_w = 2.8_f32;
+    let height = st.height;
+    let border_w = st.border_w;
     // In iced, border draws inside padding -> add border_w so visible white ring is genuinely `st.ring` px thick!
     let pad = border_w + st.ring;
     let inner_r = (st.radius - pad).max(4.0);
@@ -776,8 +803,12 @@ fn sekai_pill<'a, M: Clone + 'a>(
         });
 
     let shadow = Shadow {
-        color: st.shadow,
-        offset: Vector::new(0.0, 4.0),
+        color: if st.shadow_y > 0.0 {
+            st.shadow
+        } else {
+            Color::TRANSPARENT
+        },
+        offset: Vector::new(0.0, st.shadow_y),
         blur_radius: 0.0,
     };
 
@@ -792,14 +823,14 @@ fn sekai_pill<'a, M: Clone + 'a>(
                     background: Some(Background::Color(if hov {
                         st.ring_hover
                     } else {
-                        Color::WHITE
+                        st.ring_col
                     })),
                     border: Border {
                         color: st.border,
                         width: border_w,
                         radius: st.radius.into(),
                     },
-                    shadow: if pressed {
+                    shadow: if pressed && st.shadow_y > 0.0 {
                         Shadow {
                             color: st.shadow,
                             offset: Vector::new(0.0, 1.0),
@@ -818,7 +849,7 @@ fn sekai_pill<'a, M: Clone + 'a>(
             .height(height)
             .padding(pad)
             .style(move |_| container::Style {
-                background: Some(Background::Color(Color::WHITE)),
+                background: Some(Background::Color(st.ring_col)),
                 border: Border {
                     color: st.border,
                     width: border_w,
@@ -893,6 +924,14 @@ pub struct BarViewArgs<'a> {
     pub weather_tab: u8,
     pub weather_hourly: bool,
     pub cal_month_offset: i32,
+    pub tray: &'a TraySnapshot,
+    pub tray_icons: &'a HashMap<String, ActiveAppIcon>,
+    pub tray_menu_target: Option<(&'a str, &'a str, &'a str)>,
+    pub tray_menu_entries: &'a [TrayMenuEntry],
+    pub privacy: &'a PrivacySnapshot,
+    pub updates: &'a UpdatesSnapshot,
+    pub bar_show_updates: bool,
+    pub bar_style: &'a str,
 }
 
 // ---------------------------------------------------------------------------
@@ -3292,6 +3331,818 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                     .into(),
             )
         }
+        BarPopup::Tray => {
+            let mut body_col = column![].spacing(6);
+            if let Some((svc, mpath, title)) = args.tray_menu_target {
+                let back_btn = sekai_pill_btn(
+                    row![
+                        ms_icon_box("\u{e5c4}", 15.0, c.ring_white, 16.0, 16.0),
+                        text("Kembali").font(BOLD_FONT).size(11.0).color(c.ring_white),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .into(),
+                    Background::Color(c.chip_fill),
+                    11.0,
+                    [4, 10],
+                    c,
+                    map_msg(ViewAction::TrayMenuBack),
+                );
+                let header = sekai_hero_plate(
+                    row![
+                        back_btn,
+                        column![
+                            text("TRAY MENU")
+                                .font(BOLD_FONT)
+                                .size(9.5)
+                                .color(c.on_accent),
+                            text(truncate_chars(title, 24))
+                                .font(BOLD_FONT)
+                                .size(15.5)
+                                .color(c.on_accent),
+                        ]
+                        .spacing(1),
+                    ]
+                    .spacing(10)
+                    .padding([8, 12])
+                    .align_y(Alignment::Center)
+                    .into(),
+                    60.0,
+                    c.accent_mint,
+                    c.accent_cyan,
+                    15.0,
+                    c,
+                );
+                body_col = body_col.push(header);
+
+                fn push_menu_entries<'b, M: Clone + 'b>(
+                    mut col: iced::widget::Column<'b, M>,
+                    entries: &'b [TrayMenuEntry],
+                    svc: &str,
+                    mpath: &str,
+                    depth: u16,
+                    c: SekaiPalette,
+                    map_msg: fn(ViewAction) -> M,
+                ) -> iced::widget::Column<'b, M> {
+                    for ent in entries {
+                        if ent.is_separator {
+                            col = col.push(
+                                container(Space::new().width(Length::Fill).height(1.0))
+                                    .padding([2, 8])
+                                    .style(move |_| container::Style {
+                                        background: Some(Background::Color(Color {
+                                            a: 0.35,
+                                            ..c.surface_divider
+                                        })),
+                                        ..Default::default()
+                                    }),
+                            );
+                            continue;
+                        }
+                        if ent.label.trim().is_empty() && ent.children.is_empty() {
+                            continue;
+                        }
+                        let toggle_glyph = match (ent.toggle_type.as_str(), ent.toggle_state) {
+                            ("checkmark", 1) => Some("\u{e834}"),
+                            ("checkmark", _) => Some("\u{e835}"),
+                            ("radio", 1) => Some("\u{e837}"),
+                            ("radio", _) => Some("\u{e836}"),
+                            _ => None,
+                        };
+                        let mut label_row = row![].spacing(6).align_y(Alignment::Center);
+                        if depth > 0 {
+                            label_row = label_row.push(Space::new().width((depth * 12) as f32));
+                            label_row = label_row.push(sekai_diamond(
+                                5.0,
+                                c.accent_cyan,
+                                Color::TRANSPARENT,
+                            ));
+                        }
+                        if let Some(tg) = toggle_glyph {
+                            label_row = label_row.push(ms_icon_box(
+                                tg,
+                                15.0,
+                                if ent.toggle_state == 1 {
+                                    c.accent_mint
+                                } else {
+                                    c.ink_sub
+                                },
+                                16.0,
+                                16.0,
+                            ));
+                        }
+                        label_row = label_row.push(
+                            text(truncate_chars(&ent.label, 34))
+                                .size(12.0)
+                                .font(BOLD_FONT)
+                                .color(if ent.enabled { c.ink } else { c.ink_sub }),
+                        );
+                        let row_btn = button(label_row)
+                            .width(Length::Fill)
+                            .padding([6, 10])
+                            .style(move |_, st| {
+                                let hov = ent.enabled && matches!(st, button::Status::Hovered);
+                                button::Style {
+                                    background: Some(Background::Color(if hov {
+                                        mix_col(c.surface_hover, c.accent_cyan, 0.28)
+                                    } else {
+                                        c.surface_hover
+                                    })),
+                                    border: Border {
+                                        color: if hov {
+                                            c.accent_mint
+                                        } else {
+                                            Color {
+                                                a: 0.25,
+                                                ..c.surface_divider
+                                            }
+                                        },
+                                        width: 1.0,
+                                        radius: 9.0.into(),
+                                    },
+                                    ..Default::default()
+                                }
+                            });
+                        let row_el: Element<'b, M> = if ent.enabled && ent.children.is_empty() {
+                            row_btn
+                                .on_press(map_msg(ViewAction::TrayMenuClick {
+                                    service: svc.to_string(),
+                                    menu_path: mpath.to_string(),
+                                    id: ent.id,
+                                }))
+                                .into()
+                        } else {
+                            row_btn.into()
+                        };
+                        col = col.push(row_el);
+                        if !ent.children.is_empty() {
+                            col = push_menu_entries(
+                                col,
+                                &ent.children,
+                                svc,
+                                mpath,
+                                depth + 1,
+                                c,
+                                map_msg,
+                            );
+                        }
+                    }
+                    col
+                }
+
+                let menu_col = if args.tray_menu_entries.is_empty() {
+                    column![
+                        container(
+                            text("Memuat menu atau tidak ada item...")
+                                .size(12.0)
+                                .color(c.ink_sub),
+                        )
+                        .width(Length::Fill)
+                        .padding([20, 8])
+                        .align_x(Alignment::Center)
+                    ]
+                } else {
+                    push_menu_entries(
+                        column![].spacing(4),
+                        args.tray_menu_entries,
+                        svc,
+                        mpath,
+                        0,
+                        c,
+                        map_msg,
+                    )
+                };
+                body_col = body_col.push(
+                    scrollable(menu_col)
+                        .direction(scrollable::Direction::Vertical(
+                            scrollable::Scrollbar::hidden(),
+                        ))
+                        .height(Length::Fixed(270.0))
+                        .width(Length::Fill),
+                );
+            } else {
+                let header = sekai_hero_plate(
+                    row![
+                        column![
+                            row![
+                                sekai_diamond(7.0, c.on_accent, Color::TRANSPARENT),
+                                text("SYSTEM TRAY")
+                                    .font(BOLD_FONT)
+                                    .size(9.5)
+                                    .color(c.on_accent),
+                            ]
+                            .spacing(5)
+                            .align_y(Alignment::Center),
+                            sticker_text(
+                                format!("{} apps", args.tray.items.len()),
+                                20.0,
+                                150.0,
+                                28.0,
+                                c.number_fill,
+                                c.ring_white,
+                                c.line,
+                                iced::alignment::Horizontal::Left,
+                            ),
+                        ]
+                        .spacing(0),
+                        Space::new().width(Length::Fill),
+                        sekai_chip_pill(
+                            text("SNI · DBusMenu")
+                                .font(BOLD_FONT)
+                                .size(9.5)
+                                .color(c.ring_white)
+                                .into(),
+                            Background::Color(c.chip_fill),
+                            10.0,
+                            [3, 8],
+                            c,
+                        ),
+                    ]
+                    .spacing(8)
+                    .padding([8, 12])
+                    .align_y(Alignment::Center)
+                    .into(),
+                    62.0,
+                    c.accent_mint,
+                    c.accent_cyan,
+                    15.0,
+                    c,
+                );
+                body_col = body_col.push(header);
+
+                let mut items_col = column![].spacing(5);
+                if args.tray.items.is_empty() {
+                    items_col = items_col.push(
+                        container(
+                            text("Belum ada aplikasi tray aktif (Vesktop, Steam, OBS, dll.)")
+                                .size(12.0)
+                                .color(c.ink_sub),
+                        )
+                        .width(Length::Fill)
+                        .padding([22, 8])
+                        .align_x(Alignment::Center),
+                    );
+                } else {
+                    for it in &args.tray.items {
+                        let icon_el: Element<'a, M> = match it
+                            .icon_path
+                            .as_deref()
+                            .and_then(|p| args.tray_icons.get(p))
+                        {
+                            Some(ActiveAppIcon::Png(h)) => iced::widget::image(h.clone())
+                                .width(22)
+                                .height(22)
+                                .content_fit(ContentFit::Contain)
+                                .into(),
+                            Some(ActiveAppIcon::Svg(h)) => iced::widget::svg(h.clone())
+                                .width(22)
+                                .height(22)
+                                .content_fit(ContentFit::Contain)
+                                .into(),
+                            _ => container(
+                                text(
+                                    it.title
+                                        .chars()
+                                        .next()
+                                        .unwrap_or('T')
+                                        .to_ascii_uppercase()
+                                        .to_string(),
+                                )
+                                .font(BOLD_FONT)
+                                .size(12.0)
+                                .color(c.on_accent),
+                            )
+                            .width(22)
+                            .height(22)
+                            .center_x(22)
+                            .center_y(22)
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(c.accent_mint)),
+                                border: Border {
+                                    radius: 6.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            })
+                            .into(),
+                        };
+                        let attn = it.status.eq_ignore_ascii_case("NeedsAttention");
+                        let click_msg = if it.item_is_menu
+                            && let Some(mp) = &it.menu_path
+                        {
+                            ViewAction::TrayOpenMenu {
+                                service: it.service.clone(),
+                                menu_path: mp.clone(),
+                                title: it.title.clone(),
+                            }
+                        } else {
+                            ViewAction::TrayActivate {
+                                service: it.service.clone(),
+                                path: it.path.clone(),
+                                secondary: false,
+                            }
+                        };
+                        let main_btn = button(
+                            row![
+                                icon_el,
+                                column![
+                                    text(truncate_chars(&it.title, 24))
+                                        .font(BOLD_FONT)
+                                        .size(12.0)
+                                        .color(c.ink),
+                                    text(if attn {
+                                        "Perlu perhatian"
+                                    } else if it.pinned {
+                                        "Disematkan di Top Bar"
+                                    } else {
+                                        "Tray aktif"
+                                    })
+                                    .size(9.5)
+                                    .color(if attn { c.coral } else { c.ink_sub }),
+                                ]
+                                .spacing(1)
+                                .width(Length::Fill),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        )
+                        .width(Length::Fill)
+                        .padding([6, 9])
+                        .on_press(map_msg(click_msg))
+                        .style(move |_, st| {
+                            let hov = matches!(st, button::Status::Hovered);
+                            button::Style {
+                                background: Some(Background::Color(if hov {
+                                    mix_col(c.surface_hover, c.accent_cyan, 0.24)
+                                } else {
+                                    c.surface_hover
+                                })),
+                                border: Border {
+                                    color: if attn {
+                                        c.coral
+                                    } else if hov {
+                                        c.accent_mint
+                                    } else {
+                                        c.surface_divider
+                                    },
+                                    width: 1.1,
+                                    radius: 10.0.into(),
+                                },
+                                ..Default::default()
+                            }
+                        });
+
+                        let pin_btn = button(ms_icon_box(
+                            if it.pinned { "\u{f10d}" } else { "\u{f026}" },
+                            15.0,
+                            if it.pinned { c.accent_mint } else { c.ink_sub },
+                            26.0,
+                            28.0,
+                        ))
+                        .padding(0)
+                        .on_press(map_msg(ViewAction::TrayTogglePin(it.id.clone())))
+                        .style(move |_, st| {
+                            let hov = matches!(st, button::Status::Hovered);
+                            button::Style {
+                                background: Some(Background::Color(if hov {
+                                    c.surface_hover
+                                } else {
+                                    c.chip_fill
+                                })),
+                                border: Border {
+                                    color: c.surface_divider,
+                                    width: 1.0,
+                                    radius: 8.0.into(),
+                                },
+                                ..Default::default()
+                            }
+                        });
+
+                        let mut r = row![main_btn, pin_btn]
+                            .spacing(5)
+                            .align_y(Alignment::Center);
+                        if let Some(mp) = &it.menu_path {
+                            let menu_btn = button(ms_icon_box(
+                                "\u{e5cc}",
+                                16.0,
+                                c.ring_white,
+                                26.0,
+                                28.0,
+                            ))
+                            .padding(0)
+                            .on_press(map_msg(ViewAction::TrayOpenMenu {
+                                service: it.service.clone(),
+                                menu_path: mp.clone(),
+                                title: it.title.clone(),
+                            }))
+                            .style(move |_, st| {
+                                let hov = matches!(st, button::Status::Hovered);
+                                button::Style {
+                                    background: Some(Background::Color(if hov {
+                                        mix_col(c.chip_fill, c.accent_cyan, 0.30)
+                                    } else {
+                                        c.chip_fill
+                                    })),
+                                    border: Border {
+                                        color: c.surface_divider,
+                                        width: 1.0,
+                                        radius: 8.0.into(),
+                                    },
+                                    ..Default::default()
+                                }
+                            });
+                            r = r.push(menu_btn);
+                        }
+                        items_col = items_col.push(r);
+                    }
+                }
+                if args.tray.items.is_empty() {
+                    body_col = body_col.push(
+                        container(
+                            text("Belum ada aplikasi tray aktif (Vesktop, Steam, OBS, dll.)")
+                                .size(11.5)
+                                .color(c.ink_sub),
+                        )
+                        .width(Length::Fill)
+                        .padding([16, 8])
+                        .align_x(Alignment::Center),
+                    );
+                } else {
+                    body_col = body_col.push(
+                        scrollable(items_col)
+                            .direction(scrollable::Direction::Vertical(
+                                scrollable::Scrollbar::hidden(),
+                            ))
+                            .height(Length::Fixed(240.0))
+                            .width(Length::Fill),
+                    );
+                }
+            }
+
+            let card = mouse_area(sekai_card(body_col.into(), 348.0, 12, c))
+                .on_press(map_msg(ViewAction::Noop));
+
+            Some(
+                container(card)
+                    .width(Length::Fill)
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 112.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    })
+                    .align_x(Alignment::End)
+                    .into(),
+            )
+        }
+        BarPopup::Privacy => {
+            let p = args.privacy;
+            let count = p.mic_apps.len() + p.audio_apps.len() + p.screen_apps.len();
+            let header = sekai_hero_plate(
+                row![
+                    column![
+                        row![
+                            sekai_diamond(7.0, c.on_accent, Color::TRANSPARENT),
+                            text("PRIVACY GUARD")
+                                .font(BOLD_FONT)
+                                .size(9.5)
+                                .color(c.on_accent),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                        sticker_text(
+                            if count == 0 {
+                                "Aman".into()
+                            } else {
+                                format!("{count} aktif")
+                            },
+                            20.0,
+                            116.0,
+                            28.0,
+                            c.number_fill,
+                            c.ring_white,
+                            c.line,
+                            iced::alignment::Horizontal::Left,
+                        ),
+                    ]
+                    .spacing(0),
+                    Space::new().width(Length::Fill),
+                    container(sekai_pill_btn(
+                        row![
+                            ms_icon_box(
+                                if p.mic_muted { "\u{e02b}" } else { "\u{e029}" },
+                                15.0,
+                                c.ring_white,
+                                16.0,
+                                16.0,
+                            ),
+                            text(if p.mic_muted { "Unmute" } else { "Mute Mic" })
+                                .font(BOLD_FONT)
+                                .size(10.5)
+                                .color(c.ring_white)
+                                .wrapping(text::Wrapping::None),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center)
+                        .into(),
+                        Background::Color(c.chip_fill),
+                        11.0,
+                        [5, 10],
+                        c,
+                        map_msg(ViewAction::ToggleMic),
+                    ))
+                    .width(108.0),
+                ]
+                .spacing(8)
+                .padding([8, 12])
+                .align_y(Alignment::Center)
+                .into(),
+                64.0,
+                if p.any_live() {
+                    mix_col(c.coral, Color::WHITE, 0.20)
+                } else {
+                    c.accent_mint
+                },
+                if p.any_live() { c.coral } else { c.accent_cyan },
+                15.0,
+                c,
+            );
+
+            let section = |cp: &'static str, title: &'static str, apps: &[String], col: Color| -> Element<'a, M> {
+                let has_apps = !apps.is_empty();
+                let body = if !has_apps {
+                    "Tidak ada aplikasi aktif".to_string()
+                } else {
+                    apps.join(" · ")
+                };
+                container(
+                    row![
+                        ms_icon_box(cp, 18.0, if !has_apps { c.ink_sub } else { col }, 24.0, 24.0),
+                        column![
+                            text(title).font(BOLD_FONT).size(11.5).color(c.ink),
+                            text(body)
+                                .size(10.5)
+                                .color(if !has_apps { c.ink_sub } else { col }),
+                        ]
+                        .spacing(1)
+                        .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([8, 10])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(c.surface_hover)),
+                    border: Border {
+                        color: if !has_apps { c.surface_divider } else { col },
+                        width: 1.1,
+                        radius: 11.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .into()
+            };
+
+            let card = mouse_area(sekai_card(
+                column![
+                    header,
+                    section("\u{e029}", "Mikrofon", &p.mic_apps, c.coral),
+                    section("\u{e1b8}", "Audio Sistem (Capture)", &p.audio_apps, c.yellow),
+                    section("\u{e0e2}", "Screen Share / Portal", &p.screen_apps, c.pink),
+                ]
+                .spacing(7)
+                .into(),
+                344.0,
+                12,
+                c,
+            ))
+            .on_press(map_msg(ViewAction::Noop));
+
+            Some(
+                container(card)
+                    .width(Length::Fill)
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 16.0,
+                    })
+                    .align_x(Alignment::Start)
+                    .into(),
+            )
+        }
+        BarPopup::Updates => {
+            let u = args.updates;
+            let subtitle = match u.check_state.as_str() {
+                "checking" => "Memeriksa...".to_string(),
+                "nocmd" => "checkupdates missing".to_string(),
+                "error" => "Gagal cek".to_string(),
+                _ if u.total == 0 => "Terkini".to_string(),
+                _ if u.aur_count > 0 => format!("{} repo · {} AUR", u.repo_count, u.aur_count),
+                _ => format!("{} repo", u.repo_count),
+            };
+            let nudging = u.total >= 25;
+            let header = sekai_hero_plate(
+                row![
+                    column![
+                        row![
+                            sekai_diamond(7.0, c.on_accent, Color::TRANSPARENT),
+                            text("SYSTEM UPDATES")
+                                .font(BOLD_FONT)
+                                .size(9.5)
+                                .color(c.on_accent),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                        sticker_text(
+                            if u.total > 0 {
+                                format!("{} paket", u.total)
+                            } else {
+                                "Up to Date".into()
+                            },
+                            20.0,
+                            152.0,
+                            28.0,
+                            c.number_fill,
+                            c.ring_white,
+                            c.line,
+                            iced::alignment::Horizontal::Left,
+                        ),
+                    ]
+                    .spacing(0),
+                    Space::new().width(Length::Fill),
+                    sekai_chip_pill(
+                        text(subtitle)
+                            .font(BOLD_FONT)
+                            .size(9.8)
+                            .color(c.ring_white)
+                            .wrapping(text::Wrapping::None)
+                            .into(),
+                        Background::Color(c.chip_fill),
+                        10.0,
+                        [3, 9],
+                        c,
+                    ),
+                ]
+                .spacing(8)
+                .padding([8, 12])
+                .align_y(Alignment::Center)
+                .into(),
+                64.0,
+                if nudging {
+                    mix_col(c.yellow, Color::WHITE, 0.22)
+                } else {
+                    c.accent_mint
+                },
+                if nudging { c.yellow } else { c.accent_cyan },
+                15.0,
+                c,
+            );
+
+            let pkg_body: Element<'a, M> = if u.packages.is_empty() {
+                container(
+                    text(if u.check_state == "checking" {
+                        "Sedang memindai repositori Arch & AUR..."
+                    } else {
+                        "Tidak ada paket yang menunggu diperbarui."
+                    })
+                    .size(12.0)
+                    .color(c.ink_sub),
+                )
+                .width(Length::Fill)
+                .padding([16, 8])
+                .align_x(Alignment::Center)
+                .into()
+            } else {
+                let mut list_col = column![].spacing(4);
+                for pkg in &u.packages {
+                    let mut top_line = row![
+                        text(truncate_chars(&pkg.name, 22))
+                            .font(BOLD_FONT)
+                            .size(11.5)
+                            .color(c.ink),
+                        Space::new().width(Length::Fill),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center);
+                    if pkg.is_aur {
+                        top_line = top_line.push(
+                            container(text("AUR").font(BOLD_FONT).size(8.5).color(c.on_accent))
+                                .padding([1, 5])
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(c.yellow)),
+                                    border: Border {
+                                        radius: 6.0.into(),
+                                        ..Default::default()
+                                    },
+                                    ..Default::default()
+                                }),
+                        );
+                    }
+                    list_col = list_col.push(
+                        container(
+                            column![
+                                top_line,
+                                text(format!(
+                                    "{} → {}",
+                                    truncate_chars(&pkg.old_ver, 16),
+                                    truncate_chars(&pkg.new_ver, 16)
+                                ))
+                                .size(9.8)
+                                .color(c.accent_mint),
+                            ]
+                            .spacing(1),
+                        )
+                        .width(Length::Fill)
+                        .padding([5, 9])
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(c.surface_hover)),
+                            border: Border {
+                                color: Color {
+                                    a: 0.30,
+                                    ..c.surface_divider
+                                },
+                                width: 1.0,
+                                radius: 9.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                    );
+                }
+                scrollable(list_col)
+                    .direction(scrollable::Direction::Vertical(
+                        scrollable::Scrollbar::hidden(),
+                    ))
+                    .height(Length::Fixed(220.0))
+                    .width(Length::Fill)
+                    .into()
+            };
+
+            let actions = row![
+                container(sekai_pill_btn(
+                    row![
+                        ms_icon_box("\u{e8d7}", 15.0, c.on_accent, 16.0, 16.0),
+                        text("Upgrade Terminal")
+                            .font(BOLD_FONT)
+                            .size(11.5)
+                            .color(c.on_accent)
+                            .wrapping(text::Wrapping::None),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center)
+                    .into(),
+                    v_grad(c.accent_mint, c.accent_cyan),
+                    12.0,
+                    [6, 12],
+                    c,
+                    map_msg(ViewAction::UpdatesUpgrade),
+                ))
+                .width(Length::FillPortion(3)),
+                container(sekai_pill_btn(
+                    row![
+                        ms_icon_box("\u{e5d5}", 15.0, c.ring_white, 16.0, 16.0),
+                        text("Refresh")
+                            .font(BOLD_FONT)
+                            .size(11.0)
+                            .color(c.ring_white)
+                            .wrapping(text::Wrapping::None),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .into(),
+                    Background::Color(c.chip_fill),
+                    12.0,
+                    [6, 10],
+                    c,
+                    map_msg(ViewAction::UpdatesRefresh),
+                ))
+                .width(Length::FillPortion(2)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            let card = mouse_area(sekai_card(
+                column![header, pkg_body, actions].spacing(9).into(),
+                366.0,
+                12,
+                c,
+            ))
+            .on_press(map_msg(ViewAction::Noop));
+
+            Some(
+                container(card)
+                    .width(Length::Fill)
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 92.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    })
+                    .align_x(Alignment::End)
+                    .into(),
+            )
+        }
     }
 }
 
@@ -3342,8 +4193,18 @@ where
         modes,
         clock_24h,
         clock_seconds,
+        tray,
+        tray_icons,
+        privacy,
+        updates,
+        bar_show_updates,
+        bar_style,
         ..
     } = &args;
+    let is_capsule = *bar_style == "capsule";
+    let is_straight = *bar_style == "straight";
+    let is_transparent = *bar_style == "transparent";
+    let bar_surface = mix_col(hex_color(&palette.deep), hex_color(&palette.surface), 0.35);
     let dark = hex_color(&palette.sticker_border);
     let deep = hex_color(&palette.deep);
     let primary_cont = hex_color(&palette.primary_cont);
@@ -3364,26 +4225,115 @@ where
     let inner_bevel = Color::from_rgba(accent_hi.r, accent_hi.g, accent_hi.b, 0.30);
     let ws_colors = [cyan, rose, amber, lavender, green, mint];
 
+    // Style-aware pill metrics (Float = full sticker double ring; Capsule/Straight = slim flat enamel; Transparent = borderless glassy tint)
+    let pill_h = if is_capsule {
+        31.0
+    } else if is_straight {
+        32.0
+    } else if is_transparent {
+        34.0
+    } else {
+        39.0
+    };
+    let pill_ring = if is_capsule || is_straight || is_transparent {
+        0.0
+    } else {
+        2.6
+    };
+    let pill_bw = if is_capsule {
+        1.4
+    } else if is_straight || is_transparent {
+        1.5
+    } else {
+        2.8
+    };
+    let pill_sh_y = if is_capsule {
+        0.0
+    } else if is_straight {
+        1.5
+    } else if is_transparent {
+        2.0
+    } else {
+        4.0
+    };
+    let pill_rad = if is_capsule {
+        13.0
+    } else if is_straight {
+        11.0
+    } else if is_transparent {
+        13.5
+    } else {
+        15.0
+    };
+
     // Tonal enamel dark pill (subtle top-to-bottom depth + inner luminous hairline — never flat!)
     let chip_ps = |fill: Color, pad_x: u16| PillStyle {
-        bg: v_grad(mix_col(fill, primary_cont, 0.35), mix_col(fill, deep, 0.55)),
-        border: dark,
+        bg: if is_transparent {
+            Background::Color(Color { a: 0.78, ..mix_col(fill, deep, 0.45) })
+        } else {
+            v_grad(mix_col(fill, primary_cont, 0.35), mix_col(fill, deep, 0.55))
+        },
+        border: if is_transparent {
+            Color::from_rgba(accent_hi.r, accent_hi.g, accent_hi.b, 0.58)
+        } else if is_capsule || is_straight {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.28)
+        } else {
+            dark
+        },
         shadow: shadow_col,
-        inner_rim: inner_bevel,
-        ring_hover,
-        ring: 2.6,
+        inner_rim: if is_capsule || is_straight {
+            Color::TRANSPARENT
+        } else {
+            inner_bevel
+        },
+        ring_col: if is_capsule || is_straight || is_transparent {
+            Color::TRANSPARENT
+        } else {
+            white
+        },
+        ring_hover: if is_capsule || is_straight || is_transparent {
+            Color::from_rgba(mint.r, mint.g, mint.b, 0.22)
+        } else {
+            ring_hover
+        },
+        ring: pill_ring,
+        border_w: pill_bw,
+        height: pill_h,
+        shadow_y: pill_sh_y,
         pad_x,
-        radius: 15.0,
+        radius: pill_rad,
     };
     let grad_ps = |top: Color, bot: Color, pad_x: u16, ring: f32| PillStyle {
         bg: v_grad(top, bot),
-        border: dark,
+        border: if is_transparent {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.72)
+        } else if is_capsule || is_straight {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.65)
+        } else {
+            dark
+        },
         shadow: shadow_col,
         inner_rim: Color::from_rgba(1.0, 1.0, 1.0, 0.55),
-        ring_hover,
-        ring,
+        ring_col: if is_capsule || is_straight || is_transparent {
+            Color::TRANSPARENT
+        } else {
+            white
+        },
+        ring_hover: if is_capsule || is_straight || is_transparent {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.25)
+        } else {
+            ring_hover
+        },
+        ring: if is_capsule || is_straight || is_transparent {
+            0.0
+        } else {
+            ring
+        },
+        border_w: pill_bw,
+        height: pill_h,
+        shadow_y: pill_sh_y,
         pad_x,
-        radius: 15.0,
+        radius: pill_rad,
     };
 
     let (clock_hm, date_str) = local_clock_formatted(*clock_24h, *clock_seconds);
@@ -3594,6 +4544,24 @@ where
         );
         left_zone = left_zone.push(rec_pill);
     }
+    if privacy.any_live() {
+        let mut priv_icons = row![].spacing(4).align_y(Alignment::Center);
+        if !privacy.mic_apps.is_empty() {
+            priv_icons = priv_icons.push(ms_icon("\u{e029}", 15.5, dark));
+        }
+        if !privacy.audio_apps.is_empty() {
+            priv_icons = priv_icons.push(ms_icon("\u{e1b8}", 15.5, dark));
+        }
+        if !privacy.screen_apps.is_empty() {
+            priv_icons = priv_icons.push(ms_icon("\u{e0e2}", 15.5, dark));
+        }
+        let priv_pill = sekai_pill(
+            priv_icons.into(),
+            grad_ps(mix_col(coral, white, 0.28), coral, 9, 2.2),
+            Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Privacy))),
+        );
+        left_zone = left_zone.push(priv_pill);
+    }
 
     // ---------------- CENTER: Status, Weather*, Workspaces, Clock*, Date* ----------------
     let wifi_cp = if extras.wifi_on { "\u{E63E}" } else { "\u{E648}" };
@@ -3669,7 +4637,21 @@ where
             .windows
             .iter()
             .any(|w| w.workspace_id == Some(ws.id) && w.is_urgent);
-        let sz = if active { 42.0 } else { 36.0 };
+        let (ws_w, ws_h) = if is_capsule {
+            (if active { 42.0 } else { 26.0 }, 26.0)
+        } else if is_straight || is_transparent {
+            (if active { 34.0 } else { 28.0 }, 28.0)
+        } else {
+            let s = if active { 42.0 } else { 36.0 };
+            (s, s)
+        };
+        let ws_pad = if is_capsule || is_straight || is_transparent {
+            2.2
+        } else if active {
+            7.2
+        } else {
+            6.6
+        };
         let fill = if urgent {
             coral
         } else if active {
@@ -3683,7 +4665,13 @@ where
             container(
                 text(label)
                     .font(BOLD_FONT)
-                    .size(if active { 15.0 } else { 13.0 })
+                    .size(if is_capsule {
+                        12.0
+                    } else if active {
+                        15.0
+                    } else {
+                        13.0
+                    })
                     .color(if urgent { white } else { dark })
                     .line_height(1.0)
                     .align_x(iced::alignment::Horizontal::Center)
@@ -3703,9 +4691,9 @@ where
                 ..Default::default()
             }),
         )
-        .width(sz)
-        .height(sz)
-        .padding(if active { 7.2 } else { 6.6 })
+        .width(ws_w)
+        .height(ws_h)
+        .padding(ws_pad)
         .style(move |_, status| {
             let hov = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
@@ -3713,17 +4701,35 @@ where
                     mix_col(coral, white, 0.35)
                 } else if hov {
                     ring_hover
+                } else if is_capsule || is_straight || is_transparent {
+                    Color::TRANSPARENT
                 } else {
                     white
                 })),
                 border: Border {
-                    color: if urgent { coral } else { dark },
-                    width: if active { 3.0 } else { 2.6 },
+                    color: if urgent {
+                        coral
+                    } else if is_capsule || is_straight || is_transparent {
+                        Color::from_rgba(1.0, 1.0, 1.0, if active { 0.80 } else { 0.35 })
+                    } else {
+                        dark
+                    },
+                    width: if is_capsule || is_straight || is_transparent {
+                        1.4
+                    } else if active {
+                        3.0
+                    } else {
+                        2.6
+                    },
                     radius: 999.0.into(),
                 },
                 shadow: Shadow {
-                    color: shadow_col,
-                    offset: Vector::new(0.0, 4.0),
+                    color: if pill_sh_y > 0.0 {
+                        shadow_col
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    offset: Vector::new(0.0, pill_sh_y),
                     blur_radius: 0.0,
                 },
                 ..Default::default()
@@ -3912,28 +4918,277 @@ where
         }
     });
 
-    let bar_row = container(
-        row![
-            container(left_zone)
-                .width(Length::FillPortion(3))
-                .align_x(Alignment::Start),
-            row![status_pill, weather_pill, ws_strip, clock_pill, date_pill]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            container(
-                row![res_pill, utils_pill, bat_pill]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-            )
+    let mut right_zone = row![].spacing(6).align_y(Alignment::Center);
+
+    if *bar_show_updates && (updates.total > 0 || updates.check_state == "checking") {
+        let nudging = updates.total >= 25;
+        let upd_inner: Element<'a, M> = if updates.total > 0 {
+            row![
+                ms_icon("\u{e8d7}", 15.5, dark),
+                text(format!("{}", updates.total))
+                    .font(BOLD_FONT)
+                    .size(11.0)
+                    .color(dark),
+            ]
+            .spacing(3)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            ms_icon("\u{e627}", 15.5, mint)
+        };
+        let upd_style = if updates.total > 0 {
+            if nudging {
+                grad_ps(mix_col(amber, white, 0.25), amber, 8, 2.2)
+            } else {
+                grad_ps(mint, cyan, 8, 2.2)
+            }
+        } else {
+            chip_ps(dark, 8)
+        };
+        let upd_pill = mouse_area(sekai_pill(
+            upd_inner,
+            upd_style,
+            Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Updates))),
+        ))
+        .on_right_press(map_msg(ViewAction::UpdatesRefresh));
+        right_zone = right_zone.push(upd_pill);
+    }
+
+    if !tray.items.is_empty() {
+        let mut tray_row = row![].spacing(3).align_y(Alignment::Center);
+        let mut unpinned_count = 0usize;
+        let mut unpinned_attn = false;
+        for it in &tray.items {
+            if it.pinned {
+                let ic: Element<'a, M> = match it
+                    .icon_path
+                    .as_deref()
+                    .and_then(|p| tray_icons.get(p))
+                {
+                    Some(ActiveAppIcon::Png(h)) => iced::widget::image(h.clone())
+                        .width(17)
+                        .height(17)
+                        .content_fit(ContentFit::Contain)
+                        .into(),
+                    Some(ActiveAppIcon::Svg(h)) => iced::widget::svg(h.clone())
+                        .width(17)
+                        .height(17)
+                        .content_fit(ContentFit::Contain)
+                        .into(),
+                    _ => text(
+                        it.title
+                            .chars()
+                            .next()
+                            .unwrap_or('T')
+                            .to_ascii_uppercase()
+                            .to_string(),
+                    )
+                    .font(BOLD_FONT)
+                    .size(11.0)
+                    .color(mint)
+                    .into(),
+                };
+                let left_msg = if it.item_is_menu
+                    && let Some(mp) = &it.menu_path
+                {
+                    ViewAction::TrayOpenMenu {
+                        service: it.service.clone(),
+                        menu_path: mp.clone(),
+                        title: it.title.clone(),
+                    }
+                } else {
+                    ViewAction::TrayActivate {
+                        service: it.service.clone(),
+                        path: it.path.clone(),
+                        secondary: false,
+                    }
+                };
+                let btn = button(container(ic).width(22).height(22).center_x(22).center_y(22))
+                    .padding(0)
+                    .on_press(map_msg(left_msg))
+                    .style(move |_, st| {
+                        let hov = matches!(st, button::Status::Hovered);
+                        button::Style {
+                            background: if hov {
+                                Some(Background::Color(tool_hover))
+                            } else {
+                                None
+                            },
+                            border: Border {
+                                radius: 6.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }
+                    });
+                let wrapped: Element<'a, M> = if let Some(mp) = &it.menu_path {
+                    mouse_area(btn)
+                        .on_right_press(map_msg(ViewAction::TrayOpenMenu {
+                            service: it.service.clone(),
+                            menu_path: mp.clone(),
+                            title: it.title.clone(),
+                        }))
+                        .into()
+                } else {
+                    btn.into()
+                };
+                tray_row = tray_row.push(wrapped);
+            } else {
+                unpinned_count += 1;
+                if it.status.eq_ignore_ascii_case("NeedsAttention") {
+                    unpinned_attn = true;
+                }
+            }
+        }
+        let drop_btn = button(
+            row![
+                ms_icon(
+                    "\u{e5cf}",
+                    16.0,
+                    if unpinned_attn { coral } else { white },
+                ),
+                text(format!(
+                    "{}",
+                    if unpinned_count > 0 {
+                        unpinned_count
+                    } else {
+                        tray.items.len()
+                    }
+                ))
+                .font(BOLD_FONT)
+                .size(10.0)
+                .color(if unpinned_attn { coral } else { mint }),
+            ]
+            .spacing(1)
+            .align_y(Alignment::Center),
+        )
+        .height(22)
+        .padding([0, 4])
+        .on_press(map_msg(ViewAction::ToggleBarPopup(BarPopup::Tray)))
+        .style(move |_, st| {
+            let hov = matches!(st, button::Status::Hovered);
+            button::Style {
+                background: if hov {
+                    Some(Background::Color(tool_hover))
+                } else {
+                    None
+                },
+                border: Border {
+                    radius: 6.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        });
+        tray_row = tray_row.push(drop_btn);
+        let tray_pill = sekai_pill(
+            tray_row.into(),
+            chip_ps(
+                if *popup == BarPopup::Tray {
+                    mix_col(dark, cyan, 0.25)
+                } else {
+                    dark
+                },
+                6,
+            ),
+            None,
+        );
+        right_zone = right_zone.push(tray_pill);
+    }
+
+    right_zone = right_zone
+        .push(res_pill)
+        .push(utils_pill)
+        .push(bat_pill);
+
+    let bar_content = row![
+        container(left_zone)
+            .width(Length::FillPortion(3))
+            .align_x(Alignment::Start),
+        row![status_pill, weather_pill, ws_strip, clock_pill, date_pill]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        container(right_zone)
             .width(Length::FillPortion(3))
             .align_x(Alignment::End),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-    )
-    .height(56)
-    .padding([3, 16])
-    .width(Length::Fill);
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let bar_row: Element<'a, M> = if is_capsule {
+        let cap_inner = container(bar_content)
+            .width(Length::Fill)
+            .height(42)
+            .padding([0, 10])
+            .align_y(Alignment::Center)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(bar_surface)),
+                border: Border {
+                    color: white,
+                    width: 2.0,
+                    radius: 21.0.into(),
+                },
+                ..Default::default()
+            });
+        let cap_outer = container(cap_inner)
+            .width(Length::Fill)
+            .padding(2.0)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(dark)),
+                border: Border {
+                    color: dark,
+                    width: 1.8,
+                    radius: 23.0.into(),
+                },
+                shadow: Shadow {
+                    color: shadow_col,
+                    offset: Vector::new(0.0, 4.0),
+                    blur_radius: 0.0,
+                },
+                ..Default::default()
+            });
+        container(cap_outer)
+            .height(56)
+            .padding(iced::Padding {
+                top: 4.0,
+                right: 16.0,
+                bottom: 4.0,
+                left: 16.0,
+            })
+            .width(Length::Fill)
+            .into()
+    } else if is_straight {
+        container(
+            container(bar_content)
+                .width(Length::Fill)
+                .height(46)
+                .padding([0, 16])
+                .align_y(Alignment::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(bar_surface)),
+                    border: Border {
+                        color: Color::from_rgba(accent_hi.r, accent_hi.g, accent_hi.b, 0.55),
+                        width: 1.4,
+                        radius: 0.0.into(),
+                    },
+                    shadow: Shadow {
+                        color: shadow_col,
+                        offset: Vector::new(0.0, 3.0),
+                        blur_radius: 0.0,
+                    },
+                    ..Default::default()
+                }),
+        )
+        .height(56)
+        .width(Length::Fill)
+        .into()
+    } else {
+        container(bar_content)
+            .height(56)
+            .padding([3, 16])
+            .width(Length::Fill)
+            .into()
+    };
 
     if let Some(pop) = build_bar_popup(&args, map_msg) {
         let dy = *popup_y;
@@ -3971,7 +5226,7 @@ where
             .height(Length::Fill)
             .into()
     } else {
-        bar_row.into()
+        bar_row
     }
 }
 
