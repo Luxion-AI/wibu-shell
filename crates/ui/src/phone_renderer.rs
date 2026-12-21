@@ -140,7 +140,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                             VOLUME_H,
                             8.5,
                             btn_slices,
-                            false,
+                            SideButtonEdge::Right,
                             Color::from_rgb8(28, 56, 58),
                             lerp_color(wall_light, Color::WHITE, 0.15),
                             wall_dark,
@@ -152,7 +152,54 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                             POWER_H,
                             10.5,
                             btn_slices,
-                            false,
+                            SideButtonEdge::Right,
+                            rog_crimson,
+                            Color::from_rgb8(255, 110, 128),
+                            Color::from_rgb8(110, 18, 30),
+                        );
+                    }
+                    if self.pose.yaw < 5.0 {
+                        for &ay in &[92.0, 1116.0] {
+                            let band = proj.project_quad_z_band(
+                                -0.5,
+                                1.5,
+                                ay,
+                                ay + 6.0,
+                                -3.0,
+                                -THICKNESS + 3.0,
+                            );
+                            fill_poly(frame, &band, Color::from_rgba(0.02, 0.07, 0.08, 0.72));
+                        }
+                        // Side AirTrigger USB-C port & SIM tray recess on left wall
+                        let usbc = proj.project_quad_z_band(
+                            -0.8,
+                            1.5,
+                            690.0,
+                            782.0,
+                            -19.0,
+                            -41.0,
+                        );
+                        fill_poly(frame, &usbc, Color::from_rgb8(8, 16, 18));
+                        draw_3d_side_button(
+                            frame,
+                            &proj,
+                            VOLUME_Y,
+                            VOLUME_H,
+                            8.5,
+                            btn_slices,
+                            SideButtonEdge::Left,
+                            Color::from_rgb8(28, 56, 58),
+                            lerp_color(wall_light, Color::WHITE, 0.15),
+                            wall_dark,
+                        );
+                        draw_3d_side_button(
+                            frame,
+                            &proj,
+                            POWER_Y,
+                            POWER_H,
+                            10.5,
+                            btn_slices,
+                            SideButtonEdge::Left,
                             rog_crimson,
                             Color::from_rgb8(255, 110, 128),
                             Color::from_rgb8(110, 18, 30),
@@ -184,7 +231,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                         VOLUME_H,
                         8.0,
                         btn_slices,
-                        true,
+                        SideButtonEdge::Top,
                         Color::from_rgb8(28, 56, 58),
                         lerp_color(wall_light, Color::WHITE, 0.15),
                         wall_dark,
@@ -196,7 +243,7 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
                         POWER_H,
                         10.0,
                         btn_slices,
-                        true,
+                        SideButtonEdge::Top,
                         rog_crimson,
                         Color::from_rgb8(255, 110, 128),
                         Color::from_rgb8(110, 18, 30),
@@ -245,6 +292,13 @@ impl<'a, M> canvas::Program<M> for PhoneChassisCanvas<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SideButtonEdge {
+    Right,
+    Left,
+    Top,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_3d_side_button(
     frame: &mut canvas::Frame,
@@ -253,7 +307,7 @@ fn draw_3d_side_button(
     len: f32,
     stick: f32,
     slices: usize,
-    landscape_top: bool,
+    edge: SideButtonEdge,
     base: Color,
     highlight: Color,
     shadow: Color,
@@ -264,10 +318,10 @@ fn draw_3d_side_button(
         let span = 22.0 / (slices as f32);
         let z0 = -12.0 - frac * 22.0;
         let z1 = z0 - span - 0.5;
-        let pts = if landscape_top {
-            proj.project_top_box(pos, len, stick, z0, z1)
-        } else {
-            proj.project_side_box(pos, len, stick, z0, z1)
+        let pts = match edge {
+            SideButtonEdge::Top => proj.project_top_box(pos, len, stick, z0, z1),
+            SideButtonEdge::Right => proj.project_side_box(pos, len, stick, z0, z1),
+            SideButtonEdge::Left => proj.project_left_side_box(pos, len, stick, z0, z1),
         };
         let col = if i == 0 {
             highlight
@@ -278,10 +332,10 @@ fn draw_3d_side_button(
         };
         fill_poly(frame, &pts, col);
     }
-    let outer = if landscape_top {
-        proj.project_top_box(pos, len, stick, -12.0, -34.0)
-    } else {
-        proj.project_side_box(pos, len, stick, -12.0, -34.0)
+    let outer = match edge {
+        SideButtonEdge::Top => proj.project_top_box(pos, len, stick, -12.0, -34.0),
+        SideButtonEdge::Right => proj.project_side_box(pos, len, stick, -12.0, -34.0),
+        SideButtonEdge::Left => proj.project_left_side_box(pos, len, stick, -12.0, -34.0),
     };
     stroke_poly(frame, &outer, shadow, 1.2);
 }

@@ -18,6 +18,7 @@ binds {
     Mod+Shift+C                         hotkey-overlay-title="Wibu Control Hub" { spawn "wibu-ctl" "ui" "panel"; }
     Mod+Alt+C                           hotkey-overlay-title="Wibu Control Hub" { spawn "wibu-ctl" "ui" "panel"; }
     Mod+G                               hotkey-overlay-title="Wibu MC Tablet" { spawn "wibu-ctl" "ui" "mc"; }
+    Mod+M                               hotkey-overlay-title="WibuPhone OS (HP Virtual 2.5D)" { spawn "wibu-ctl" "ui" "pocket"; }
     Mod+Alt+B                           hotkey-overlay-title="Wibu Top Bar" { spawn "wibu-ctl" "ui" "bar"; }
     Mod+Alt+D                           hotkey-overlay-title="Wibu Dock" { spawn "wibu-ctl" "ui" "dock"; }
     Mod+Alt+Space                       hotkey-overlay-title="Wibu App Launcher" { spawn "wibu-ctl" "ui" "launcher"; }
@@ -141,7 +142,7 @@ binds {
     Mod+F                               { maximize-column; }
     Mod+Shift+F                         { fullscreen-window; }
     Mod+W                               { toggle-column-tabbed-display; }
-    Mod+M                               { maximize-window-to-edges; }
+    Mod+Shift+M                         { maximize-window-to-edges; }
 
     // ─── Screenshot ───
     Print                               hotkey-overlay-title="Wibu Region Screenshot" { spawn "wibu-ctl" "screenshot"; }

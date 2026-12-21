@@ -16,6 +16,8 @@ mod omni;
 mod phone_math;
 mod phone_renderer;
 mod phone_screen;
+mod pocket_phone;
+mod pocket_phone_render;
 mod polkit;
 mod power_screen;
 mod ptero;

@@ -205,6 +205,7 @@ pub enum DockMsg {
     ToolSearch,
     ToolFiles,
     ToolMcTablet,
+    ToolPocketPhone,
     ToolClipboard,
     ToolTimer,
     ClosePopup,
@@ -649,6 +650,14 @@ impl DockState {
             false,
             c,
             DockMsg::ToolMcTablet,
+        ));
+        bar_row = bar_row.push(self.tool_key(
+            "tool:pocket",
+            "\u{e32c}",
+            c.lavender,
+            false,
+            c,
+            DockMsg::ToolPocketPhone,
         ));
         let active_pop = self.active_popup();
         bar_row = bar_row.push(self.tool_key(

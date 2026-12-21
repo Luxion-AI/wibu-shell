@@ -52,6 +52,7 @@ const QUICK_COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("picker", "Color Picker", "Ambil kode warna #HEX dari piksel layar", "hex eyedropper"),
     ("wallpaper", "Wallpaper & Theme Studio", "Ganti wallpaper & skema Matugen native", "skwd theme background color"),
     ("settings", "Wibu Settings Studio", "Atur UI, Smart Modes, Alerts & Backup dotfiles", "config preferences setup"),
+    ("wibuphone", "WibuPhone OS (HP Virtual)", "Buka HP virtual 2.5D miring kanan (Mod+M)", "pocket phone gimmick gacha snake chat"),
     ("game_mode", "Toggle Game Mode", "Power Boost + Fan Boost + DND + Mini Telemetry HUD", "gaming fps performance"),
     ("cinema_mode", "Toggle Cinema Mode", "Mode nonton anime/video (Caffeine + DND)", "anime movie fullscreen"),
     ("hud", "Toggle Telemetry HUD", "Tampilkan / sembunyikan kapsul CPU/GPU/Watt click-through", "overlay fps temp"),

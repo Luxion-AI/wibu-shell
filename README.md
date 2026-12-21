@@ -4,7 +4,8 @@
 
 ## Highlights
 
-- **Single Persistent Wayland Shell (`wibu-ui`):** 15 native `wlr-layer-shell` surfaces driven by one lightweight Rust daemon (~112 MB RSS / ~65 MB PSS, 0 NVIDIA maps, 0% idle CPU) — Top Bar + 7 animated popups, 2.5D ROG Phone 9 Omni-Launcher, 4-tab 2.5D Armoury Control Hub, 2.5D Power Deck, Floating Dock, Clipboard & Scratchpad Studio (`Mod+V`), Native Wallpaper & Matugen Theme Studio, Wibu Settings Studio, Click-Through Mini Telemetry HUD, Notification Toast & History Center, Polkit Auth Agent, Native Screenshot Picker + OCR + Preview, MC Pterodactyl Tablet, and Animated OSD.
+- **Single Persistent Wayland Shell (`wibu-ui`):** Dynamic `wlr-layer-shell` Wayland daemon (only 2 persistent idle surfaces / 8 Vulkan `dmabuf`s, locked native **144 Hz VSync**, 0 NVIDIA maps) — Top Bar + 7 animated popups, 2.5D ROG Phone 9 Omni-Launcher, **WibuPhone OS 2.5 Virtual Smartphone (`Mod+M`)**, 4-tab 2.5D Armoury Control Hub, 2.5D Power Deck, Floating Dock, Clipboard & Scratchpad Studio (`Mod+V`), Native Wallpaper & Matugen Theme Studio, Wibu Settings Studio, Click-Through Mini Telemetry HUD, Notification Toast & History Center, Polkit Auth Agent, Native Screenshot Picker + OCR + Preview, MC Pterodactyl Tablet, and Animated OSD.
+- **WibuPhone OS 2.5 (`Mod+M` / `wibu-ctl ui pocket`):** Playful right-tilted (`yaw -33°`, bottom-left) 2.5D ROG Phone 9 virtual smartphone running a complete simulated OS inside the 3D screen — Lock Screen + Fingerprint wake, Dynamic Island, pull-down Quick Shade (6 toggles + virtual brightness + Flashlight halo), Multitasking Recents Switcher, detailed Phone Settings (6 wallpapers, Dark/Light mode, carrier, 3D pose/position, Storage, Battery, 5-tap Developer Mode Easter Egg), plus 10 interactive simulated apps (`WibuChat` NPC messenger, `Telepon` Dialer + USSD + Fake Call, `SekaiGram`, `WibuGacha` 1×/10× + pity, playable `Neon Snake`, `Kamera`, `WibuStore`, `Kalkulator`, and persistent `Catatan`).
 - **2.5D Omni-Search Launcher:** Instant live calculator, unit & currency converter, `#HEX` color swatch preview, Smart Jump-to-Window (`w:`), clipboard search (`c:`), quick commands (`>`), kaomoji picker (`:`), web shortcuts (`yt:`, `g:`, `aw:`, `gh:`), and on-demand translator (`tr:`, `tr-en:`, `tr-ja:`).
 - **Clipboard & Scratchpad Studio (`Mod+V`):** `wibud`-supervised Wayland text & image clipboard manager with cached image thumbnails, persistent text & PNG pins, smart type tags (`URL`/`CODE`/`COLOR`/`IMAGE`), instant Copy + Auto-Paste (`wtype`), and a persistent Quick Scratchpad.
 - **Audiophile Now Playing, Pro-Q 3 RTA FFT & Auto-EQ:** Built-in interactive 10-band Catmull-Rom EQ graph with zero-idle PipeWire 2048-pt sliding-ring FFT spectrum wave + peak hold, event-driven **Auto-EQ per Output Device** (auto-switches EasyEffects preset on IEM/Bluetooth/Speaker change), preamp slider, 6 quick audiophile curves (`Flat`, `Harman`, `V-Shape`, `Vocal`, `Bass+`, `Anime`), searchable preset library, live bypass toggle, seekable diamond timeline, and multi-player MPRIS switcher — non-destructively preserving active Convolver/Limiter plugins.
@@ -59,6 +60,7 @@ Control surfaces & hardware from keybinds or terminal:
 
 ```sh
 wibu-ctl ui launcher             # 2.5D ROG Phone 9 Omni-Search Launcher
+wibu-ctl ui pocket               # WibuPhone OS 2.5 Virtual Smartphone (Mod+M)
 wibu-ctl ui panel                # 4-tab 2.5D Armoury Control Hub
 wibu-ctl ui clipboard            # Clipboard & Scratchpad Studio (Mod+V)
 wibu-ctl ui wallpapers           # Native Wallpaper & Matugen Theme Studio

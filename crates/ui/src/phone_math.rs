@@ -280,8 +280,13 @@ pub fn build_projection_oriented(
     }
     match vt.orientation {
         PhoneOrientation::Portrait => {
+            let bx = if vt.pose.yaw < 0.0 {
+                -BUTTON_STICK - 4.0
+            } else {
+                fw + BUTTON_STICK + 4.0
+            };
             for y in [VOLUME_Y, POWER_Y + POWER_H] {
-                let (px, py) = bounds_c.apply(fw + BUTTON_STICK + 4.0, y, -THICKNESS * 0.5);
+                let (px, py) = bounds_c.apply(bx, y, -THICKNESS * 0.5);
                 min_x = min_x.min(px);
                 max_x = max_x.max(px);
                 min_y = min_y.min(py);
@@ -383,7 +388,7 @@ impl PhoneProjection {
     pub fn is_inside_chassis(&self, sx: f32, sy: f32) -> bool {
         let (fw, fh) = self.orientation.dims();
         if let Some((fx, fy)) = self.screen_to_face_unclamped(sx, sy)
-            && (-28.0..=fw + 36.0).contains(&fx)
+            && (-36.0..=fw + 36.0).contains(&fx)
             && (-28.0..=fh + 28.0).contains(&fy)
         {
             return true;
@@ -444,6 +449,27 @@ impl PhoneProjection {
     ) -> Vec<(f32, f32)> {
         let x0 = FACE_W - 2.0;
         let x1 = FACE_W + stick;
+        vec![
+            self.project(x0, y, z_start),
+            self.project(x1, y, z_start),
+            self.project(x1, y, z_end),
+            self.project(x1, y + h, z_end),
+            self.project(x1, y + h, z_start),
+            self.project(x0, y + h, z_start),
+        ]
+    }
+
+    /// Projects a left-edge button strip protruding along -X (mirrored portrait).
+    pub fn project_left_side_box(
+        &self,
+        y: f32,
+        h: f32,
+        stick: f32,
+        z_start: f32,
+        z_end: f32,
+    ) -> Vec<(f32, f32)> {
+        let x0 = 2.0;
+        let x1 = -stick;
         vec![
             self.project(x0, y, z_start),
             self.project(x1, y, z_start),

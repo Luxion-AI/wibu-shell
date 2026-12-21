@@ -24,6 +24,7 @@ use crate::notify::{NOTIFY_SZ, NotifyMsg, NotifyUiState};
 use crate::omni::{OmniAction, fetch_translation_sync, parse_translate_query};
 use crate::phone_renderer::PhoneUiEvent;
 use crate::phone_screen::PhoneHit;
+use crate::pocket_phone::{POCKET_SZ, PocketAction, PocketData, PocketPhoneState};
 use crate::polkit::{POLKIT_SZ, PolkitMsg, PolkitUiState};
 use crate::power_screen::PowerPhoneState;
 use crate::ptero::{Job, JobResult, StreamEvent, run_stream};
@@ -117,6 +118,7 @@ enum DaemonMsg {
     PhoneUi(PhoneUiEvent),
     HubUi(PhoneUiEvent),
     PowerUi(PhoneUiEvent),
+    PocketUi(PhoneUiEvent),
     Mc(McMsg),
     McStream(StreamEvent),
     McJobDone(JobResult),
@@ -149,6 +151,7 @@ struct WibuUiDaemon {
     launcher: LauncherState,
     hub: HubPhoneState,
     power: PowerPhoneState,
+    pocket: PocketPhoneState,
     mc: McTabletState,
     dock: DockState,
     notify: NotifyUiState,
@@ -167,6 +170,7 @@ struct WibuUiDaemon {
     launcher_id: Option<Id>,
     hub_id: Option<Id>,
     power_id: Option<Id>,
+    pocket_id: Option<Id>,
     mc_id: Option<Id>,
     notify_id: Option<Id>,
     polkit_id: Option<Id>,
@@ -181,10 +185,12 @@ struct WibuUiDaemon {
     launcher_dirty: bool,
     hub_dirty: bool,
     power_dirty: bool,
+    pocket_dirty: bool,
     scrim_anim: ScrimAnim,
     launcher_vis: bool,
     hub_vis: bool,
     power_vis: bool,
+    pocket_vis: bool,
     mc_vis: bool,
     dock_vis: bool,
     dock_input_full: bool,
@@ -225,6 +231,7 @@ struct WibuUiDaemon {
     launcher_cache: canvas::Cache,
     hub_cache: canvas::Cache,
     power_cache: canvas::Cache,
+    pocket_cache: canvas::Cache,
     mc_cache: canvas::Cache,
     osd_cache: canvas::Cache,
 }
@@ -396,6 +403,7 @@ impl WibuUiDaemon {
             flat,
         );
         let power = PowerPhoneState::new(&palette, &laptop, flat);
+        let pocket = PocketPhoneState::new(flat);
         let mc = McTabletState::new(flat);
         let mut dock = DockState::new();
         dock.rebuild_items(&launcher.apps, &niri);
@@ -482,6 +490,7 @@ impl WibuUiDaemon {
                 launcher,
                 hub,
                 power,
+                pocket,
                 mc,
                 dock,
                 notify,
@@ -498,6 +507,7 @@ impl WibuUiDaemon {
                 launcher_id: None,
                 hub_id: None,
                 power_id: None,
+                pocket_id: None,
                 mc_id: None,
                 notify_id: None,
                 polkit_id: None,
@@ -512,10 +522,12 @@ impl WibuUiDaemon {
                 launcher_dirty: false,
                 hub_dirty: false,
                 power_dirty: false,
+                pocket_dirty: false,
                 scrim_anim: ScrimAnim::new(0.14),
                 launcher_vis: false,
                 hub_vis: false,
                 power_vis: false,
+                pocket_vis: false,
                 mc_vis: false,
                 dock_vis: auto_dock,
                 dock_input_full: false,
@@ -556,6 +568,7 @@ impl WibuUiDaemon {
                 launcher_cache: canvas::Cache::default(),
                 hub_cache: canvas::Cache::default(),
                 power_cache: canvas::Cache::default(),
+                pocket_cache: canvas::Cache::default(),
                 mc_cache: canvas::Cache::default(),
                 osd_cache: canvas::Cache::default(),
         };
@@ -571,6 +584,7 @@ impl WibuUiDaemon {
         (self.launcher_id == Some(id) && self.launcher_vis)
             || (self.hub_id == Some(id) && self.hub_vis)
             || (self.power_id == Some(id) && self.power_vis)
+            || (self.pocket_id == Some(id) && self.pocket_vis)
             || (self.mc_id == Some(id) && self.mc_vis)
             || (id == self.dock_id && self.dock_vis)
             || (self.notify_id == Some(id) && self.notify_vis)
@@ -590,6 +604,7 @@ impl WibuUiDaemon {
         (self.launcher_vis && self.launcher.has_active_animation())
             || (self.hub_vis && self.hub.has_active_animation())
             || (self.power_vis && self.power.has_active_animation())
+            || (self.pocket_vis && self.pocket.has_active_animation())
             || (self.mc_vis && self.mc.has_active_animation())
             || (self.osd_vis && self.osd.has_active_animation())
             || self.scrim_anim.is_animating()
@@ -617,6 +632,7 @@ impl WibuUiDaemon {
         let has_interactive = self.launcher_vis
             || self.hub_vis
             || self.power_vis
+            || self.pocket_vis
             || self.mc_vis
             || self.polkit_vis
             || self.shot_vis
@@ -802,9 +818,34 @@ impl WibuUiDaemon {
         let need_scrim = (self.launcher_vis && !self.launcher.is_closing())
             || (self.hub_vis && !self.hub.is_closing())
             || (self.power_vis && !self.power.is_closing())
+            || (self.pocket_vis && !self.pocket.is_closing())
             || (self.mc_vis && !self.mc.is_closing());
         self.scrim_anim.set_visible(need_scrim);
         Task::none()
+    }
+
+    fn redraw_pocket(&mut self) {
+        self.pocket.redraw(PocketData {
+            palette: &self.palette,
+            laptop: &self.laptop,
+            extras: &self.extras,
+        });
+    }
+
+    fn handle_pocket_action(&mut self, act: PocketAction) -> Task<DaemonMsg> {
+        match act {
+            PocketAction::None => Task::none(),
+            PocketAction::ClosePhone => {
+                if self.pocket_vis && !self.pocket.is_closing() {
+                    self.pocket.start_close_animation();
+                    self.pocket_cache.clear();
+                }
+                self.sync_scrim()
+            }
+            PocketAction::MediaToggle => self.handle_view_action(ViewAction::MediaToggle),
+            PocketAction::MediaPrev => self.handle_view_action(ViewAction::MediaPrev),
+            PocketAction::MediaNext => self.handle_view_action(ViewAction::MediaNext),
+        }
     }
 
     /// Smoothly closes any competing overlay/popup so two panels never overlap awkwardly.
@@ -821,6 +862,10 @@ impl WibuUiDaemon {
         if keep != "power" && self.power_vis && !self.power.is_closing() {
             self.power.start_close_animation();
             self.power_cache.clear();
+        }
+        if keep != "pocket" && self.pocket_vis && !self.pocket.is_closing() {
+            self.pocket.start_close_animation();
+            self.pocket_cache.clear();
         }
         if keep != "mc" && self.mc_vis && !self.mc.is_closing() {
             self.mc.start_close_animation(&self.palette);
@@ -923,6 +968,14 @@ impl WibuUiDaemon {
         self.power.frame_pixels = std::sync::Arc::new(Vec::new());
         self.power_cache.clear();
         Task::batch([close_overlay(&mut self.power_id), self.sync_scrim()])
+    }
+
+    fn hide_pocket(&mut self) -> Task<DaemonMsg> {
+        self.pocket_vis = false;
+        self.pocket_dirty = false;
+        self.pocket.frame_pixels = std::sync::Arc::new(Vec::new());
+        self.pocket_cache.clear();
+        Task::batch([close_overlay(&mut self.pocket_id), self.sync_scrim()])
     }
 
     fn hide_mc(&mut self) -> Task<DaemonMsg> {
@@ -1401,6 +1454,11 @@ impl WibuUiDaemon {
             }
             OmniAction::QuickCmd(cmd) => match cmd {
                 "clipboard" => self.toggle_clipboard_studio(),
+                "wibuphone" => self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                    panel: "pocket".into(),
+                    title: None,
+                    value: None,
+                })),
                 "wallpaper" => self.toggle_wallpapers(),
                 "settings" => self.toggle_settings(),
                 "game_mode" => {
@@ -1552,6 +1610,26 @@ impl WibuUiDaemon {
                 self.power.redraw(&self.palette, &self.laptop);
             }
         }
+        if self.pocket_vis && self.pocket.has_active_animation() {
+            let was_trans = self.pocket.is_transitioning();
+            let (changed, finished) = self.pocket.step_animations(
+                now,
+                PocketData {
+                    palette: &self.palette,
+                    laptop: &self.laptop,
+                    extras: &self.extras,
+                },
+            );
+            if changed {
+                self.pocket_cache.clear();
+            }
+            if finished {
+                tasks.push(self.hide_pocket());
+            } else if was_trans && !self.pocket.is_transitioning() && self.pocket_dirty {
+                self.pocket_dirty = false;
+                self.redraw_pocket();
+            }
+        }
         if self.mc_vis && self.mc.has_active_animation() {
             let was_direct = self.mc.is_direct();
             let (changed, finished) = self.mc.step_animations(now, &self.palette);
@@ -1699,6 +1777,11 @@ impl WibuUiDaemon {
                 if self.power_id == Some(id) && self.power_vis {
                     self.power.notify_surface_ready(now);
                     self.power_cache.clear();
+                    return Task::none();
+                }
+                if self.pocket_id == Some(id) && self.pocket_vis {
+                    self.pocket.notify_surface_ready(now);
+                    self.pocket_cache.clear();
                     return Task::none();
                 }
                 if self.mc_id == Some(id) && self.mc_vis {
@@ -1880,6 +1963,76 @@ impl WibuUiDaemon {
                         );
                         self.power_id = Some(id);
                         Task::batch([close_others, scrim, show, fetch_all_task()])
+                    }
+                    "pocket" | "pocketphone" | "wibuphone" => {
+                        if let Some(sub) = title.as_deref() {
+                            use crate::pocket_phone::{PocketApp, PocketScreen};
+                            match sub {
+                                "home" => {
+                                    self.pocket.shade_open = false;
+                                    self.pocket.screen = PocketScreen::Home;
+                                }
+                                "lock" => {
+                                    self.pocket.shade_open = false;
+                                    self.pocket.screen = PocketScreen::Locked;
+                                }
+                                "shade" => {
+                                    self.pocket.screen = PocketScreen::Home;
+                                    self.pocket.shade_open = true;
+                                    self.pocket.shade_progress = 1.0;
+                                }
+                                "recents" => {
+                                    self.pocket.shade_open = false;
+                                    self.pocket.screen = PocketScreen::Recents;
+                                }
+                                "settings" => self.pocket.open_app(PocketApp::Settings),
+                                "chat" => self.pocket.open_app(PocketApp::Chat),
+                                "dialer" => self.pocket.open_app(PocketApp::Dialer),
+                                "gram" => self.pocket.open_app(PocketApp::SekaiGram),
+                                "gacha" => self.pocket.open_app(PocketApp::Gacha),
+                                "snake" => self.pocket.open_app(PocketApp::Snake),
+                                "camera" => self.pocket.open_app(PocketApp::Camera),
+                                "store" => self.pocket.open_app(PocketApp::Store),
+                                "calc" => self.pocket.open_app(PocketApp::Calculator),
+                                "notes" => self.pocket.open_app(PocketApp::Notes),
+                                _ => {}
+                            }
+                            if self.pocket_vis && !self.pocket.is_closing() {
+                                self.redraw_pocket();
+                                return Task::none();
+                            }
+                        }
+                        if self.pocket_vis {
+                            if !self.pocket.is_closing() {
+                                self.pocket.start_close_animation();
+                                self.pocket_cache.clear();
+                            }
+                            return self.sync_scrim();
+                        }
+                        let close_others = self.close_competing_overlays("pocket");
+                        self.pocket_vis = true;
+                        self.pocket_dirty = false;
+                        self.pocket.start_open_animation(
+                            PocketData {
+                                palette: &self.palette,
+                                laptop: &self.laptop,
+                                extras: &self.extras,
+                            },
+                            false,
+                        );
+                        self.pocket_cache.clear();
+                        let scrim = self.sync_scrim();
+                        let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+                        let (id, show) = spawn_overlay(
+                            SCRIM_SZ,
+                            full_anchor,
+                            (0, 0, 0, 0),
+                            Layer::Overlay,
+                            KeyboardInteractivity::Exclusive,
+                            false,
+                        );
+                        self.pocket_id = Some(id);
+                        Task::batch([close_others, scrim, show, fetch_all_task(), self.refresh_extras_task()])
                     }
                     "mc" | "mctablet" | "tablet" => {
                         if self.mc_vis {
@@ -2135,6 +2288,7 @@ impl WibuUiDaemon {
                             if self.launcher_vis { tasks.push(self.hide_launcher()); }
                             if self.hub_vis { tasks.push(self.hide_hub()); }
                             if self.power_vis { tasks.push(self.hide_power()); }
+                            if self.pocket_vis { tasks.push(self.hide_pocket()); }
                             if self.mc_vis { tasks.push(self.hide_mc()); }
                             if self.polkit_vis { tasks.push(self.hide_polkit()); }
                             if self.shot_vis { tasks.push(self.hide_shot()); }
@@ -2150,6 +2304,9 @@ impl WibuUiDaemon {
                         Some("launcher") if self.launcher_vis => tasks.push(self.hide_launcher()),
                         Some("control" | "hub" | "phone") if self.hub_vis => tasks.push(self.hide_hub()),
                         Some("powermenu") if self.power_vis => tasks.push(self.hide_power()),
+                        Some("pocket" | "pocketphone" | "wibuphone") if self.pocket_vis => {
+                            tasks.push(self.hide_pocket())
+                        }
                         Some("mc" | "mctablet" | "tablet") if self.mc_vis => tasks.push(self.hide_mc()),
                         Some("dock") if self.dock_vis => tasks.push(self.hide_dock()),
                         Some("notify" | "notifications") if self.notify_vis => tasks.push(self.hide_notify()),
@@ -2196,6 +2353,10 @@ impl WibuUiDaemon {
                 if self.power_vis && !self.power.is_closing() {
                     self.power.start_close_animation();
                     self.power_cache.clear();
+                }
+                if self.pocket_vis && !self.pocket.is_closing() {
+                    self.pocket.start_close_animation();
+                    self.pocket_cache.clear();
                 }
                 if self.mc_vis && !self.mc.is_closing() {
                     self.mc.start_close_animation(&self.palette);
@@ -2813,6 +2974,13 @@ impl WibuUiDaemon {
                             value: None,
                         }));
                     }
+                    DockMsg::ToolPocketPhone => {
+                        return self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                            panel: "pocket".into(),
+                            title: None,
+                            value: None,
+                        }));
+                    }
                     DockMsg::ToolClipboard => {
                         return self.toggle_clipboard_studio();
                     }
@@ -3137,6 +3305,10 @@ impl WibuUiDaemon {
                     self.power.redraw(&self.palette, &self.laptop);
                     self.power_cache.clear();
                 }
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                    self.pocket_cache.clear();
+                }
                 if self.mc_vis {
                     self.mc_cache.clear();
                 }
@@ -3216,6 +3388,13 @@ impl WibuUiDaemon {
                         self.power.redraw(&self.palette, &self.laptop);
                     }
                 }
+                if self.pocket_vis {
+                    if self.pocket.is_transitioning() {
+                        self.pocket_dirty = true;
+                    } else {
+                        self.redraw_pocket();
+                    }
+                }
                 if self.osd_vis {
                     self.osd_cache.clear();
                 }
@@ -3260,6 +3439,13 @@ impl WibuUiDaemon {
                         self.hub_dirty = true;
                     } else {
                         self.redraw_hub();
+                    }
+                }
+                if self.pocket_vis {
+                    if self.pocket.is_transitioning() {
+                        self.pocket_dirty = true;
+                    } else {
+                        self.redraw_pocket();
                     }
                 }
                 Task::none()
@@ -3445,6 +3631,38 @@ impl WibuUiDaemon {
                             return self.handle_view_action(ViewAction::Power(act));
                         }
                         Task::none()
+                    }
+                }
+            }
+            DaemonMsg::PocketUi(ev) => {
+                if !self.pocket_vis {
+                    return Task::none();
+                }
+                let pdata = PocketData {
+                    palette: &self.palette,
+                    laptop: &self.laptop,
+                    extras: &self.extras,
+                };
+                match ev {
+                    PhoneUiEvent::HoverFace(face) => {
+                        self.pocket.handle_hover(face, pdata);
+                        Task::none()
+                    }
+                    PhoneUiEvent::ScrollWheel(dy) => {
+                        self.pocket.handle_scroll(dy, pdata);
+                        Task::none()
+                    }
+                    PhoneUiEvent::ClickOutside => {
+                        if !self.pocket.is_closing() {
+                            self.pocket.start_close_animation();
+                            self.pocket_cache.clear();
+                        }
+                        self.sync_scrim()
+                    }
+                    PhoneUiEvent::DragFace(_) | PhoneUiEvent::Release => Task::none(),
+                    PhoneUiEvent::ClickFace(fx, fy) => {
+                        let act = self.pocket.handle_click(fx, fy, pdata);
+                        self.handle_pocket_action(act)
                     }
                 }
             }
@@ -3766,6 +3984,19 @@ impl WibuUiDaemon {
                             return self.handle_view_action(act);
                         }
                         return Task::none();
+                    }
+                    if self.pocket_vis {
+                        let act = self.pocket.handle_key(
+                            key.as_ref(),
+                            modifiers,
+                            text.as_deref(),
+                            PocketData {
+                                palette: &self.palette,
+                                laptop: &self.laptop,
+                                extras: &self.extras,
+                            },
+                        );
+                        return self.handle_pocket_action(act);
                     }
                     if self.launcher_vis {
                         let is_enter = matches!(
@@ -4931,6 +5162,18 @@ impl WibuUiDaemon {
                 Alignment::Center,
                 Alignment::Center,
                 Padding::ZERO,
+                dim_a,
+            )
+        } else if self.pocket_id == Some(id) && self.pocket_vis {
+            let (ax, pad) = self.pocket.alignment();
+            wrap_with_scrim(
+                self.pocket
+                    .view(&self.palette, &self.pocket_cache)
+                    .map(DaemonMsg::PocketUi),
+                POCKET_SZ,
+                ax,
+                Alignment::End,
+                pad,
                 dim_a,
             )
         } else if self.mc_id == Some(id) && self.mc_vis {

@@ -549,6 +549,22 @@ fn run() -> Result<i32> {
             },
             false,
         ),
+        ["ui", "pocket" | "pocketphone" | "wibuphone"] => (
+            Request::UiShow {
+                panel: "pocket".into(),
+                title: None,
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "pocket" | "pocketphone" | "wibuphone", sub] => (
+            Request::UiShow {
+                panel: "pocket".into(),
+                title: Some((*sub).into()),
+                value: None,
+            },
+            false,
+        ),
         ["ui", "clipboard"] => (
             Request::UiShow {
                 panel: "clipboard".into(),
