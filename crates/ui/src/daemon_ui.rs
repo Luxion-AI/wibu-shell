@@ -4636,9 +4636,13 @@ impl WibuUiDaemon {
                         q: 1.414,
                     })
                     .collect();
+                self.audio.easyeffects.active_preset = "Wibu Live EQ".into();
                 self.audio.easyeffects.input_gain = preamp;
                 self.audio.easyeffects.bands = bands.clone();
                 self.audio.easyeffects.bypassed = false;
+                if self.hub_vis {
+                    self.redraw_hub();
+                }
                 Self::audio_rpc_task(Request::AudioApplyEq {
                     input_gain: preamp,
                     bands,

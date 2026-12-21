@@ -58,6 +58,20 @@ impl EqCurvePreset {
             Self::Warm => ([3.0, 2.5, 1.5, 1.0, 0.5, -0.5, -1.0, -1.5, -2.0, -2.5], -1.5),
         }
     }
+
+    pub fn matches_bands(self, bands: &[EqBand], input_gain: f32) -> bool {
+        if bands.len() < 10 {
+            return false;
+        }
+        let (target_gains, target_pre) = self.gains_and_preamp();
+        if (input_gain - target_pre).abs() > 0.25 {
+            return false;
+        }
+        target_gains
+            .iter()
+            .zip(bands.iter())
+            .all(|(&tg, b)| (b.gain - tg).abs() <= 0.18)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

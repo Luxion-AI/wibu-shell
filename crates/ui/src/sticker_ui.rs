@@ -1466,13 +1466,14 @@ fn build_bar_popup<'a, M: Clone + 'a>(
 
                     let mut curve_row = row![].spacing(5).align_y(Alignment::Center);
                     for curve in EqCurvePreset::ALL {
+                        let is_act = curve.matches_bands(&ee.bands, ee.input_gain);
                         curve_row = curve_row.push(
                             button(
                                 container(
                                     text(curve.label())
                                         .font(BOLD_FONT)
                                         .size(10.0)
-                                        .color(c.ink),
+                                        .color(if is_act { c.on_accent } else { c.ink }),
                                 )
                                 .width(Length::Fill)
                                 .center_x(Length::Fill)
@@ -1483,17 +1484,25 @@ fn build_bar_popup<'a, M: Clone + 'a>(
                             .style(move |_, st| {
                                 let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
                                 button::Style {
-                                    background: Some(Background::Color(if hov {
-                                        mix_col(c.surface_hover, c.accent_mint, 0.25)
+                                    background: Some(if is_act {
+                                        v_grad(c.accent_mint, c.accent_cyan)
+                                    } else if hov {
+                                        Background::Color(mix_col(c.surface_hover, c.accent_mint, 0.25))
                                     } else {
-                                        c.chip_fill
-                                    })),
+                                        Background::Color(c.chip_fill)
+                                    }),
                                     border: Border {
-                                        color: if hov { c.accent_mint } else { Color { a: 0.45, ..c.surface_divider } },
-                                        width: 1.2,
+                                        color: if is_act {
+                                            c.ring_white
+                                        } else if hov {
+                                            c.accent_mint
+                                        } else {
+                                            Color { a: 0.45, ..c.surface_divider }
+                                        },
+                                        width: if is_act { 1.3 } else { 1.2 },
                                         radius: 9.0.into(),
                                     },
-                                    text_color: c.ink,
+                                    text_color: if is_act { c.on_accent } else { c.ink },
                                     ..Default::default()
                                 }
                             })

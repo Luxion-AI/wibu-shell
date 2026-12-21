@@ -1266,9 +1266,9 @@ impl HubPhoneState {
         }
 
         // Quick Audiophile Curves
-        self.draw_pill(pm, 834.0, 488.0, 104.0, 46.0, "Flat", false, self.hover_hit == HubHit::ApplyCurve(EqCurvePreset::Flat), c.accent_alt, c);
-        self.draw_pill(pm, 944.0, 488.0, 104.0, 46.0, "Harman", false, self.hover_hit == HubHit::ApplyCurve(EqCurvePreset::Harman), c.yellow, c);
-        self.draw_pill(pm, 1054.0, 488.0, 104.0, 46.0, "Bass+", false, self.hover_hit == HubHit::ApplyCurve(EqCurvePreset::BassBoost), c.pink, c);
+        self.draw_pill(pm, 834.0, 488.0, 104.0, 46.0, "Flat", EqCurvePreset::Flat.matches_bands(&ee.bands, ee.input_gain), self.hover_hit == HubHit::ApplyCurve(EqCurvePreset::Flat), c.accent_alt, c);
+        self.draw_pill(pm, 944.0, 488.0, 104.0, 46.0, "Harman", EqCurvePreset::Harman.matches_bands(&ee.bands, ee.input_gain), self.hover_hit == HubHit::ApplyCurve(EqCurvePreset::Harman), c.yellow, c);
+        self.draw_pill(pm, 1054.0, 488.0, 104.0, 46.0, "Bass+", EqCurvePreset::BassBoost.matches_bands(&ee.bands, ee.input_gain), self.hover_hit == HubHit::ApplyCurve(EqCurvePreset::BassBoost), c.pink, c);
 
         // Open Now Playing EQ & EasyEffects GUI
         self.draw_pill(pm, 834.0, 548.0, 158.0, 46.0, "10-Band EQ", false, self.hover_hit == HubHit::OpenMediaEq, c.accent_mint, c);

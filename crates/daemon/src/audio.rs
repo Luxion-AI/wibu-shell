@@ -18,6 +18,8 @@ pub const DEFAULT_FREQS: [f32; 10] = [
 pub struct AudioStore {
     /// Remembers the last non-"Wibu Live EQ" preset so live EQ tweaks preserve active convolver/spatial/limiter chains.
     pub base_preset: String,
+    /// Remembers the most recently loaded preset name (fallback if EasyEffects isn't reachable via CLI).
+    pub last_loaded_preset: String,
 }
 
 fn home_dir() -> PathBuf {
@@ -343,21 +345,160 @@ fn read_pw_quantum() -> u32 {
     1024
 }
 
+/// Parses an EasyEffects 8 output preset JSON file into `(input_gain_db, 10 bands, plugins_order)`.
+/// Handles standard 10-band `"equalizer#0"`, legacy `"equalizer"`, >10-band (e.g. 30-band AutoEQ)
+/// by nearest log-frequency sampling, and convolver-only presets (returning a clean flat 0 dB curve).
+pub fn parse_preset_json(raw: &str) -> Option<(f32, Vec<EqBand>, Vec<String>)> {
+    let root: Value = serde_json::from_str(raw).ok()?;
+    let out = root.get("output")?.as_object()?;
+
+    let plugins: Vec<String> = out
+        .get("plugins_order")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let flat_bands = || -> Vec<EqBand> {
+        DEFAULT_FREQS
+            .iter()
+            .map(|&freq| EqBand {
+                freq,
+                gain: 0.0,
+                q: 1.414,
+            })
+            .collect()
+    };
+
+    let Some(eq) = out
+        .get("equalizer#0")
+        .or_else(|| out.get("equalizer"))
+        .and_then(|v| v.as_object())
+    else {
+        return Some((0.0, flat_bands(), plugins));
+    };
+
+    let input_gain = eq
+        .get("input-gain")
+        .and_then(|v| v.as_f64())
+        .map(|g| (g as f32).clamp(-12.0, 12.0))
+        .unwrap_or(0.0);
+
+    let mut parsed: BTreeMap<usize, EqBand> = BTreeMap::new();
+    if let Some(left) = eq.get("left").and_then(|v| v.as_object()) {
+        for (k, v) in left {
+            if let Some(idx_s) = k.strip_prefix("band")
+                && let Ok(idx) = idx_s.parse::<usize>()
+                && let Some(obj) = v.as_object()
+            {
+                let freq = obj
+                    .get("frequency")
+                    .and_then(|x| x.as_f64())
+                    .map(|x| x as f32)
+                    .unwrap_or_else(|| DEFAULT_FREQS.get(idx).copied().unwrap_or(1000.0));
+                let gain = obj
+                    .get("gain")
+                    .and_then(|x| x.as_f64())
+                    .map(|x| (x as f32).clamp(-12.0, 12.0))
+                    .unwrap_or(0.0);
+                let q = obj
+                    .get("q")
+                    .and_then(|x| x.as_f64())
+                    .map(|x| x as f32)
+                    .unwrap_or(1.414);
+                let muted = obj.get("mute").and_then(|x| x.as_bool()).unwrap_or(false);
+                parsed.insert(
+                    idx,
+                    EqBand {
+                        freq,
+                        gain: if muted { 0.0 } else { gain },
+                        q,
+                    },
+                );
+            }
+        }
+    }
+
+    let num_bands = eq
+        .get("num-bands")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(parsed.len());
+
+    let bands = if parsed.is_empty() {
+        flat_bands()
+    } else if num_bands <= 10 && parsed.len() <= 10 {
+        let mut out_bands = Vec::with_capacity(10);
+        for (i, &def_f) in DEFAULT_FREQS.iter().enumerate() {
+            if let Some(b) = parsed.get(&i)
+                && i < num_bands.max(parsed.len())
+            {
+                out_bands.push(b.clone());
+            } else {
+                out_bands.push(EqBand {
+                    freq: def_f,
+                    gain: 0.0,
+                    q: 1.414,
+                });
+            }
+        }
+        out_bands
+    } else {
+        // >10-band preset (e.g. 30-band AutoEQ): sample closest band in log-frequency space for each of the 10 UI bands.
+        let list: Vec<&EqBand> = parsed.values().take(num_bands.max(1)).collect();
+        DEFAULT_FREQS
+            .iter()
+            .map(|&target_f| {
+                let target_log = target_f.max(1.0).log2();
+                let best = list
+                    .iter()
+                    .min_by(|a, b| {
+                        let da = (a.freq.max(1.0).log2() - target_log).abs();
+                        let db = (b.freq.max(1.0).log2() - target_log).abs();
+                        da.total_cmp(&db)
+                    })
+                    .copied();
+                match best {
+                    Some(b) => EqBand {
+                        freq: target_f,
+                        gain: b.gain,
+                        q: b.q,
+                    },
+                    None => EqBand {
+                        freq: target_f,
+                        gain: 0.0,
+                        q: 1.414,
+                    },
+                }
+            })
+            .collect()
+    };
+
+    Some((input_gain, bands, plugins))
+}
+
+fn read_preset_json_state(name: &str) -> Option<(f32, Vec<EqBand>, Vec<String>)> {
+    if name.trim().is_empty() {
+        return None;
+    }
+    let path = ee_presets_dir().join(format!("{}.json", name.trim()));
+    let raw = std::fs::read_to_string(path).ok()?;
+    parse_preset_json(&raw)
+}
+
 pub fn gather_audio_snapshot(store: &mut AudioStore) -> AudioSnapshot {
     let db = ee_db_dir();
     let ee_rc = std::fs::read_to_string(db.join("easyeffectsrc")).unwrap_or_default();
     let eq_rc = std::fs::read_to_string(db.join("equalizerrc")).unwrap_or_default();
 
-    let (active_preset, most_used, active_plugins) = parse_easyeffectsrc(&ee_rc);
-    let (input_gain, bands) = parse_equalizerrc(&eq_rc);
-
-    if !active_preset.is_empty() && active_preset != LIVE_EQ_PRESET {
-        store.base_preset = active_preset.clone();
-    } else if store.base_preset.is_empty()
-        && let Some(first) = most_used.first()
-    {
-        store.base_preset = first.clone();
-    }
+    let (rc_active, most_used, rc_plugins) = parse_easyeffectsrc(&ee_rc);
+    let (rc_gain, rc_bands) = parse_equalizerrc(&eq_rc);
 
     let running = is_proc_running("easyeffects");
     let bypassed = if running {
@@ -367,6 +508,44 @@ pub fn gather_audio_snapshot(store: &mut AudioStore) -> AudioSnapshot {
     } else {
         true
     };
+
+    // EasyEffects 8.3.3 keeps KConfig in memory and does NOT flush easyeffectsrc/equalizerrc
+    // on `easyeffects -l`. Query live active preset via `easyeffects -a output` first!
+    let live_active = if running {
+        run_cmd("easyeffects", &["-a", "output"]).filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let active_preset = live_active
+        .or_else(|| {
+            if !store.last_loaded_preset.is_empty() {
+                Some(store.last_loaded_preset.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap_or(rc_active);
+
+    if !active_preset.is_empty() {
+        store.last_loaded_preset = active_preset.clone();
+    }
+    if !active_preset.is_empty() && active_preset != LIVE_EQ_PRESET {
+        store.base_preset = active_preset.clone();
+    } else if store.base_preset.is_empty()
+        && let Some(first) = most_used.first()
+    {
+        store.base_preset = first.clone();
+    }
+
+    // Read live EQ curve, preamp, and plugin chain from the active preset JSON so switching presets
+    // updates BOTH visual preset selection and EQ curve immediately (even while equalizerrc is stale).
+    let (input_gain, bands, active_plugins) =
+        if let Some((g, b, p)) = read_preset_json_state(&active_preset) {
+            (g, b, if p.is_empty() { rc_plugins } else { p })
+        } else {
+            (rc_gain, rc_bands, rc_plugins)
+        };
+
     let presets = list_output_presets();
 
     let default_sink = run_cmd("pactl", &["get-default-sink"]).unwrap_or_default();
@@ -555,6 +734,7 @@ pub fn load_preset(store: &mut AudioStore, name: &str) -> Result<AudioSnapshot> 
     if !st.success() {
         return Err(anyhow!("failed loading EasyEffects preset '{trimmed}'"));
     }
+    store.last_loaded_preset = trimmed.to_string();
     if trimmed != LIVE_EQ_PRESET {
         store.base_preset = trimmed.to_string();
     }
@@ -616,6 +796,7 @@ pub fn apply_eq(
     if !st.success() {
         return Err(anyhow!("easyeffects failed loading '{sanitized}'"));
     }
+    store.last_loaded_preset = sanitized.clone();
     if sanitized != LIVE_EQ_PRESET {
         store.base_preset = sanitized;
     }
@@ -979,5 +1160,62 @@ band9Gain=3
         let order = out["output"]["plugins_order"].as_array().unwrap();
         assert!(order.iter().any(|v| v == "equalizer#0"));
         assert!(order.iter().any(|v| v == "convolver#0"));
+    }
+
+    #[test]
+    fn parses_preset_json_for_10band_30band_and_convolver_only() {
+        // 1. Standard 10-band preset
+        let p10 = json!({
+            "output": {
+                "plugins_order": ["equalizer#0", "limiter#0"],
+                "equalizer#0": {
+                    "input-gain": -2.0,
+                    "num-bands": 10,
+                    "left": {
+                        "band0": { "frequency": 32.0, "gain": 4.5, "q": 1.2 },
+                        "band5": { "frequency": 1000.0, "gain": -1.5, "q": 1.4 }
+                    }
+                }
+            }
+        });
+        let (g, b, pl) = parse_preset_json(&p10.to_string()).expect("parse 10-band");
+        assert!((g + 2.0).abs() < 0.01);
+        assert_eq!(b.len(), 10);
+        assert!((b[0].gain - 4.5).abs() < 0.01);
+        assert!((b[5].gain + 1.5).abs() < 0.01);
+        assert_eq!(pl, vec!["equalizer#0", "limiter#0"]);
+
+        // 2. Convolver-only preset (no equalizer key) -> resets curve cleanly to flat 0 dB
+        let p_conv = json!({
+            "output": {
+                "plugins_order": ["convolver#0"],
+                "convolver#0": { "kernel-name": "Atmos" }
+            }
+        });
+        let (g2, b2, pl2) = parse_preset_json(&p_conv.to_string()).expect("parse convolver");
+        assert!((g2).abs() < 0.01);
+        assert_eq!(b2.len(), 10);
+        assert!(b2.iter().all(|x| x.gain.abs() < 0.01));
+        assert_eq!(pl2, vec!["convolver#0"]);
+
+        // 3. >10-band legacy "equalizer" preset -> samples closest bands across 32Hz..16kHz
+        let mut left = Map::new();
+        for i in 0..16 {
+            let f = 20.0 * 1.55_f32.powi(i);
+            left.insert(
+                format!("band{i}"),
+                json!({ "frequency": f, "gain": if f > 8000.0 { 3.0 } else { 0.0 }, "q": 1.4 }),
+            );
+        }
+        let p_big = json!({
+            "output": {
+                "plugins_order": ["equalizer"],
+                "equalizer": { "input-gain": -1.0, "num-bands": 16, "left": left }
+            }
+        });
+        let (g3, b3, _) = parse_preset_json(&p_big.to_string()).expect("parse >10-band");
+        assert!((g3 + 1.0).abs() < 0.01);
+        assert_eq!(b3.len(), 10);
+        assert!((b3[9].gain - 3.0).abs() < 0.01);
     }
 }
