@@ -46,26 +46,10 @@ pub struct PopupAnim<T: Copy + Eq> {
     pub close_secs: f32,
     pub switch_close_secs: f32,
     pub overshoot: f32,
-    progress_spring: Spring1D,
-    last_tick: Instant,
-}
-
-/// Spring constants derived from the configured durations & overshoot so
-/// opening stays fast-attack/settled and close timings match `close_secs` /
-/// `switch_close_secs`.
-fn open_spring(dur: f32, _overshoot: f32) -> (f32, f32) {
-    let d = dur.max(0.01);
-    (16.0 / d / d, 8.0 / d)
-}
-
-fn close_spring(dur: f32) -> (f32, f32) {
-    let d = dur.max(0.01);
-    (16.0 / d / d, 8.0 / d)
 }
 
 impl<T: Copy + Eq> PopupAnim<T> {
     pub fn new(open_secs: f32, close_secs: f32, switch_close_secs: f32, overshoot: f32) -> Self {
-        let (stiffness, damping) = open_spring(open_secs, overshoot);
         Self {
             phase: PopupPhase::Closed,
             progress: 0.0,
@@ -73,8 +57,6 @@ impl<T: Copy + Eq> PopupAnim<T> {
             close_secs,
             switch_close_secs,
             overshoot,
-            progress_spring: Spring1D::new(0.0, stiffness, damping),
-            last_tick: Instant::now(),
         }
     }
 

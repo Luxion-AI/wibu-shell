@@ -1597,6 +1597,7 @@ pub fn sekai_toast_bg<'a, M: 'a>(
     plate_top: Color,
     plate_bot: Color,
     critical: bool,
+    hovered: bool,
     c: SekaiPalette,
 ) -> Element<'a, M> {
     Canvas::new(ToastBgCanvas {
@@ -1604,6 +1605,7 @@ pub fn sekai_toast_bg<'a, M: 'a>(
         plate_top,
         plate_bot,
         critical,
+        hovered,
         c,
     })
     .width(Length::Fill)
@@ -1616,6 +1618,7 @@ struct ToastBgCanvas {
     plate_top: Color,
     plate_bot: Color,
     critical: bool,
+    hovered: bool,
     c: SekaiPalette,
 }
 
@@ -1631,14 +1634,14 @@ impl<M> canvas::Program<M> for ToastBgCanvas {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let sh_x = 4.0_f32;
-        let sh_y = 4.0_f32;
+        let sh_x = if self.hovered { 5.0_f32 } else { 4.0_f32 };
+        let sh_y = if self.hovered { 6.0_f32 } else { 4.0_f32 };
         let w = (bounds.width - sh_x).max(40.0);
         let h = (bounds.height - sh_y).max(24.0);
         let r = 22.0_f32.min(h * 0.45);
         let c = self.c;
 
-        // 1. Hard drop shadow
+        // 1. Hard drop shadow (single clean offset, slightly deeper on hover)
         frame.fill(
             &Path::rounded_rectangle(Point::new(sh_x, sh_y), Size::new(w, h), r.into()),
             c.line_shadow,
@@ -1651,7 +1654,7 @@ impl<M> canvas::Program<M> for ToastBgCanvas {
             rim_col,
         );
 
-        // 3. Crisp white inner ring
+        // 3. Crisp single white inner ring (slightly thicker on hover)
         let in1 = if self.critical { 3.2 } else { 2.4 };
         let r1 = (r - in1).max(4.0);
         frame.fill(
@@ -1664,7 +1667,8 @@ impl<M> canvas::Program<M> for ToastBgCanvas {
         );
 
         // 4. Dark enamel body strictly inside the white ring
-        let in2 = in1 + 2.4;
+        let ring_w = if self.hovered { 2.8 } else { 2.2 };
+        let in2 = in1 + ring_w;
         let fw = (w - in2 * 2.0).max(1.0);
         let fh = (h - in2 * 2.0).max(1.0);
         let r2 = (r - in2).max(4.0);

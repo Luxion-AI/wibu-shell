@@ -6462,11 +6462,21 @@ impl WibuUiDaemon {
                         return Task::none();
                     }
                     if self.sysmon_vis {
-                        if matches!(
-                            key.as_ref(),
-                            keyboard::Key::Named(keyboard::key::Named::Escape)
-                        ) {
-                            self.sys_monitor.start_close();
+                        match key.as_ref() {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                self.sys_monitor.start_close();
+                            }
+                            keyboard::Key::Character(s)
+                                if modifiers.control() && s.eq_ignore_ascii_case("f") =>
+                            {
+                                return focus(WidgetId::new(SYSMON_SEARCH_ID));
+                            }
+                            keyboard::Key::Character(s)
+                                if modifiers.control() && s.eq_ignore_ascii_case("r") =>
+                            {
+                                return self.update(DaemonMsg::SysMon(SysMonMsg::Refresh));
+                            }
+                            _ => {}
                         }
                         return Task::none();
                     }

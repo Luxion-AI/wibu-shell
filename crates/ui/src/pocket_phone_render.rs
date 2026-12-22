@@ -8,6 +8,10 @@ use crate::pocket_phone::{
     PocketHit, PocketPhoneState, PocketScreen, SNAKE_COLS, SNAKE_ROWS, SettingsPage, SnakeDir,
     quick_replies_for,
 };
+use crate::sekai::skia::{
+    SkiaSekai, draw_diamond, draw_sekai_card, draw_sekai_pill, draw_sekai_plate,
+    draw_slanted_gauge, draw_sticker_text, to_text,
+};
 use crate::theme::hex_rgb;
 use cosmic_text::{
     Align, Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache,
@@ -40,6 +44,7 @@ struct OsColors {
     yellow: Color,
     green: Color,
     lavender: Color,
+    skia: SkiaSekai,
 }
 
 impl OsColors {
@@ -49,10 +54,11 @@ impl OsColors {
         let d = hex_rgb(&palette.deep);
         let s = hex_rgb(&palette.surface);
         let sh = hex_rgb(&palette.surface_high);
-        let r = hex_rgb(&palette.red);
-        let y = hex_rgb(&palette.yellow);
-        let g = hex_rgb(&palette.green);
-        let m = hex_rgb(&palette.magenta);
+
+        let mut themed = palette.clone();
+        themed.theme_mode = if dark { "dark".into() } else { "light".into() };
+        themed.is_dark = dark;
+        let skia = SkiaSekai::from_theme(&themed);
 
         let accent = rgba(p.0, p.1, p.2, 255);
         let accent2 = rgba(t.0, t.1, t.2, 255);
@@ -60,35 +66,37 @@ impl OsColors {
             Self {
                 dark: true,
                 bg: mix_c(rgba(d.0, d.1, d.2, 255), rgba(8, 15, 16, 255), 0.55),
-                card: mix_c(rgba(s.0, s.1, s.2, 236), rgba(14, 27, 29, 236), 0.45),
-                card_hi: mix_c(rgba(sh.0, sh.1, sh.2, 245), accent, 0.14),
-                border: rgba(255, 255, 255, 42),
+                card: mix_c(rgba(s.0, s.1, s.2, 240), rgba(14, 27, 29, 240), 0.45),
+                card_hi: mix_c(rgba(sh.0, sh.1, sh.2, 248), accent, 0.14),
+                border: rgba(255, 255, 255, 62),
                 ink: rgba(242, 250, 250, 255),
-                ink_sub: rgba(164, 190, 190, 230),
+                ink_sub: rgba(172, 200, 200, 236),
                 accent,
                 accent2,
                 on_accent: rgba(6, 28, 30, 255),
-                coral: rgba(r.0, r.1, r.2, 255),
-                yellow: rgba(y.0, y.1, y.2, 255),
-                green: rgba(g.0, g.1, g.2, 255),
-                lavender: rgba(m.0, m.1, m.2, 255),
+                coral: skia.coral,
+                yellow: skia.yellow,
+                green: skia.green,
+                lavender: skia.lavender,
+                skia,
             }
         } else {
             Self {
                 dark: false,
                 bg: rgba(242, 247, 247, 255),
-                card: rgba(255, 255, 255, 240),
+                card: rgba(255, 255, 255, 246),
                 card_hi: mix_c(rgba(232, 244, 243, 255), accent, 0.22),
-                border: rgba(15, 58, 60, 42),
+                border: rgba(15, 58, 60, 56),
                 ink: rgba(12, 34, 36, 255),
-                ink_sub: rgba(74, 102, 104, 235),
+                ink_sub: rgba(68, 96, 98, 240),
                 accent: mix_c(accent, rgba(0, 118, 114, 255), 0.35),
                 accent2: mix_c(accent2, rgba(24, 96, 164, 255), 0.35),
                 on_accent: rgba(255, 255, 255, 255),
-                coral: rgba(214, 68, 86, 255),
-                yellow: rgba(206, 146, 28, 255),
-                green: rgba(34, 154, 96, 255),
-                lavender: rgba(136, 86, 188, 255),
+                coral: skia.coral,
+                yellow: skia.yellow,
+                green: skia.green,
+                lavender: skia.lavender,
+                skia,
             }
         }
     }
@@ -96,7 +104,9 @@ impl OsColors {
 
 pub fn render_pocket_screen(st: &mut PocketPhoneState, data: PocketData<'_>) -> Vec<u8> {
     st.hits.clear();
-    let mut pm = Pixmap::new(W, H).expect("allocate pocket phone pixmap");
+    let Some(mut pm) = Pixmap::new(W, H) else {
+        return Vec::new();
+    };
     let c = OsColors::from_state(data.palette, st.persist.dark_mode);
     let (clock_hm, date_str) = local_clock_formatted(true, false);
 
@@ -297,10 +307,10 @@ fn draw_status_bar_and_island(
     };
 
     if let Some(isl) = st.island.clone() {
-        // Expanded Dynamic Island Pill around punch-hole!
-        let pill_x = 84.0;
+        // Expanded Dynamic Island Pill (SekaiPop dark enamel + hard drop shadow + double ring!)
+        let pill_x = 80.0;
         let pill_y = 14.0;
-        let pill_w = WF - 168.0;
+        let pill_w = WF - 160.0;
         let pill_h = 66.0;
         let acc = match isl.accent_kind {
             1 => c.yellow,
@@ -308,9 +318,12 @@ fn draw_status_bar_and_island(
             3 => c.lavender,
             _ => c.accent,
         };
-        fill_rounded_rect(pm, pill_x, pill_y, pill_w, pill_h, 33.0, rgba(8, 16, 18, 248));
-        stroke_rounded_rect(pm, pill_x, pill_y, pill_w, pill_h, 33.0, 2.0, acc);
-        fill_circle(pm, pill_x + 36.0, pill_y + 33.0, 20.0, acc);
+        fill_rounded_rect(pm, pill_x, pill_y + 4.0, pill_w, pill_h, 33.0, c.skia.line_shadow);
+        fill_rounded_rect(pm, pill_x, pill_y, pill_w, pill_h, 33.0, c.skia.line);
+        fill_rounded_rect(pm, pill_x + 2.2, pill_y + 2.2, pill_w - 4.4, pill_h - 4.4, 30.8, c.skia.ring_white);
+        fill_rounded_rect(pm, pill_x + 4.2, pill_y + 4.2, pill_w - 8.4, pill_h - 8.4, 28.8, c.skia.chip_fill);
+        fill_circle(pm, pill_x + 36.0, pill_y + 33.0, 21.0, acc);
+        stroke_circle(pm, pill_x + 36.0, pill_y + 33.0, 21.0, 1.8, c.skia.ring_white);
         draw_icon(
             &mut st.font_system,
             &mut st.swash_cache,
@@ -391,10 +404,12 @@ fn draw_status_bar_and_island(
         with_alpha(txt_col, 195),
     );
 
-    // Center: ROG Phone 9 Punch-Hole Camera lens
-    fill_circle(pm, WF * 0.5, 36.0, 14.0, rgba(7, 11, 13, 255));
-    fill_circle(pm, WF * 0.5, 36.0, 7.5, rgba(16, 36, 44, 255));
-    fill_circle(pm, WF * 0.5 - 2.5, 33.5, 2.5, rgba(128, 226, 234, 180));
+    // Center: ROG Phone 9 Punch-Hole Camera lens + metallic gunmetal bezel ring
+    fill_circle(pm, WF * 0.5, 36.0, 16.2, with_alpha(c.skia.ring_white, 64));
+    fill_circle(pm, WF * 0.5, 36.0, 14.5, rgba(7, 11, 13, 255));
+    stroke_circle(pm, WF * 0.5, 36.0, 14.5, 1.5, rgba(96, 128, 132, 160));
+    fill_circle(pm, WF * 0.5, 36.0, 7.2, rgba(14, 38, 46, 255));
+    fill_circle(pm, WF * 0.5 - 2.6, 33.2, 2.6, rgba(140, 232, 240, 210));
 
     // Right: Signal bars / Airplane + Wi-Fi + Real Laptop Battery % + Icon
     let mut rx = WF - 38.0;
@@ -563,7 +578,7 @@ fn draw_lock_screen(
     } else {
         rgba(12, 34, 36, 255)
     };
-    draw_text(
+    draw_sticker_text(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
@@ -573,32 +588,35 @@ fn draw_lock_screen(
         WF - 80.0,
         118.0,
         96.0,
-        true,
+        106.0,
         Align::Center,
-        fg,
+        c.skia.number_fill_text,
+        to_text(c.skia.ring_white),
+        to_text(c.skia.line),
     );
+    draw_diamond(pm, WF * 0.5, 256.0, 6.0, c.skia.accent_mint, None);
     draw_text(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
         date_str,
         40.0,
-        266.0,
+        268.0,
         WF - 80.0,
         34.0,
         23.0,
         true,
         Align::Center,
-        with_alpha(fg, 200),
+        with_alpha(fg, 220),
     );
 
-    // Lockscreen notification bubbles
+    // Lockscreen notification cards (double-ring SekaiPop enamel)
     let mut ny = 356.0;
     for (idx, n) in st.notifs.clone().iter().take(3).enumerate() {
         let r = HitRect::new(42.0, ny, WF - 84.0, 92.0);
-        fill_rounded_rect(pm, r.x, r.y, r.w, r.h, 22.0, c.card);
-        stroke_rounded_rect(pm, r.x, r.y, r.w, r.h, 22.0, 1.8, c.border);
+        draw_sekai_card(pm, r.x, r.y, r.w, r.h, 24.0, c.skia);
         fill_rounded_rect(pm, r.x + 16.0, r.y + 20.0, 52.0, 52.0, 15.0, app_color(n.app, c));
+        stroke_rounded_rect(pm, r.x + 16.0, r.y + 20.0, 52.0, 52.0, 15.0, 1.8, c.skia.ring_white);
         draw_icon(
             &mut st.font_system,
             &mut st.swash_cache,
@@ -643,12 +661,22 @@ fn draw_lock_screen(
         ny += 106.0;
     }
 
-    // Glowing Fingerprint Unlock Ring
+    // Double-ring Fingerprint Unlock Medallion
     let cx = WF * 0.5;
     let cy = 994.0;
     let hov = st.hover_hit == PocketHit::Unlock;
-    fill_circle(pm, cx, cy, 56.0, with_alpha(c.accent, if hov { 82 } else { 42 }));
-    stroke_circle(pm, cx, cy, 56.0, 3.0, c.accent);
+    draw_sekai_pill(
+        pm,
+        cx - 56.0,
+        cy - 56.0,
+        112.0,
+        112.0,
+        56.0,
+        hov,
+        hov,
+        c.skia.accent_mint,
+        c.skia,
+    );
     draw_icon(
         &mut st.font_system,
         &mut st.swash_cache,
@@ -659,13 +687,13 @@ fn draw_lock_screen(
         64.0,
         60.0,
         46.0,
-        c.accent,
+        if hov { c.on_accent } else { c.skia.accent_mint },
     );
     draw_text(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
-        "Ketuk Sidik Jari untuk Buka Kunci",
+        "Tap Fingerprint to Unlock",
         40.0,
         1074.0,
         WF - 80.0,
@@ -673,7 +701,7 @@ fn draw_lock_screen(
         16.5,
         true,
         Align::Center,
-        with_alpha(fg, 210),
+        with_alpha(fg, 225),
     );
     st.hits
         .push((HitRect::new(cx - 88.0, cy - 72.0, 176.0, 160.0), PocketHit::Unlock));
@@ -687,127 +715,155 @@ fn draw_home_screen(
     date_str: &str,
     c: OsColors,
 ) {
-    // Widget 1: Live Clock + Real Weather Hero Card
-    let wr = HitRect::new(34.0, 96.0, WF - 68.0, 164.0);
-    fill_rounded_rect(pm, wr.x, wr.y, wr.w, wr.h, 28.0, c.card);
-    stroke_rounded_rect(pm, wr.x, wr.y, wr.w, wr.h, 28.0, 2.0, with_alpha(c.accent, 110));
-    draw_text(
+    // Widget 1: SekaiPop Dark Enamel Hero Clock + Halftone Weather Plate
+    let wr = HitRect::new(30.0, 92.0, WF - 60.0, 172.0);
+    draw_sekai_card(pm, wr.x, wr.y, wr.w, wr.h, 30.0, c.skia);
+    draw_sticker_text(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
         clock_hm,
-        wr.x + 24.0,
+        wr.x + 26.0,
         wr.y + 18.0,
-        230.0,
-        68.0,
-        56.0,
-        true,
+        280.0,
+        74.0,
+        62.0,
+        70.0,
         Align::Left,
-        c.ink,
+        c.skia.number_fill_text,
+        to_text(c.skia.ring_white),
+        to_text(c.skia.line),
     );
+    draw_diamond(pm, wr.x + 34.0, wr.y + 109.0, 5.5, c.skia.accent_mint, None);
     draw_text(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
         date_str,
-        wr.x + 26.0,
-        wr.y + 92.0,
-        250.0,
+        wr.x + 48.0,
+        wr.y + 96.0,
+        260.0,
         26.0,
-        17.0,
+        18.0,
         true,
         Align::Left,
-        c.accent,
+        c.skia.accent_mint,
     );
     let city = if data.extras.weather_feels.is_empty() {
-        "WibuOS 2.5 · 144 Hz".to_string()
+        "WibuOS 3.0 · 144 Hz".to_string()
     } else {
-        format!("Terasa {} · Hum {}%", data.extras.weather_feels, data.extras.weather_humidity)
+        format!(
+            "Feels {} · Hum {}%",
+            data.extras.weather_feels, data.extras.weather_humidity
+        )
     };
     draw_text(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
         &city,
-        wr.x + 26.0,
-        wr.y + 122.0,
+        wr.x + 28.0,
+        wr.y + 128.0,
         290.0,
         24.0,
         14.0,
-        false,
+        true,
         Align::Left,
         c.ink_sub,
     );
 
-    // Right side weather pill inside Widget 1
+    // Right side halftone SekaiPlate weather sticker badge inside Widget 1
     let temp = if data.extras.weather_temp.is_empty() {
         "26°C".to_string()
     } else {
         data.extras.weather_temp.clone()
     };
     let desc = if data.extras.weather_label.is_empty() {
-        "Cerah".to_string()
+        "Clear".to_string()
     } else {
         trim_chars(&data.extras.weather_label, 14)
     };
-    fill_rounded_rect(pm, wr.x + wr.w - 178.0, wr.y + 22.0, 154.0, 120.0, 22.0, c.card_hi);
-    draw_text(
+    let wx = wr.x + wr.w - 186.0;
+    let wy = wr.y + 20.0;
+    draw_sekai_plate(
+        pm,
+        wx,
+        wy,
+        162.0,
+        132.0,
+        24.0,
+        c.skia.accent_mint,
+        c.skia.accent_cyan,
+        c.skia,
+    );
+    draw_sticker_text(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
         &temp,
-        wr.x + wr.w - 174.0,
-        wr.y + 38.0,
+        wx + 8.0,
+        wy + 24.0,
         146.0,
-        46.0,
+        48.0,
         36.0,
-        true,
+        42.0,
         Align::Center,
-        c.accent,
+        c.skia.number_fill_text,
+        to_text(c.skia.ring_white),
+        to_text(c.skia.line),
     );
     draw_text(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
         &desc,
-        wr.x + wr.w - 174.0,
-        wr.y + 92.0,
-        146.0,
+        wx + 12.0,
+        wy + 88.0,
+        138.0,
         24.0,
         14.5,
         true,
         Align::Center,
-        c.ink_sub,
+        c.on_accent,
     );
 
-    // Widget 2: Live Now Playing Desktop Sync Widget
-    let mr = HitRect::new(34.0, 276.0, WF - 68.0, 116.0);
-    fill_rounded_rect(pm, mr.x, mr.y, mr.w, mr.h, 24.0, c.card);
-    stroke_rounded_rect(pm, mr.x, mr.y, mr.w, mr.h, 24.0, 1.8, c.border);
-    fill_rounded_rect(pm, mr.x + 16.0, mr.y + 18.0, 78.0, 78.0, 18.0, c.accent);
+    // Widget 2: SekaiPop Live Media Sync Card with double-ring album frame & progress hairline
+    let mr = HitRect::new(30.0, 278.0, WF - 60.0, 122.0);
+    draw_sekai_card(pm, mr.x, mr.y, mr.w, mr.h, 26.0, c.skia);
+    fill_rounded_rect(pm, mr.x + 16.0, mr.y + 22.0, 74.0, 74.0, 19.0, c.skia.line_shadow);
+    fill_rounded_rect(pm, mr.x + 16.0, mr.y + 18.0, 74.0, 74.0, 19.0, c.skia.line);
+    fill_rounded_rect(pm, mr.x + 18.4, mr.y + 20.4, 69.2, 69.2, 16.6, c.skia.ring_white);
+    fill_vgrad_rounded(
+        pm,
+        mr.x + 20.4,
+        mr.y + 22.4,
+        65.2,
+        65.2,
+        14.6,
+        mix_c(c.skia.accent_mint, rgba(255, 255, 255, 255), 0.2),
+        c.skia.accent_cyan,
+    );
     draw_icon(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
         "\u{e405}",
-        mr.x + 16.0,
-        mr.y + 30.0,
-        78.0,
+        mr.x + 18.0,
+        mr.y + 28.0,
+        70.0,
         54.0,
-        40.0,
+        38.0,
         c.on_accent,
     );
     let clean_title = strip_tofu_chars(&data.extras.media_title);
     let clean_artist = strip_tofu_chars(&data.extras.media_artist);
     let track = if clean_title.is_empty() {
-        "Tidak Ada Lagu".to_string()
+        "Nothing Playing".to_string()
     } else {
-        // Single-line: keep titles short enough to fit the 270px slot at 19px
-        // instead of wrapping onto the artist row below.
         trim_chars(&clean_title, 17)
     };
     let artist = if clean_artist.is_empty() {
-        "Sync MPRIS Desktop".to_string()
+        "MPRIS Desktop Sync".to_string()
     } else {
         trim_chars(&clean_artist, 24)
     };
@@ -816,9 +872,9 @@ fn draw_home_screen(
         &mut st.swash_cache,
         pm,
         &track,
-        mr.x + 110.0,
+        mr.x + 106.0,
         mr.y + 22.0,
-        270.0,
+        280.0,
         28.0,
         19.0,
         true,
@@ -830,44 +886,72 @@ fn draw_home_screen(
         &mut st.swash_cache,
         pm,
         &artist,
-        mr.x + 110.0,
+        mr.x + 106.0,
         mr.y + 52.0,
         270.0,
-        24.0,
-        14.5,
-        false,
+        22.0,
+        14.0,
+        true,
         Align::Left,
         c.ink_sub,
     );
+    // Live progress hairline track inside Media Card
+    let pb_x = mr.x + 106.0;
+    let pb_y = mr.y + 84.0;
+    let pb_w = 276.0;
+    fill_rounded_rect(pm, pb_x, pb_y, pb_w, 6.0, 3.0, with_alpha(c.skia.line, 160));
+    let frac = if data.extras.media_len_secs > 0 {
+        (data.extras.media_pos_secs as f32 / data.extras.media_len_secs as f32).clamp(0.0, 1.0)
+    } else if data.extras.media_playing {
+        0.38
+    } else {
+        0.0
+    };
+    if frac > 0.01 {
+        fill_rounded_rect(
+            pm,
+            pb_x,
+            pb_y,
+            (pb_w * frac).max(10.0),
+            6.0,
+            3.0,
+            c.skia.accent_mint,
+        );
+    }
     let media_btns = [
-        (mr.x + mr.w - 176.0, "\u{e045}", PocketHit::MediaPrev),
+        (mr.x + mr.w - 178.0, "\u{e045}", PocketHit::MediaPrev),
         (
-            mr.x + mr.w - 120.0,
+            mr.x + mr.w - 122.0,
             if data.extras.media_playing { "\u{e034}" } else { "\u{e037}" },
             PocketHit::MediaToggle,
         ),
-        (mr.x + mr.w - 64.0, "\u{e044}", PocketHit::MediaNext),
+        (mr.x + mr.w - 66.0, "\u{e044}", PocketHit::MediaNext),
     ];
     for (bx, cp, hit) in media_btns {
-        let br = HitRect::new(bx, mr.y + 34.0, 48.0, 48.0);
+        let br = HitRect::new(bx, mr.y + 35.0, 50.0, 50.0);
         let is_play = hit == PocketHit::MediaToggle;
-        let bg = if is_play {
-            c.accent
-        } else if st.hover_hit == hit {
-            c.card_hi
-        } else {
-            with_alpha(c.ink, 18)
-        };
-        fill_circle(pm, br.x + 24.0, br.y + 24.0, 24.0, bg);
+        let hov = st.hover_hit == hit;
+        draw_sekai_pill(
+            pm,
+            br.x,
+            br.y,
+            br.w,
+            br.h,
+            25.0,
+            is_play,
+            hov,
+            c.skia.accent_mint,
+            c.skia,
+        );
         draw_icon(
             &mut st.font_system,
             &mut st.swash_cache,
             pm,
             cp,
             br.x,
-            br.y + 9.0,
-            48.0,
-            30.0,
+            br.y + 11.0,
+            50.0,
+            28.0,
             24.0,
             if is_play { c.on_accent } else { c.ink },
         );
@@ -889,34 +973,37 @@ fn draw_home_screen(
         draw_app_icon_tile(st, pm, app, cx, iy, badge, c, true);
     }
 
-    // Hint strip: Installed fake apps badge / Quick Shade hint
+    // SekaiPop chip-pill hint strip (clean English copy, no tacky "Fake App")
     let hint_txt = if !st.persist.installed_store_ids.is_empty() {
         format!(
-            "✦ {} Fake App Aktif · Klik Status Bar utk Quick Shade",
+            "{} Apps Installed · Pull Status Bar for Quick Shade",
             st.persist.installed_store_ids.len()
         )
     } else {
-        "✦ Klik Status Bar di atas untuk Quick Shade · Ctrl+L Kunci".to_string()
+        "Pull Status Bar for Quick Shade · Ctrl+L Lock".to_string()
     };
+    fill_rounded_rect(pm, 58.0, 916.0, WF - 116.0, 38.0, 19.0, c.skia.line_shadow);
+    fill_rounded_rect(pm, 58.0, 913.0, WF - 116.0, 38.0, 19.0, c.skia.line);
+    fill_rounded_rect(pm, 60.0, 915.0, WF - 120.0, 34.0, 17.0, c.skia.chip_fill);
+    draw_diamond(pm, 82.0, 932.0, 4.5, c.skia.accent_mint, None);
     draw_text(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
         &hint_txt,
-        34.0,
-        926.0,
-        WF - 68.0,
-        24.0,
-        13.5,
+        92.0,
+        922.0,
+        WF - 166.0,
+        22.0,
+        13.2,
         true,
         Align::Center,
-        with_alpha(if c.dark { rgba(235, 246, 246, 255) } else { c.ink }, 195),
+        rgba(232, 248, 248, 245),
     );
 
-    // Bottom Smartphone Dock Pill
-    let dr = HitRect::new(34.0, 974.0, WF - 68.0, 146.0);
-    fill_rounded_rect(pm, dr.x, dr.y, dr.w, dr.h, 34.0, with_alpha(c.card, 215));
-    stroke_rounded_rect(pm, dr.x, dr.y, dr.w, dr.h, 34.0, 2.0, c.border);
+    // Floating Double-Ring SekaiPop Bottom Dock
+    let dr = HitRect::new(30.0, 970.0, WF - 60.0, 150.0);
+    draw_sekai_card(pm, dr.x, dr.y, dr.w, dr.h, 36.0, c.skia);
     let d_step = (dr.w - 32.0) / 4.0;
     for (i, &app) in PocketApp::DOCK_APPS.iter().enumerate() {
         let cx = dr.x + 16.0 + (i as f32) * d_step + d_step * 0.5;
@@ -944,27 +1031,46 @@ fn draw_app_icon_tile(
     let hi = mix_c(base, rgba(255, 255, 255, 255), if hov { 0.28 } else { 0.14 });
     let lo = mix_c(base, rgba(0, 0, 0, 255), 0.20);
 
-    // Subtle hard shadow
-    fill_rounded_rect(pm, ix, y + 5.0, sz, sz, 24.0, rgba(0, 0, 0, 82));
-    fill_vgrad_rounded(pm, ix, y, sz, sz, 24.0, hi, lo);
-    stroke_rounded_rect(
+    // 2.5D Enamel Sticker App Tile: hard shadow -> outer dark rim -> white inner ring -> gradient + specular curve!
+    let dy = if hov { -3.0 } else { 0.0 };
+    fill_rounded_rect(pm, ix, y + 6.0, sz, sz, 25.0, c.skia.line_shadow);
+    fill_rounded_rect(pm, ix, y + dy, sz, sz, 25.0, c.skia.line);
+    let ring_col = if hov {
+        rgba(255, 255, 255, 255)
+    } else {
+        c.skia.ring_white
+    };
+    fill_rounded_rect(pm, ix + 2.4, y + dy + 2.4, sz - 4.8, sz - 4.8, 22.6, ring_col);
+    fill_vgrad_rounded(pm, ix + 4.8, y + dy + 4.8, sz - 9.6, sz - 9.6, 20.2, hi, lo);
+    // Crisp top curved specular highlight sheen
+    fill_rounded_rect(
         pm,
-        ix,
-        y,
-        sz,
-        sz,
-        24.0,
-        if hov { 2.8 } else { 1.8 },
-        if hov { rgba(255, 255, 255, 235) } else { rgba(255, 255, 255, 95) },
+        ix + 14.0,
+        y + dy + 9.0,
+        sz - 28.0,
+        14.0,
+        7.0,
+        rgba(255, 255, 255, if hov { 72 } else { 48 }),
     );
-
     draw_icon(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
         app.icon_cp(),
         ix,
-        y + 18.0,
+        y + dy + 20.0,
+        sz,
+        52.0,
+        42.0,
+        rgba(0, 0, 0, 68),
+    );
+    draw_icon(
+        &mut st.font_system,
+        &mut st.swash_cache,
+        pm,
+        app.icon_cp(),
+        ix,
+        y + dy + 18.0,
         sz,
         52.0,
         42.0,
@@ -1029,8 +1135,7 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
 
     let panel_h = 840.0;
     let py = -panel_h * (1.0 - p);
-    fill_rounded_rect(pm, 18.0, py + 76.0, WF - 36.0, panel_h - 68.0, 32.0, c.card);
-    stroke_rounded_rect(pm, 18.0, py + 76.0, WF - 36.0, panel_h - 68.0, 32.0, 2.2, c.accent);
+    draw_sekai_card(pm, 18.0, py + 76.0, WF - 36.0, panel_h - 68.0, 32.0, c.skia);
     // Absorb clicks inside the shade card
     st.hits.push((
         HitRect::new(18.0, py + 76.0, WF - 36.0, panel_h - 68.0),
@@ -1056,7 +1161,7 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
         st,
         pm,
         HitRect::new(WF - 252.0, py + 98.0, 108.0, 40.0),
-        "Kunci",
+        "Lock",
         false,
         c.coral,
         c,
@@ -1066,30 +1171,29 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
         st,
         pm,
         HitRect::new(WF - 134.0, py + 98.0, 92.0, 40.0),
-        "Tutup",
+        "Close",
         true,
         c.accent,
         c,
         PocketHit::ShadeClose,
     );
 
-    // 3×2 Quick Toggle Tiles
+    // 3×2 Double-Ring SekaiPop Quick Toggle Tiles
     let tiles = [
-        ("\u{e63e}", "Wi-Fi", st.persist.wifi && !st.persist.airplane, c.accent, PocketHit::ShadeToggleWifi),
-        ("\u{e1d8}", "5G+ Data", st.persist.data_5g && !st.persist.airplane, c.accent2, PocketHit::ShadeToggleData),
-        ("\u{e1a7}", "Bluetooth", st.persist.bluetooth, c.lavender, PocketHit::ShadeToggleBt),
-        ("\u{f00b}", "Senter", st.flashlight_on, c.yellow, PocketHit::ShadeToggleFlashlight),
-        ("\u{e195}", "Pesawat", st.persist.airplane, c.coral, PocketHit::ShadeToggleAirplane),
-        ("\u{e51c}", if st.persist.dark_mode { "Gelap" } else { "Terang" }, st.persist.dark_mode, c.green, PocketHit::ShadeToggleDark),
+        ("\u{e63e}", "Wi-Fi", st.persist.wifi && !st.persist.airplane, c.skia.accent_mint, PocketHit::ShadeToggleWifi),
+        ("\u{e1d8}", "5G+ Data", st.persist.data_5g && !st.persist.airplane, c.skia.accent_alt, PocketHit::ShadeToggleData),
+        ("\u{e1a7}", "Bluetooth", st.persist.bluetooth, c.skia.lavender, PocketHit::ShadeToggleBt),
+        ("\u{f00b}", "Torch", st.flashlight_on, c.skia.yellow, PocketHit::ShadeToggleFlashlight),
+        ("\u{e195}", "Airplane", st.persist.airplane, c.skia.coral, PocketHit::ShadeToggleAirplane),
+        ("\u{e51c}", if st.persist.dark_mode { "Dark" } else { "Light" }, st.persist.dark_mode, c.skia.green, PocketHit::ShadeToggleDark),
     ];
     for (i, (cp, lbl, on, col, hit)) in tiles.into_iter().enumerate() {
         let gx = 42.0 + ((i % 3) as f32) * 194.0;
         let gy = py + 162.0 + ((i / 3) as f32) * 116.0;
         let r = HitRect::new(gx, gy, 180.0, 102.0);
-        let fill = if on { col } else { c.card_hi };
+        let hov = st.hover_hit == hit;
+        draw_sekai_pill(pm, r.x, r.y, r.w, r.h, 24.0, on, hov, col, c.skia);
         let fg = if on { c.on_accent } else { c.ink };
-        fill_rounded_rect(pm, r.x, r.y, r.w, r.h, 22.0, fill);
-        stroke_rounded_rect(pm, r.x, r.y, r.w, r.h, 22.0, 1.8, if on { rgba(255, 255, 255, 160) } else { c.border });
         draw_icon(
             &mut st.font_system,
             &mut st.swash_cache,
@@ -1119,21 +1223,31 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
         st.hits.push((r, hit));
     }
 
-    // Virtual Brightness Strip
+    // Virtual Brightness Strip with signature slanted parallelogram gauge!
     let by = py + 408.0;
     draw_text(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
-        "KECERAHAN LAYAR HP",
+        "DISPLAY BRIGHTNESS",
         46.0,
         by,
-        280.0,
+        240.0,
         22.0,
         13.5,
         true,
         Align::Left,
         c.ink_sub,
+    );
+    draw_slanted_gauge(
+        pm,
+        304.0,
+        by - 2.0,
+        304.0,
+        22.0,
+        st.persist.brightness.clamp(0.1, 1.0),
+        c.skia.yellow,
+        c.skia,
     );
     let levels = [(40u8, "40%"), (65, "65%"), (85, "85%"), (100, "100%")];
     for (i, (pct, lbl)) in levels.into_iter().enumerate() {
@@ -1141,22 +1255,22 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
         draw_pill_btn(
             st,
             pm,
-            HitRect::new(42.0 + (i as f32) * 144.0, by + 30.0, 134.0, 44.0),
+            HitRect::new(42.0 + (i as f32) * 144.0, by + 32.0, 134.0, 44.0),
             lbl,
             act,
-            c.yellow,
+            c.skia.yellow,
             c,
             PocketHit::ShadeBrightness(pct),
         );
     }
 
-    // Fake Notifications inside Quick Shade
+    // Notifications inside Quick Shade
     let ny0 = py + 506.0;
     draw_text(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
-        &format!("NOTIFIKASI ({})", st.notifs.len()),
+        &format!("NOTIFICATIONS ({})", st.notifs.len()),
         46.0,
         ny0,
         240.0,
@@ -1171,7 +1285,7 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
             st,
             pm,
             HitRect::new(WF - 166.0, ny0 - 6.0, 122.0, 34.0),
-            "Bersihkan",
+            "Clear",
             false,
             c.coral,
             c,
@@ -1183,7 +1297,7 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
             &mut st.font_system,
             &mut st.swash_cache,
             pm,
-            "Tidak ada notifikasi baru~",
+            "No new notifications",
             46.0,
             ny0 + 54.0,
             WF - 92.0,
@@ -1197,7 +1311,7 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
         let mut ny = ny0 + 38.0;
         for (idx, n) in st.notifs.clone().iter().take(3).enumerate() {
             let r = HitRect::new(42.0, ny, WF - 84.0, 82.0);
-            fill_rounded_rect(pm, r.x, r.y, r.w, r.h, 18.0, c.card_hi);
+            draw_sekai_card(pm, r.x, r.y, r.w, r.h, 20.0, c.skia);
             draw_text(
                 &mut st.font_system,
                 &mut st.swash_cache,
@@ -1234,25 +1348,27 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
 
 fn draw_recents_screen(st: &mut PocketPhoneState, pm: &mut Pixmap, c: OsColors) {
     fill_rect(pm, 0.0, 0.0, WF, HF, rgba(4, 12, 14, 170));
-    draw_text(
+    draw_sticker_text(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
-        "Aplikasi Terbaru",
+        "Recent Apps",
         38.0,
-        98.0,
+        92.0,
         360.0,
-        36.0,
+        46.0,
         28.0,
-        true,
+        34.0,
         Align::Left,
-        rgba(246, 252, 252, 255),
+        c.skia.number_fill_text,
+        to_text(c.skia.ring_white),
+        to_text(c.skia.line),
     );
     draw_pill_btn(
         st,
         pm,
         HitRect::new(WF - 190.0, 96.0, 152.0, 42.0),
-        "Tutup Semua",
+        "Close All",
         false,
         c.coral,
         c,
@@ -1264,7 +1380,7 @@ fn draw_recents_screen(st: &mut PocketPhoneState, pm: &mut Pixmap, c: OsColors) 
             &mut st.font_system,
             &mut st.swash_cache,
             pm,
-            "Tidak ada aplikasi berjalan",
+            "No open apps",
             40.0,
             520.0,
             WF - 80.0,
@@ -1272,7 +1388,7 @@ fn draw_recents_screen(st: &mut PocketPhoneState, pm: &mut Pixmap, c: OsColors) 
             22.0,
             true,
             Align::Center,
-            rgba(210, 232, 232, 220),
+            rgba(220, 238, 238, 230),
         );
         return;
     }
@@ -1286,9 +1402,8 @@ fn draw_recents_screen(st: &mut PocketPhoneState, pm: &mut Pixmap, c: OsColors) 
         let r = HitRect::new(rx, ry, 280.0, 284.0);
         let col_app = app_color(app, c);
 
-        fill_rounded_rect(pm, r.x, r.y, r.w, r.h, 24.0, c.card);
-        stroke_rounded_rect(pm, r.x, r.y, r.w, r.h, 24.0, 2.0, col_app);
-        fill_rounded_rect(pm, r.x, r.y, r.w, 60.0, 24.0, col_app);
+        draw_sekai_card(pm, r.x, r.y, r.w, r.h, 24.0, c.skia);
+        fill_rounded_rect(pm, r.x + 4.0, r.y + 4.0, r.w - 8.0, 56.0, 20.0, col_app);
         draw_icon(
             &mut st.font_system,
             &mut st.swash_cache,
@@ -1299,7 +1414,7 @@ fn draw_recents_screen(st: &mut PocketPhoneState, pm: &mut Pixmap, c: OsColors) 
             34.0,
             34.0,
             26.0,
-            rgba(255, 255, 255, 255),
+            c.on_accent,
         );
         draw_text(
             &mut st.font_system,
@@ -1313,7 +1428,7 @@ fn draw_recents_screen(st: &mut PocketPhoneState, pm: &mut Pixmap, c: OsColors) 
             17.5,
             true,
             Align::Left,
-            rgba(255, 255, 255, 255),
+            c.on_accent,
         );
         // Body preview placeholder
         fill_rounded_rect(pm, r.x + 18.0, r.y + 82.0, r.w - 36.0, 48.0, 12.0, c.card_hi);
@@ -1323,7 +1438,7 @@ fn draw_recents_screen(st: &mut PocketPhoneState, pm: &mut Pixmap, c: OsColors) 
             &mut st.font_system,
             &mut st.swash_cache,
             pm,
-            "Ketuk untuk lanjut",
+            "Tap to resume",
             r.x + 18.0,
             r.y + 236.0,
             r.w - 36.0,
@@ -1368,26 +1483,35 @@ fn draw_app_header(
     back_hit: Option<PocketHit>,
     c: OsColors,
 ) {
-    fill_rect(pm, 0.0, 76.0, WF, 92.0, c.card);
-    fill_rect(pm, 0.0, 167.0, WF, 2.0, c.border);
-    let mut tx = 34.0;
+    draw_sekai_plate(
+        pm,
+        14.0,
+        78.0,
+        WF - 28.0,
+        88.0,
+        22.0,
+        c.skia.accent_mint,
+        c.skia.accent_cyan,
+        c.skia,
+    );
+    let mut tx = 36.0;
     if let Some(bh) = back_hit {
-        let br = HitRect::new(24.0, 96.0, 54.0, 54.0);
-        fill_circle(pm, br.x + 27.0, br.y + 27.0, 24.0, c.card_hi);
+        let br = HitRect::new(26.0, 96.0, 50.0, 50.0);
+        draw_sekai_pill(pm, br.x, br.y, br.w, br.h, 25.0, false, st.hover_hit == bh, c.skia.accent_mint, c.skia);
         draw_icon(
             &mut st.font_system,
             &mut st.swash_cache,
             pm,
             "\u{e5c4}",
             br.x,
-            br.y + 12.0,
-            54.0,
-            32.0,
-            24.0,
-            c.ink,
+            br.y + 11.0,
+            50.0,
+            30.0,
+            23.0,
+            rgba(244, 252, 252, 255),
         );
         st.hits.push((br, bh));
-        tx = 92.0;
+        tx = 88.0;
     }
     draw_text(
         &mut st.font_system,
@@ -1401,7 +1525,7 @@ fn draw_app_header(
         26.0,
         true,
         Align::Left,
-        c.ink,
+        c.on_accent,
     );
     draw_text(
         &mut st.font_system,
@@ -1415,7 +1539,7 @@ fn draw_app_header(
         14.5,
         false,
         Align::Left,
-        c.ink_sub,
+        with_alpha(c.on_accent, 215),
     );
 }
 
@@ -2533,24 +2657,18 @@ fn draw_pill_btn(
     hit: PocketHit,
 ) {
     let hov = st.hover_hit == hit;
-    let bg = if active {
-        accent
-    } else if hov {
-        mix_c(c.card_hi, accent, 0.25)
-    } else {
-        c.card_hi
-    };
     let fg = if active { c.on_accent } else { c.ink };
-    fill_rounded_rect(pm, r.x, r.y, r.w, r.h, (r.h * 0.34).min(18.0), bg);
-    stroke_rounded_rect(
+    draw_sekai_pill(
         pm,
         r.x,
         r.y,
         r.w,
         r.h,
-        (r.h * 0.34).min(18.0),
-        if active || hov { 2.0 } else { 1.3 },
-        if active { rgba(255, 255, 255, 190) } else { c.border },
+        (r.h * 0.36).min(18.0),
+        active,
+        hov,
+        accent,
+        c.skia,
     );
     let fs = if r.h >= 60.0 { 18.0 } else { 15.5 };
     draw_text(

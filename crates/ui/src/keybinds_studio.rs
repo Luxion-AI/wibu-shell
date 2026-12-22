@@ -579,10 +579,34 @@ impl KeybindsStudioState {
         if filtered.is_empty() {
             board = board.push(
                 container(
-                    text("Tidak ada keybind yang cocok dengan pencarian.")
-                        .font(MED_FONT)
-                        .size(12.5)
-                        .color(c.ink_sub),
+                    column![
+                        text("\u{e312}")
+                            .font(MS_FONT)
+                            .size(32.0)
+                            .color(c.accent_mint),
+                        text("Tidak ada keybind yang cocok dengan pencarian.")
+                            .font(BOLD_FONT)
+                            .size(12.5)
+                            .color(c.ink),
+                        text("Coba kata kunci lain atau reset filter modifier.")
+                            .font(MED_FONT)
+                            .size(10.5)
+                            .color(c.ink_sub),
+                        sekai_pill_btn(
+                            text("Reset Filter")
+                                .font(BOLD_FONT)
+                                .size(11.0)
+                                .color(c.on_accent)
+                                .into(),
+                            Background::Color(c.accent_mint),
+                            11.0,
+                            [6, 14],
+                            c,
+                            KeybindsMsg::SetFilter(ModFilter::All),
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_x(Alignment::Center),
                 )
                 .width(Length::Fill)
                 .height(220.0)

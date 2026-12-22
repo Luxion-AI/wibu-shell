@@ -1559,10 +1559,18 @@ impl DesktopWidgetsState {
         if self.data.todos.is_empty() {
             list = list.push(
                 container(
-                    text("Semua beres! Tambah tugas baru di atas.")
-                        .font(MED_FONT)
-                        .size(11.0)
-                        .color(c.ink_sub),
+                    column![
+                        text("\u{e86c}")
+                            .font(MS_FONT)
+                            .size(22.0)
+                            .color(c.green),
+                        text("Semua beres! Tambah tugas baru di atas.")
+                            .font(MED_FONT)
+                            .size(10.8)
+                            .color(c.ink_sub),
+                    ]
+                    .spacing(4)
+                    .align_x(Alignment::Center),
                 )
                 .padding([16, 4])
                 .width(Length::Fill)
@@ -1978,10 +1986,18 @@ impl DesktopWidgetsState {
 
         let lines_el: Element<'a, DesktopMsg> = if extras.media_title.trim().is_empty() {
             container(
-                text("♪ LRCLIB + NetEase karaoke siap otomatis saat musik diputar")
-                    .font(MED_FONT)
-                    .size(11.0)
-                    .color(c.ink_sub),
+                column![
+                    text("\u{e405}")
+                        .font(MS_FONT)
+                        .size(24.0)
+                        .color(c.accent_mint),
+                    text("LRCLIB + NetEase karaoke siap otomatis saat musik diputar")
+                        .font(MED_FONT)
+                        .size(10.8)
+                        .color(c.ink_sub),
+                ]
+                .spacing(5)
+                .align_x(Alignment::Center),
             )
             .width(Length::Fill)
             .height(Length::Fill)
@@ -2497,16 +2513,24 @@ fn mini_edit_btn<'a>(
     c: SekaiPalette,
     msg: DesktopMsg,
 ) -> Element<'a, DesktopMsg> {
-    button(text(lbl).font(BOLD_FONT).size(8.8).color(c.ring_white))
+    button(text(lbl).font(BOLD_FONT).size(8.8).color(c.ink))
         .padding([1, 5])
         .on_press(msg)
-        .style(move |_, _| button::Style {
-            background: Some(Background::Color(c.chip_fill)),
-            border: Border {
-                radius: 5.0.into(),
+        .style(move |_, st| {
+            let hov = matches!(st, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if hov {
+                    mix_col(c.chip_fill, c.accent_cyan, 0.24)
+                } else {
+                    c.chip_fill
+                })),
+                border: Border {
+                    color: if hov { c.ring_white } else { Color::TRANSPARENT },
+                    width: if hov { 1.0 } else { 0.0 },
+                    radius: 5.0.into(),
+                },
                 ..Default::default()
-            },
-            ..Default::default()
+            }
         })
         .into()
 }

@@ -4,11 +4,11 @@
 
 use crate::anim::{ease_in_cubic, ease_out_back};
 use crate::sekai::{
-    BOLD_FONT, MED_FONT, MS_FONT, SekaiPalette, mix_col, sekai_card, sekai_diamond,
-    sekai_pill_btn, sekai_plate, sekai_segment_switch, sticker_text,
+    BOLD_FONT, MED_FONT, MS_FONT, SekaiPalette, mix_col, sekai_card, sekai_chip_pill,
+    sekai_diamond, sekai_pill_btn, sekai_plate, sekai_segment_switch, sticker_text,
 };
 use iced::widget::{Space, button, column, container, float, mouse_area, row, stack, text};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Vector};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Vector};
 use std::time::{Duration, Instant};
 use wibu_proto::{NiriOutputInfo, ShellConfig, SmartModeSnapshot, ThemePalette};
 
@@ -746,7 +746,11 @@ impl SettingsStudioState {
         if self.outputs.is_empty() {
             return container(
                 column![
-                    text("Memuat daftar monitor Niri (`niri msg -j outputs`)...")
+                    text("\u{e32a}")
+                        .font(MS_FONT)
+                        .size(30.0)
+                        .color(c.accent_mint),
+                    text("Memuat daftar monitor Niri (`niri msg -j outputs`)…")
                         .font(MED_FONT)
                         .size(11.5)
                         .color(c.ink_sub),
@@ -756,7 +760,7 @@ impl SettingsStudioState {
                 .align_x(Alignment::Center),
             )
             .width(Length::Fill)
-            .padding([28, 12])
+            .padding([32, 12])
             .center_x(Length::Fill)
             .into();
         }
@@ -791,25 +795,21 @@ impl SettingsStudioState {
                 ]
                 .spacing(2)
                 .width(Length::Fill),
-                container(
+                sekai_chip_pill(
                     text(if cur.vrr_supported { "VRR READY" } else { "FIXED HZ" })
                         .font(BOLD_FONT)
                         .size(9.0)
-                        .color(if cur.vrr_supported { c.on_accent } else { c.ink_sub }),
-                )
-                .padding([4, 8])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(if cur.vrr_supported {
+                        .color(if cur.vrr_supported { c.on_accent } else { c.ink_sub })
+                        .into(),
+                    Background::Color(if cur.vrr_supported {
                         c.green
                     } else {
                         c.surface_tile
-                    })),
-                    border: Border {
-                        radius: 8.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                    }),
+                    10.0,
+                    [4, 9],
+                    c,
+                ),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -932,12 +932,14 @@ fn setting_row<'a>(
     .style(move |_| container::Style {
         background: Some(Background::Color(c.surface_hover)),
         border: Border {
-            color: Color {
-                a: 0.30,
-                ..c.surface_divider
-            },
-            width: 1.0,
+            color: c.line,
+            width: 1.4,
             radius: 12.0.into(),
+        },
+        shadow: Shadow {
+            color: c.line_shadow,
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 0.0,
         },
         ..Default::default()
     })
@@ -957,26 +959,49 @@ fn toggle_row<'a>(
             .size(10.5)
             .color(if on { c.on_accent } else { c.ink_sub }),
     )
-    .padding([5, 13])
+    .padding([5, 14])
     .on_press(msg)
-    .style(move |_, _| button::Style {
-        background: Some(Background::Color(if on { c.green } else { c.surface_tile })),
-        border: Border {
-            color: if on { c.line } else { c.surface_divider },
-            width: 1.3,
-            radius: 10.0.into(),
-        },
-        ..Default::default()
+    .style(move |_, st| {
+        let hov = matches!(st, button::Status::Hovered);
+        button::Style {
+            background: Some(Background::Color(if on {
+                if hov {
+                    mix_col(c.green, c.ring_white, 0.14)
+                } else {
+                    c.green
+                }
+            } else if hov {
+                mix_col(c.surface_tile, c.accent_cyan, 0.20)
+            } else {
+                c.surface_tile
+            })),
+            border: Border {
+                color: if on { c.ring_white } else { c.line },
+                width: if on { 1.6 } else { 1.3 },
+                radius: 10.0.into(),
+            },
+            shadow: Shadow {
+                color: c.line_shadow,
+                offset: Vector::new(0.0, 1.8),
+                blur_radius: 0.0,
+            },
+            ..Default::default()
+        }
     });
     setting_row(title, subtitle, btn.into(), c)
 }
 
 fn section_hdr<'a>(title: &'a str, c: SekaiPalette) -> Element<'a, SettingsMsg> {
     container(
-        text(title)
-            .font(BOLD_FONT)
-            .size(11.0)
-            .color(c.accent_mint),
+        row![
+            sekai_diamond(6.5, c.accent_mint, Color::TRANSPARENT),
+            text(title)
+                .font(BOLD_FONT)
+                .size(11.0)
+                .color(c.accent_mint),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
     )
     .padding(Padding {
         top: 6.0,

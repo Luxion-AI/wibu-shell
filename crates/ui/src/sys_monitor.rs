@@ -14,7 +14,8 @@ use iced::widget::{
     Space, button, column, container, float, mouse_area, row, scrollable, stack, text, text_input,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Size, Vector,
+    Alignment, Background, Border, Color, Element, Length, Padding, Point, Rectangle, Shadow, Size,
+    Vector,
 };
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -444,19 +445,27 @@ impl SysMonitorState {
         let procs = self.filtered_processes();
         let mut proc_col = column![].spacing(4).width(Length::Fill);
         if procs.is_empty() {
-            let empty_msg = if self.query.trim().is_empty() {
-                "Memuat daftar proses aktif…"
+            let (icon_cp, empty_msg) = if self.query.trim().is_empty() {
+                ("\u{e8b8}", "Memuat daftar proses aktif…")
             } else {
-                "Tidak ada proses yang cocok."
+                ("\u{e8b6}", "Tidak ada proses yang cocok.")
             };
             proc_col = proc_col.push(
                 container(
-                    text(empty_msg)
-                        .font(MED_FONT)
-                        .size(11.0)
-                        .color(c.ink_sub),
+                    column![
+                        text(icon_cp)
+                            .font(MS_FONT)
+                            .size(26.0)
+                            .color(c.accent_cyan),
+                        text(empty_msg)
+                            .font(MED_FONT)
+                            .size(11.0)
+                            .color(c.ink_sub),
+                    ]
+                    .spacing(6)
+                    .align_x(Alignment::Center),
                 )
-                .padding([24, 10])
+                .padding([28, 10])
                 .width(Length::Fill)
                 .center_x(Length::Fill),
             );
@@ -495,7 +504,7 @@ impl SysMonitorState {
                     let end_btn = button(
                         text("End").font(BOLD_FONT).size(9.2).color(c.ink),
                     )
-                    .padding([3, 7])
+                    .padding([3, 8])
                     .on_press(SysMonMsg::TerminatePid(pid))
                     .style(move |_, st| {
                         let hov = matches!(st, button::Status::Hovered);
@@ -506,9 +515,14 @@ impl SysMonitorState {
                                 c.surface_tile
                             })),
                             border: Border {
-                                color: c.surface_divider,
-                                width: 1.0,
-                                radius: 6.0.into(),
+                                color: if hov { c.yellow } else { c.line },
+                                width: 1.3,
+                                radius: 7.0.into(),
+                            },
+                            shadow: Shadow {
+                                color: c.line_shadow,
+                                offset: Vector::new(0.0, 1.5),
+                                blur_radius: 0.0,
                             },
                             ..Default::default()
                         }
@@ -518,9 +532,9 @@ impl SysMonitorState {
                         text(if is_armed { "Yakin?" } else { "Kill" })
                             .font(BOLD_FONT)
                             .size(9.2)
-                            .color(if is_armed { c.ring_white } else { c.coral }),
+                            .color(if is_armed { c.on_accent } else { c.coral }),
                     )
-                    .padding([3, 7])
+                    .padding([3, 8])
                     .on_press(if is_armed {
                         SysMonMsg::ConfirmKillPid(pid)
                     } else {
@@ -537,9 +551,14 @@ impl SysMonitorState {
                                 c.surface_tile
                             })),
                             border: Border {
-                                color: c.coral,
-                                width: 1.0,
-                                radius: 6.0.into(),
+                                color: if is_armed { c.ring_white } else { c.coral },
+                                width: 1.3,
+                                radius: 7.0.into(),
+                            },
+                            shadow: Shadow {
+                                color: c.line_shadow,
+                                offset: Vector::new(0.0, 1.5),
+                                blur_radius: 0.0,
                             },
                             ..Default::default()
                         }
@@ -697,6 +716,7 @@ fn sparkline_card<'a>(
     container(
         column![
             row![
+                sekai_diamond(6.0, accent, Color::TRANSPARENT),
                 text(title.to_string())
                     .font(BOLD_FONT)
                     .size(9.4)
@@ -707,6 +727,7 @@ fn sparkline_card<'a>(
                     .size(15.5)
                     .color(accent),
             ]
+            .spacing(5)
             .align_y(Alignment::Center),
             chart,
             text(subtitle)
@@ -721,12 +742,14 @@ fn sparkline_card<'a>(
     .style(move |_| container::Style {
         background: Some(Background::Color(c.surface_hover)),
         border: Border {
-            color: Color {
-                a: 0.38,
-                ..c.surface_divider
-            },
-            width: 1.1,
+            color: c.line,
+            width: 1.5,
             radius: 13.0.into(),
+        },
+        shadow: Shadow {
+            color: c.line_shadow,
+            offset: Vector::new(0.0, 2.5),
+            blur_radius: 0.0,
         },
         ..Default::default()
     })
@@ -756,7 +779,10 @@ impl canvas::Program<SysMonMsg> for SparklineProgram {
 
         frame.fill(
             &Path::rounded_rectangle(Point::ORIGIN, Size::new(w, h), 8.0.into()),
-            Color::from_rgba(0.0, 0.0, 0.0, 0.22),
+            Color {
+                a: 0.22,
+                ..self.c.line_shadow
+            },
         );
         // Subtle 50% dashed reference line
         frame.stroke(

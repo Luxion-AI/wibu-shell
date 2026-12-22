@@ -3,13 +3,13 @@ use crate::sekai::{
     mix_col, sekai_card, sekai_diamond, sekai_glossy_tile, sekai_pill_btn, sekai_plate,
     sekai_toast_bg, sticker_text, SekaiPalette,
 };
-use iced::widget::canvas::{self, Canvas, Frame, Path, Stroke, Style};
+use iced::widget::canvas::{self, Canvas, Frame, Path};
 use iced::widget::{
     button, column, container, float, image, mouse_area, row, scrollable, stack, svg, text, Space,
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Length, Point, Rectangle, Shadow,
-    Size, Vector,
+    Vector,
 };
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -290,12 +290,6 @@ impl NotifyUiState {
             } else {
                 (stamp_ink, stamp_border)
             };
-            // Tinted vertical accent rail isolating the stub icon from the ticket body.
-            let rail_col = match t.item.urgency {
-                2 => c.coral,
-                0 => c.yellow,
-                _ => c.accent_mint,
-            };
 
             // White-bordered sticker icon tile resting over the slanted colored left plate!
             let icon_sticker = container(icon_el)
@@ -445,29 +439,13 @@ impl NotifyUiState {
             .align_x(Alignment::Start)
             .align_y(Alignment::Start);
 
-            // Tinted vertical accent rail separating the ticket stub from the message body.
-            let accent_rail = container(Space::new().width(3.0).height(CARD_H - 34.0))
-                .width(3.0)
-                .height(CARD_H - 34.0)
-                .center_y(CARD_H - 34.0)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(rail_col)),
-                    border: Border {
-                        color: Color {
-                            a: 0.35,
-                            ..rail_col
-                        },
-                        width: 1.0,
-                        radius: 2.0.into(),
-                    },
-                    ..Default::default()
-                });
-
-            // SekaiPop raised dark-enamel toast card with true rounded left slanted halftone plate (zero sharp corners!)
+            // Single clean SekaiPop dark-enamel toast card with true rounded left slanted halftone
+            // plate and built-in outer rim + white inner ring + hard shadow (no duplicate rim/shadow!).
             let is_crit = t.item.urgency >= 2;
-            let bg = sekai_toast_bg(CARD_H, 86.0, plate_top, plate_bot, is_crit, c);
+            let hovered = t.hovered;
+            let bg = sekai_toast_bg(CARD_H, 86.0, plate_top, plate_bot, is_crit, hovered, c);
             let fg = container(
-                row![accent_rail, icon_slot, right_body]
+                row![icon_slot, right_body]
                     .spacing(0)
                     .align_y(Alignment::Center)
                     .height(CARD_H - 4.0),
@@ -481,41 +459,12 @@ impl NotifyUiState {
                 left: 4.0,
             });
 
-            // Hover lift: stronger hard-offset shadow + brighter crisp white outer rim.
-            let hovered = t.hovered;
-            let shadow = if hovered {
-                Shadow {
-                    color: c.line_shadow,
-                    offset: Vector::new(6.0, 7.0),
-                    blur_radius: 0.0,
-                }
-            } else {
-                Shadow {
-                    color: c.line_shadow,
-                    offset: Vector::new(3.0, 4.0),
-                    blur_radius: 0.0,
-                }
-            };
-            let rim = Canvas::new(TicketHoverRim {
-                width: if hovered { 3.0 } else { 2.0 },
-                color: c.ring_white,
-            })
-            .width(Length::Fill)
-            .height(CARD_H);
-            let card = container(stack![bg, seam, fg, rim].width(Length::Fill).height(CARD_H))
+            let card = container(stack![bg, seam, fg].width(Length::Fill).height(CARD_H))
                 .width(Length::Fill)
-                .height(CARD_H)
-                .style(move |_| container::Style {
-                    border: Border {
-                        radius: 20.0.into(),
-                        ..Default::default()
-                    },
-                    shadow,
-                    ..Default::default()
-                });
+                .height(CARD_H);
 
             let sx = t.slide_x;
-            let lift_y = if hovered { -2.5 } else { 0.0 };
+            let lift_y = if hovered { -2.0 } else { 0.0 };
             let interactive = mouse_area(card)
                 .on_press(NotifyMsg::DismissToast(id))
                 .on_enter(NotifyMsg::HoverToast(id, true))
@@ -562,38 +511,6 @@ impl<M> canvas::Program<M> for TicketPerforation {
             frame.fill(&Path::circle(Point::new(cx, cy), r), self.color);
             cy += self.pitch;
         }
-        vec![frame.into_geometry()]
-    }
-}
-
-/// Crisp hover rim: a thin bright `ring_white` outline traced around the whole ticket edge.
-struct TicketHoverRim {
-    width: f32,
-    color: Color,
-}
-
-impl<M> canvas::Program<M> for TicketHoverRim {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &iced::Renderer,
-        _theme: &iced::Theme,
-        bounds: Rectangle,
-        _cursor: iced::mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let w = self.width;
-        let size = Size::new((bounds.width - w).max(1.0), (bounds.height - w).max(1.0));
-        frame.stroke(
-            &Path::rounded_rectangle(Point::new(w / 2.0, w / 2.0), size, 20.0.into()),
-            Stroke {
-                style: Style::Solid(self.color),
-                width: w,
-                ..Default::default()
-            },
-        );
         vec![frame.into_geometry()]
     }
 }

@@ -2,8 +2,8 @@ use crate::anim::{PopupAnim, Spring1D};
 use crate::config::{ActiveAppIcon, load_app_icon_handle, match_app_icon_path};
 use crate::desktop_info::DesktopExtras;
 use crate::sekai::{
-    SekaiPalette, sekai_card, sekai_chip_pill, sekai_diamond, sekai_pill_btn, sekai_plate,
-    sekai_segment_switch, sticker_text,
+    SekaiPalette, mix_col as mix, sekai_card, sekai_chip_pill, sekai_diamond, sekai_pill_btn,
+    sekai_plate, sekai_segment_switch, sticker_text,
 };
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
 use iced::widget::{
@@ -2325,17 +2325,35 @@ impl DockState {
 
         let mut list_col = column![].spacing(6);
         if self.clip_entries.is_empty() {
-            let msg = if self.clip_missing {
-                "Install cliphist & wl-clipboard untuk riwayat clipboard."
+            let (title, hint) = if self.clip_missing {
+                (
+                    "Clipboard helper belum tersedia",
+                    "Install cliphist & wl-clipboard untuk riwayat clipboard.",
+                )
             } else {
-                "Belum ada teks atau gambar yang disalin."
+                (
+                    "Riwayat clipboard kosong",
+                    "Salin teks atau gambar untuk muncul otomatis di sini.",
+                )
             };
             list_col = list_col.push(
                 container(
-                    text(msg)
-                        .size(12.5)
-                        .font(MED_FONT)
-                        .color(c.ink_sub),
+                    column![
+                        text("\u{e14d}")
+                            .font(MS_FONT)
+                            .size(28.0)
+                            .color(c.accent_mint),
+                        text(title)
+                            .size(12.5)
+                            .font(BOLD_FONT)
+                            .color(c.ink),
+                        text(hint)
+                            .size(10.8)
+                            .font(MED_FONT)
+                            .color(c.ink_sub),
+                    ]
+                    .spacing(5)
+                    .align_x(Alignment::Center),
                 )
                 .width(Length::Fill)
                 .padding([24, 12])
@@ -2579,10 +2597,18 @@ impl DockState {
                 if self.quick_files.is_empty() {
                     list = list.push(
                         container(
-                            text("Folder ini kosong atau belum ada file.")
-                                .font(MED_FONT)
-                                .size(11.5)
-                                .color(c.ink_sub),
+                            column![
+                                text("\u{e2c8}")
+                                    .font(MS_FONT)
+                                    .size(24.0)
+                                    .color(c.yellow),
+                                text("Folder ini kosong atau belum ada file.")
+                                    .font(MED_FONT)
+                                    .size(11.0)
+                                    .color(c.ink_sub),
+                            ]
+                            .spacing(5)
+                            .align_x(Alignment::Center),
                         )
                         .width(Length::Fill)
                         .padding([22, 8])
@@ -3334,16 +3360,6 @@ fn compact_name(s: &str, max_chars: usize) -> String {
         out.push('…');
         out
     }
-}
-
-fn mix(a: Color, b: Color, t: f32) -> Color {
-    let k = t.clamp(0.0, 1.0);
-    Color::from_rgba(
-        a.r + (b.r - a.r) * k,
-        a.g + (b.g - a.g) * k,
-        a.b + (b.b - a.b) * k,
-        a.a + (b.a - a.a) * k,
-    )
 }
 
 fn v_grad(top: Color, bot: Color) -> Background {

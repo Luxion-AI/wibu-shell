@@ -349,7 +349,7 @@ impl ClipboardStudioState {
                 text("WIPE?")
                     .font(BOLD_FONT)
                     .size(10.0)
-                    .color(Color::WHITE)
+                    .color(c.on_accent)
                     .into(),
                 Background::Color(c.coral),
                 11.0,

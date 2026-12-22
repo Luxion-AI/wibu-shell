@@ -76,6 +76,9 @@ impl NotifyStore {
     }
 
     fn save(&self) {
+        if cfg!(test) {
+            return;
+        }
         let p = state_path();
         if let Some(parent) = p.parent() {
             let _ = fs::create_dir_all(parent);
