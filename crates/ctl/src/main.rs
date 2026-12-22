@@ -200,7 +200,10 @@ fn run_theme_apply(src: &str) -> Result<i32> {
     };
 
     let (scheme, contrast) = match send_request(&Request::ConfigGet) {
-        Ok(Response::Config(c)) => (c.matugen_scheme, format!("{:.2}", c.matugen_contrast)),
+        Ok(Response::Config(c)) => (
+            c.matugen_scheme,
+            format!("{:.2}", c.matugen_contrast.clamp(-1.0, 1.0)),
+        ),
         _ => ("scheme-tonal-spot".to_string(), "0.00".to_string()),
     };
     let out = Command::new("matugen")
@@ -224,7 +227,7 @@ fn run_theme_apply(src: &str) -> Result<i32> {
         return Err(anyhow!("matugen failed generating palette"));
     }
     let target = matugen_dir.join("colors.json");
-    let tmp = target.with_extension("tmp");
+    let tmp = matugen_dir.join(format!("colors.{}.tmp", std::process::id()));
     std::fs::write(&tmp, &out.stdout)?;
     std::fs::rename(&tmp, &target)?;
 

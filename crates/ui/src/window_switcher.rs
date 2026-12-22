@@ -251,7 +251,7 @@ impl WindowSwitcherState {
             container(
                 column![
                     text("\u{e069}").font(MS_FONT).size(30.0).color(c.ink_sub),
-                    text("Tidak ada jendela terbuka di workspace Niri")
+                    text("No open windows on this Niri workspace")
                         .font(BOLD_FONT)
                         .size(12.5)
                         .color(c.ink),
@@ -376,25 +376,30 @@ impl WindowSwitcherState {
                     );
                 }
 
-                let close_win_btn =
-                    button(text("\u{e5cd}").font(MS_FONT).size(12.0).color(c.ink_sub))
-                        .padding([2, 4])
-                        .on_press(SwitcherMsg::CloseWindow(item.id))
-                        .style(move |_, st| {
-                            let hov = matches!(st, button::Status::Hovered);
-                            button::Style {
-                                background: Some(Background::Color(if hov {
-                                    mix_col(c.surface_tile, c.coral, 0.28)
-                                } else {
-                                    Color::TRANSPARENT
-                                })),
-                                border: Border {
-                                    radius: 6.0.into(),
-                                    ..Default::default()
-                                },
+                let close_win_btn = button(
+                    text("\u{e5cd}").font(MS_FONT).size(12.0).color(if sel {
+                        c.ink_sub
+                    } else {
+                        Color { a: 0.42, ..c.ink_sub }
+                    }),
+                )
+                    .padding([2, 4])
+                    .on_press(SwitcherMsg::CloseWindow(item.id))
+                    .style(move |_, st| {
+                        let hov = matches!(st, button::Status::Hovered);
+                        button::Style {
+                            background: Some(Background::Color(if hov {
+                                mix_col(c.surface_tile, c.coral, 0.28)
+                            } else {
+                                Color::TRANSPARENT
+                            })),
+                            border: Border {
+                                radius: 6.0.into(),
                                 ..Default::default()
-                            }
-                        });
+                            },
+                            ..Default::default()
+                        }
+                    });
 
                 let top_meta = row![badge_row, Space::new().width(Length::Fill), close_win_btn]
                     .align_y(Alignment::Center);
@@ -413,8 +418,13 @@ impl WindowSwitcherState {
                         text(truncate_s(&app_short, 16))
                             .font(BOLD_FONT)
                             .size(11.2)
+                            .wrapping(text::Wrapping::None)
                             .color(c.ink),
-                        text(title_short).font(MED_FONT).size(9.5).color(c.ink_sub),
+                        text(title_short)
+                            .font(MED_FONT)
+                            .size(9.5)
+                            .wrapping(text::Wrapping::None)
+                            .color(c.ink_sub),
                     ]
                     .spacing(3)
                     .align_x(Alignment::Center),
@@ -435,14 +445,19 @@ impl WindowSwitcherState {
                         })),
                         border: Border {
                             color: if sel {
-                                c.accent_mint
+                                c.ring_white
                             } else if hov {
                                 c.accent_cyan
                             } else {
-                                c.surface_divider
+                                c.line
                             },
-                            width: if sel { 2.2 } else { 1.1 },
+                            width: if sel { 2.2 } else { 1.4 },
                             radius: 14.0.into(),
+                        },
+                        shadow: iced::Shadow {
+                            color: c.line_shadow,
+                            offset: Vector::new(0.0, if sel { 4.0 } else { 2.0 }),
+                            blur_radius: 0.0,
                         },
                         ..Default::default()
                     }
@@ -470,16 +485,20 @@ impl WindowSwitcherState {
                     format!("{app} — {}", truncate_s(&e.title, 58))
                 }
             })
-            .unwrap_or_else(|| "Tidak ada pilihan".into());
+            .unwrap_or_else(|| "Nothing selected".into());
 
         let footer = row![
             sekai_diamond(6.0, c.accent_mint, Color::TRANSPARENT),
             text(active_caption).font(BOLD_FONT).size(10.5).color(c.ink),
             Space::new().width(Length::Fill),
-            text("Tab/←→ Select · Enter Focus · Del Close · Esc Cancel")
-                .font(MED_FONT)
-                .size(9.6)
-                .color(c.ink_sub),
+            crate::sekai::sekai_keycap("Tab", c),
+            text("select").font(MED_FONT).size(9.2).color(c.ink_sub),
+            crate::sekai::sekai_keycap("Enter", c),
+            text("focus").font(MED_FONT).size(9.2).color(c.ink_sub),
+            crate::sekai::sekai_keycap("Del", c),
+            text("close").font(MED_FONT).size(9.2).color(c.ink_sub),
+            crate::sekai::sekai_keycap("Esc", c),
+            text("exit").font(MED_FONT).size(9.2).color(c.ink_sub),
         ]
         .spacing(6)
         .align_y(Alignment::Center);

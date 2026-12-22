@@ -3,9 +3,7 @@
 use crate::config::local_hm_and_date;
 use crate::phone_math::{PhoneOrientation, PhonePose};
 use crate::phone_renderer::{PhoneChassisCanvas, PhoneScreenShader, PhoneUiEvent};
-use crate::phone_screen::{
-    draw_icon_into, draw_text_into, fill_rounded_rect, init_font_system, stroke_rounded_rect,
-};
+use crate::phone_screen::{draw_icon_into, draw_text_into, init_font_system};
 use crate::sekai::skia::{
     SkiaSekai, draw_diamond, draw_sekai_bg, draw_sekai_card, draw_sekai_pill, draw_sekai_plate,
     draw_sticker_text, mix as skia_mix, to_text,
@@ -326,9 +324,9 @@ impl PowerPhoneState {
         );
 
         let info = format!(
-            "{hm} · {date}   •   BAT {}% ({})",
-            laptop.power_supply.battery_capacity,
-            if laptop.power_supply.ac_online { "AC" } else { "BAT" }
+            "{hm} · {date}   •   {} {}%",
+            if laptop.power_supply.ac_online { "AC" } else { "BAT" },
+            laptop.power_supply.battery_capacity
         );
         draw_sekai_card(&mut pm, 436.0, 28.0, 726.0, 62.0, 26.0, c);
         draw_text_into(
@@ -402,10 +400,13 @@ impl PowerPhoneState {
                 );
             }
 
-            // Keycap shortcut number badge top-right
-            fill_rounded_rect(&mut pm, x + w - 54.0, y + lift_y + 22.0, 34.0, 34.0, 17.0, if lit || armed { c.chip_fill } else { c.surface_hover });
-            stroke_rounded_rect(&mut pm, x + w - 54.0, y + lift_y + 22.0, 34.0, 34.0, 17.0, 2.0, if lit || armed { c.ring_white } else { c.surface_divider });
-            draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, def.key, x + w - 54.0, y + lift_y + 29.0, 34.0, 22.0, 16.0, 20.0, true, Align::Center, c.white_text);
+            // Keycap shortcut number badge top-right (mini beveled Sekai pill; the
+            // armed SURE? pill owns this slot instead). chip_fill is always dark,
+            // so ring_white text stays crisp in every theme mode.
+            if !armed {
+                draw_sekai_pill(&mut pm, x + w - 54.0, y + lift_y + 22.0, 34.0, 34.0, 17.0, false, false, c.chip_fill, c);
+                draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, def.key, x + w - 54.0, y + lift_y + 29.0, 34.0, 22.0, 16.0, 20.0, true, Align::Center, if lit { accent_text } else { c.white_text });
+            }
 
             // Title & subtitle
             if lit || armed {
@@ -437,8 +438,10 @@ impl PowerPhoneState {
             draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, sub, x + 22.0, y + lift_y + 152.0, w - 44.0, 26.0, 15.0, 20.0, armed || lit, Align::Left, sub_col);
 
             if armed {
-                draw_sekai_pill(&mut pm, x + w - 134.0, y + lift_y + 22.0, 74.0, 34.0, 14.0, false, false, c.chip_fill, c);
-                draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "SURE?", x + w - 134.0, y + lift_y + 31.0, 74.0, 20.0, 12.5, 16.0, true, Align::Center, c.white_text);
+                // The armed SURE? pill takes over the whole top-right corner so it
+                // never crowds the (hidden) keycap badge.
+                draw_sekai_pill(&mut pm, x + w - 128.0, y + lift_y + 22.0, 106.0, 34.0, 17.0, false, false, c.chip_fill, c);
+                draw_text_into(&mut self.font_system, &mut self.swash_cache, &mut pm, "SURE?", x + w - 128.0, y + lift_y + 30.5, 106.0, 20.0, 13.5, 16.0, true, Align::Center, accent_text);
             }
         }
 

@@ -42,13 +42,16 @@ pub fn karaoke_line_widget<'a, M: 'a>(
     line: &'a LyricLine,
     pos_ms: i64,
     size: f32,
+    is_dark: bool,
     c: SekaiPalette,
 ) -> Element<'a, M> {
+    let active_hi = if is_dark { c.accent_mint } else { c.accent_cyan };
+    let cur_word = if is_dark { c.yellow } else { c.ink };
     if line.words.is_empty() {
         return text(truncate_line(&line.text, 70))
             .font(BOLD_FONT)
             .size(size)
-            .color(c.accent_mint)
+            .color(if is_dark { c.accent_mint } else { c.ink })
             .into();
     }
     let mut r = row![].spacing(0).align_y(Alignment::Center);
@@ -59,9 +62,9 @@ pub fn karaoke_line_widget<'a, M: 'a>(
         }
         chars_used += w.text.chars().count();
         let col = if pos_ms >= w.end_ms as i64 {
-            c.accent_mint
+            active_hi
         } else if pos_ms >= w.start_ms as i64 {
-            c.yellow
+            cur_word
         } else {
             Color { a: 0.45, ..c.ink }
         };
@@ -135,11 +138,11 @@ pub fn view_lyrics_hud<'a, M: 'a>(
 
     let content: Element<'a, M> = if extras.media_title.trim().is_empty() {
         column![
-            text("Putar lagu di Spotify, Firefox, atau player MPRIS untuk lirik sinkron")
+            text("Play music in Spotify, Firefox, or any MPRIS player for synced lyrics")
                 .font(BOLD_FONT)
                 .size(14.5)
                 .color(c.ink),
-            text("Tip: matikan overlay via Media Popup → Float atau wibu-ctl ui lyrics")
+            text("Tip: toggle via Media Popup → Float or wibu-ctl ui lyrics")
                 .font(MED_FONT)
                 .size(11.0)
                 .color(c.ink_sub),
@@ -148,10 +151,10 @@ pub fn view_lyrics_hud<'a, M: 'a>(
         .align_x(Alignment::Center)
         .into()
     } else if lyrics.state == "loading" {
-        text("Mencari lirik sinkron dari LRCLIB & NetEase...")
+        text("Searching synced lyrics from LRCLIB & NetEase…")
             .font(BOLD_FONT)
             .size(15.0)
-            .color(c.accent_mint)
+            .color(if palette.is_dark { c.accent_mint } else { c.ink })
             .into()
     } else if lyrics.state == "instrumental" {
         text("♪  Instrumental  ♪")
@@ -199,7 +202,9 @@ pub fn view_lyrics_hud<'a, M: 'a>(
             c.ink
         };
         lines_col = lines_col.push(match cur.and_then(|i| lyrics.lines.get(i)) {
-            Some(line) if !line.words.is_empty() => karaoke_line_widget(line, pos_ms, 19.0, c),
+            Some(line) if !line.words.is_empty() => {
+                karaoke_line_widget(line, pos_ms, 19.0, palette.is_dark, c)
+            }
             _ => text(active_txt)
                 .font(BOLD_FONT)
                 .size(19.0)
@@ -227,7 +232,7 @@ pub fn view_lyrics_hud<'a, M: 'a>(
                 .font(BOLD_FONT)
                 .size(16.5)
                 .color(c.ink),
-            text("(Lirik tanpa timestamp — buka Media Popup untuk teks penuh)")
+            text("(Unsynced lyrics — open Media Popup for full text)")
                 .font(MED_FONT)
                 .size(10.5)
                 .color(c.ink_sub),
@@ -236,7 +241,7 @@ pub fn view_lyrics_hud<'a, M: 'a>(
         .align_x(Alignment::Center)
         .into()
     } else {
-        text("Lirik tidak ditemukan untuk trek ini")
+        text("No lyrics found for this track")
             .font(MED_FONT)
             .size(14.0)
             .color(c.ink_sub)
@@ -244,21 +249,33 @@ pub fn view_lyrics_hud<'a, M: 'a>(
     };
 
     let pill = container(
-        column![meta_row, content]
-            .spacing(5)
-            .align_x(Alignment::Center),
+        container(
+            column![meta_row, content]
+                .spacing(5)
+                .align_x(Alignment::Center),
+        )
+        .max_width(820.0)
+        .padding([10, 24])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color {
+                a: 0.92,
+                ..c.surface
+            })),
+            border: Border {
+                color: c.ring_white,
+                width: 1.8,
+                radius: 17.0.into(),
+            },
+            ..Default::default()
+        }),
     )
-    .max_width(820.0)
-    .padding([10, 24])
+    .padding(2.0)
     .style(move |_| container::Style {
-        background: Some(Background::Color(Color {
-            a: 0.90,
-            ..c.surface
-        })),
+        background: Some(Background::Color(c.line)),
         border: Border {
-            color: c.accent_mint,
-            width: 1.8,
-            radius: 18.0.into(),
+            color: c.line,
+            width: 1.2,
+            radius: 19.0.into(),
         },
         shadow: Shadow {
             color: c.line_shadow,

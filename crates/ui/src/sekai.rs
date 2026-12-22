@@ -830,7 +830,7 @@ fn color_luminance(c: Color) -> f32 {
 }
 
 /// True when white text keeps sharp contrast against `fill` (bright-fill token).
-fn bright_fill_needs_dark_numeral(c: Color) -> bool {
+pub fn bright_fill_needs_dark_numeral(c: Color) -> bool {
     color_luminance(c) > 0.62
 }
 
@@ -928,7 +928,7 @@ impl<M> canvas::Program<M> for WsTokenCanvas {
         );
 
         // 6. Centered bold numeral with luminance-aware contrast tint
-        let numeral_col = if args.urgent || !bright_fill_needs_dark_numeral(args.fill) {
+        let numeral_col = if !bright_fill_needs_dark_numeral(args.fill) {
             c.ring_white
         } else {
             c.number_fill
@@ -945,7 +945,7 @@ impl<M> canvas::Program<M> for WsTokenCanvas {
         });
 
         // 7. Mini window-occupancy pips at the bottom edge (dots) or tiny accent bar (active)
-        let pip_col = if args.urgent || !bright_fill_needs_dark_numeral(args.fill) {
+        let pip_col = if !bright_fill_needs_dark_numeral(args.fill) {
             Color { a: 0.92, ..c.ring_white }
         } else {
             Color { a: 0.78, ..c.number_fill }
@@ -983,19 +983,23 @@ pub fn sekai_glossy_tile<'a, M: 'a>(
     pad: [u16; 2],
     c: SekaiPalette,
 ) -> Element<'a, M> {
-    let top_shine = container(Space::new().width(Length::Fill).height(1.5)).style(move |_| {
-        container::Style {
-            background: Some(Background::Color(Color {
-                a: 0.28,
-                ..c.accent_mint
-            })),
-            border: Border {
-                radius: 2.0.into(),
+    let top_shine = container(
+        container(Space::new().width(Length::Fill).height(1.5)).style(move |_| {
+            container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.28,
+                    ..c.accent_mint
+                })),
+                border: Border {
+                    radius: 2.0.into(),
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        }
-    });
+            }
+        }),
+    )
+    .padding([0, 14])
+    .width(Length::Fill);
 
     container(
         iced::widget::column![top_shine, container(content).padding(pad)]

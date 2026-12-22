@@ -658,7 +658,7 @@ impl WallpaperStudioState {
                             text("VIDEO")
                                 .font(BOLD_FONT)
                                 .size(8.5)
-                                .color(Color::WHITE)
+                                .color(c.on_accent)
                                 .into(),
                             Background::Color(c.pink),
                             8.0,

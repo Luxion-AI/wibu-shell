@@ -1,5 +1,6 @@
 use crate::sekai::{
-    SekaiPalette, mix_col, sekai_card, sekai_chip_pill, sekai_pill_btn, sekai_plate, v_grad,
+    SekaiPalette, mix_col, sekai_card, sekai_chip_pill, sekai_diamond, sekai_keycap,
+    sekai_pill_btn, sekai_plate, v_grad,
 };
 use iced::widget::operation::focus;
 use iced::widget::{Id as WidgetId, Space, column, container, float, row, text, text_input};
@@ -179,6 +180,7 @@ impl PolkitUiState {
                 lock_badge,
                 column![
                     row![
+                        sekai_diamond(7.0, c.on_accent, Color::TRANSPARENT),
                         text("Authentication Required")
                             .size(16.0)
                             .font(BOLD_FONT)
@@ -186,6 +188,7 @@ impl PolkitUiState {
                         Space::new().width(Length::Fill),
                         user_pill,
                     ]
+                    .spacing(7)
                     .align_y(Alignment::Center),
                     text(info.message.as_str())
                         .size(11.8)
@@ -249,11 +252,11 @@ impl PolkitUiState {
                         text("\u{e002}")
                             .font(MS_FONT)
                             .size(16.0)
-                            .color(Color::WHITE),
+                            .color(c.on_accent),
                         text(info.error.as_str())
                             .size(11.5)
                             .font(BOLD_FONT)
-                            .color(Color::WHITE),
+                            .color(c.on_accent),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -263,8 +266,8 @@ impl PolkitUiState {
                 .style(move |_| container::Style {
                     background: Some(Background::Color(c.coral)),
                     border: Border {
-                        color: c.ring_white,
-                        width: 1.6,
+                        color: c.line,
+                        width: 1.8,
                         radius: 12.0.into(),
                     },
                     ..Default::default()
@@ -273,28 +276,35 @@ impl PolkitUiState {
         }
 
         let cancel_btn = container(sekai_pill_btn(
-            text("Cancel")
-                .size(13.0)
-                .font(BOLD_FONT)
-                .color(c.ring_white)
-                .into(),
+            row![
+                text("Cancel").size(13.0).font(BOLD_FONT).color(c.ring_white),
+                sekai_keycap("ESC", c),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
             Background::Color(c.chip_fill),
             13.0,
-            [8, 12],
+            [7, 11],
             c,
             PolkitMsg::Cancel,
         ))
-        .width(126.0);
+        .width(134.0);
 
         let unlock_btn = container(sekai_pill_btn(
-            text(if info.busy { "Checking..." } else { "Unlock" })
-                .size(13.0)
-                .font(BOLD_FONT)
-                .color(c.on_accent)
-                .into(),
+            row![
+                text(if info.busy { "Checking…" } else { "Unlock" })
+                    .size(13.0)
+                    .font(BOLD_FONT)
+                    .color(c.on_accent),
+                sekai_keycap("ENTER", c),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into(),
             v_grad(c.accent_mint, c.accent_cyan),
             13.0,
-            [8, 12],
+            [7, 11],
             c,
             PolkitMsg::Submit,
         ))

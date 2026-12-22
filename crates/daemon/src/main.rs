@@ -919,8 +919,13 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
             };
             let niri_res = niri::send_action(serde_json::json!({ "Spawn": { "command": argv } })).await;
             if let Err(e) = niri_res {
-                let mut cmd = std::process::Command::new(&entry.exec[0]);
-                cmd.args(&entry.exec[1..]);
+                let Some((prog, args)) = entry.exec.split_first() else {
+                    return Response::Error {
+                        message: format!("empty launcher exec for {id}"),
+                    };
+                };
+                let mut cmd = std::process::Command::new(prog);
+                cmd.args(args);
                 if let Some(dir) = &entry.working_dir {
                     cmd.current_dir(dir);
                 }

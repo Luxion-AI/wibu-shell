@@ -310,6 +310,9 @@ fn load_offsets() -> HashMap<String, i32> {
 }
 
 fn save_offsets(map: &HashMap<String, i32>) {
+    if cfg!(test) {
+        return;
+    }
     let p = offsets_path();
     if let Some(parent) = p.parent() {
         let _ = fs::create_dir_all(parent);

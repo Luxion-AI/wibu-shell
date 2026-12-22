@@ -104,6 +104,8 @@ enum DaemonMsg {
     IpcRequest(Request),
     FrameTick(Instant),
     FallbackTick,
+    DockGraceTick,
+    PocketCallTick,
     ClickOutside,
     DockClockTick(u64),
     ClipLoaded(Result<Vec<ClipEntry>, ()>),
@@ -852,7 +854,15 @@ impl WibuUiDaemon {
         }
 
         if self.eq_pad_vis {
-            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| DaemonMsg::GamepadTick));
+            let poll_ms = if self.gamepad.is_connected() {
+                16
+            } else {
+                1200
+            };
+            subs.push(
+                iced::time::every(Duration::from_millis(poll_ms))
+                    .map(|_| DaemonMsg::GamepadTick),
+            );
         }
 
         if self.sysmon_vis {
@@ -878,6 +888,16 @@ impl WibuUiDaemon {
                         .map(|_| DaemonMsg::DockClockTick(1000)),
                 );
             }
+        }
+        if self.dock_vis && !self.dock.has_active_animation() && self.dock.has_pending_hide() {
+            subs.push(
+                iced::time::every(Duration::from_millis(200)).map(|_| DaemonMsg::DockGraceTick),
+            );
+        }
+        if self.pocket_vis && self.pocket.active_call.is_some() && !self.pocket.has_active_animation() {
+            subs.push(
+                iced::time::every(Duration::from_secs(1)).map(|_| DaemonMsg::PocketCallTick),
+            );
         }
         if self.notify_vis && !self.notify.has_active_animation() && self.notify.has_pending_toasts() {
             subs.push(iced::time::every(Duration::from_millis(250)).map(|_| DaemonMsg::NotifyTick));
@@ -3545,6 +3565,21 @@ impl WibuUiDaemon {
                 } else {
                     Task::none()
                 }
+            }
+            DaemonMsg::DockGraceTick => {
+                if self.dock_vis && self.dock.has_pending_hide() {
+                    let out = self.dock.step_animation(Instant::now());
+                    if out.sank_to_hidden {
+                        return self.sync_dock_input_region(true);
+                    }
+                }
+                Task::none()
+            }
+            DaemonMsg::PocketCallTick => {
+                if self.pocket_vis && self.pocket.active_call.is_some() {
+                    self.redraw_pocket();
+                }
+                Task::none()
             }
             DaemonMsg::ClickOutside => {
                 let mut tasks = Vec::new();

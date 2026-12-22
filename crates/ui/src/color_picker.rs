@@ -214,28 +214,41 @@ impl<'a> canvas::Program<PickerMsg> for LoupeProgram<'a> {
             Color::WHITE
         };
 
-        // 1. Subtle screen-edge crosshair guide lines centered on cursor
-        frame.stroke(
-            &Path::line(Point::new(cur.x - 14.0, cur.y), Point::new(cur.x - 4.0, cur.y)),
-            Stroke::default().with_color(contrast_ink).with_width(1.5),
-        );
-        frame.stroke(
-            &Path::line(Point::new(cur.x + 4.0, cur.y), Point::new(cur.x + 14.0, cur.y)),
-            Stroke::default().with_color(contrast_ink).with_width(1.5),
-        );
-        frame.stroke(
-            &Path::line(Point::new(cur.x, cur.y - 14.0), Point::new(cur.x, cur.y - 4.0)),
-            Stroke::default().with_color(contrast_ink).with_width(1.5),
-        );
-        frame.stroke(
-            &Path::line(Point::new(cur.x, cur.y + 4.0), Point::new(cur.x, cur.y + 14.0)),
-            Stroke::default().with_color(contrast_ink).with_width(1.5),
-        );
+        // 1. Crosshair guide lines with a subtle dark outer casing so they
+        //    read crisply over both bright and dark screen content.
+        let casing = Stroke::default()
+            .with_color(Color::from_rgba(0.0, 0.0, 0.0, 0.35))
+            .with_width(3.0);
+        let ink = Stroke::default().with_color(contrast_ink).with_width(1.2);
+        let crosshairs = [
+            Path::line(
+                Point::new(cur.x - 14.0, cur.y),
+                Point::new(cur.x - 4.0, cur.y),
+            ),
+            Path::line(
+                Point::new(cur.x + 4.0, cur.y),
+                Point::new(cur.x + 14.0, cur.y),
+            ),
+            Path::line(
+                Point::new(cur.x, cur.y - 14.0),
+                Point::new(cur.x, cur.y - 4.0),
+            ),
+            Path::line(
+                Point::new(cur.x, cur.y + 4.0),
+                Point::new(cur.x, cur.y + 14.0),
+            ),
+        ];
+        for path in &crosshairs {
+            frame.stroke(path, casing);
+        }
+        for path in &crosshairs {
+            frame.stroke(path, ink);
+        }
 
         // 2. Smart HUD placement (avoids clipping at right/bottom monitor edges!)
         let cell = st.cell_px();
         let grid_sz = cell * (GRID_N as f32);
-        let card_w = grid_sz.max(212.0) + 18.0;
+        let card_w = grid_sz.max(240.0) + 32.0;
         let card_h = grid_sz + 108.0;
         let mut hx = cur.x + 26.0;
         let mut hy = cur.y + 26.0;
@@ -246,7 +259,8 @@ impl<'a> canvas::Program<PickerMsg> for LoupeProgram<'a> {
             hy = (cur.y - card_h - 26.0).max(12.0);
         }
 
-        // Outer SekaiPop dark-enamel shell with hard offset shadow
+        // Outer SekaiPop dark-enamel shell: hard offset shadow + double-outlined
+        // rim (dark line outer rim -> white inner ring).
         frame.fill(
             &Path::rounded_rectangle(
                 Point::new(hx + 3.0, hy + 5.0),
@@ -261,7 +275,15 @@ impl<'a> canvas::Program<PickerMsg> for LoupeProgram<'a> {
         );
         frame.stroke(
             &Path::rounded_rectangle(Point::new(hx, hy), Size::new(card_w, card_h), 18.0.into()),
-            Stroke::default().with_color(c.ring_white).with_width(1.8),
+            Stroke::default().with_color(c.line).with_width(2.2),
+        );
+        frame.stroke(
+            &Path::rounded_rectangle(
+                Point::new(hx + 2.5, hy + 2.5),
+                Size::new(card_w - 5.0, card_h - 5.0),
+                15.5.into(),
+            ),
+            Stroke::default().with_color(c.ring_white).with_width(1.4),
         );
 
         // 3. Magnified 11×11 pixel mosaic inside loupe frame
@@ -326,14 +348,30 @@ impl<'a> canvas::Program<PickerMsg> for LoupeProgram<'a> {
 
         // 4. Swatch + Active Format Readout + Secondary Values + Hint
         let info_y = gy + grid_sz + 10.0;
-        // Swatch badge
+        // Swatch badge with double-ring rim: dark outer casing + white inner ring.
         frame.fill(
-            &Path::rounded_rectangle(Point::new(hx + 10.0, info_y), Size::new(34.0, 34.0), 9.0.into()),
+            &Path::rounded_rectangle(
+                Point::new(hx + 10.0, info_y),
+                Size::new(34.0, 34.0),
+                9.0.into(),
+            ),
             picked,
         );
         frame.stroke(
-            &Path::rounded_rectangle(Point::new(hx + 10.0, info_y), Size::new(34.0, 34.0), 9.0.into()),
-            Stroke::default().with_color(c.ring_white).with_width(1.5),
+            &Path::rounded_rectangle(
+                Point::new(hx + 10.0, info_y),
+                Size::new(34.0, 34.0),
+                9.0.into(),
+            ),
+            Stroke::default().with_color(c.line).with_width(2.4),
+        );
+        frame.stroke(
+            &Path::rounded_rectangle(
+                Point::new(hx + 12.0, info_y + 2.0),
+                Size::new(30.0, 30.0),
+                7.5.into(),
+            ),
+            Stroke::default().with_color(c.ring_white).with_width(1.2),
         );
 
         // Primary formatted value
@@ -348,14 +386,23 @@ impl<'a> canvas::Program<PickerMsg> for LoupeProgram<'a> {
             ..Default::default()
         });
 
-        // Format badge + coordinates + zoom
+        // Format badge + coordinates + zoom, with a 45° diamond accent badge
+        // (dark outer casing, mint inner fill) next to the format label.
+        let diamond_cx = hx + 58.5;
+        let diamond_cy = info_y + 26.0;
+        for (rad, fill) in [(5.6, c.line), (3.8, c.accent_mint)] {
+            let diamond = Path::new(|pb| {
+                pb.move_to(Point::new(diamond_cx, diamond_cy - rad));
+                pb.line_to(Point::new(diamond_cx + rad, diamond_cy));
+                pb.line_to(Point::new(diamond_cx, diamond_cy + rad));
+                pb.line_to(Point::new(diamond_cx - rad, diamond_cy));
+                pb.close();
+            });
+            frame.fill(&diamond, fill);
+        }
         frame.fill_text(canvas::Text {
-            content: format!(
-                "{} · ({px}, {py}) · {}",
-                st.format.label(),
-                st.zoom_label()
-            ),
-            position: Point::new(hx + 52.0, info_y + 26.0),
+            content: format!("{} · ({px}, {py}) · {}", st.format.label(), st.zoom_label()),
+            position: Point::new(hx + 68.0, info_y + 26.0),
             color: c.accent_mint,
             size: 9.8.into(),
             font: MED_FONT,
@@ -366,10 +413,56 @@ impl<'a> canvas::Program<PickerMsg> for LoupeProgram<'a> {
         // Secondary compact values line
         let (h, s, l) = rgb_to_hsl(r, g, b);
         frame.fill_text(canvas::Text {
-            content: format!(
-                "RGB {r},{g},{b}  ·  HSL {h:.0}° {s:.0}% {l:.0}%"
-            ),
+            content: format!("RGB {r},{g},{b}  ·  HSL {h:.0}° {s:.0}% {l:.0}%"),
             position: Point::new(hx + 10.0, info_y + 50.0),
+            color: c.ink_sub,
+            size: 9.2.into(),
+            font: MED_FONT,
+            align_y: iced::alignment::Vertical::Center,
+            ..Default::default()
+        });
+
+        // Compact WCAG contrast readout against black and white.
+        let lin = |v: u8| -> f32 {
+            let s = f32::from(v) / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+        // Best of contrast vs white and vs black, plus its WCAG rating.
+        let (best_ratio, rating) = {
+            let white = 1.05 / (lum + 0.05);
+            let black = (lum + 0.05) / 0.05;
+            if white >= black {
+                (
+                    white,
+                    if white >= 7.0 {
+                        "AAA"
+                    } else if white >= 4.5 {
+                        "AA"
+                    } else {
+                        "Low"
+                    },
+                )
+            } else {
+                (
+                    black,
+                    if black >= 7.0 {
+                        "AAA"
+                    } else if black >= 4.5 {
+                        "AA"
+                    } else {
+                        "Low"
+                    },
+                )
+            }
+        };
+        frame.fill_text(canvas::Text {
+            content: format!("Contrast {rating} {best_ratio:.1}:1"),
+            position: Point::new(hx + 10.0, info_y + 66.0),
             color: c.ink_sub,
             size: 9.2.into(),
             font: MED_FONT,
@@ -379,7 +472,7 @@ impl<'a> canvas::Program<PickerMsg> for LoupeProgram<'a> {
 
         // Control hint footer
         frame.fill_text(canvas::Text {
-            content: "Klik: Salin · Klik Kanan/Tab: Format · Esc: Batal".to_string(),
+            content: "Click Copy · Right/Tab Format · Scroll Zoom · Esc Cancel".to_string(),
             position: Point::new(hx + card_w * 0.5, hy + card_h - 14.0),
             color: c.ink_sub,
             size: 8.6.into(),
@@ -456,7 +549,11 @@ pub fn rgb_to_oklch(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
     if h < 0.0 {
         h += 360.0;
     }
-    (ok_l.clamp(0.0, 1.0), c.max(0.0), if c < 1e-4 { 0.0 } else { h })
+    (
+        ok_l.clamp(0.0, 1.0),
+        c.max(0.0),
+        if c < 1e-4 { 0.0 } else { h },
+    )
 }
 
 #[cfg(test)]

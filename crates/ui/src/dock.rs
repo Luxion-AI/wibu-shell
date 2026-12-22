@@ -599,15 +599,18 @@ impl DockState {
         self.icon_cache.clear();
     }
 
+    pub fn has_pending_hide(&self) -> bool {
+        !self.pinned
+            && !self.popup_anim.is_active()
+            && !self.hovering
+            && self.leave_at.is_some()
+            && !self.hidden
+    }
+
     pub fn has_active_animation(&self) -> bool {
         !self.y_spring.is_settled()
             || self.lift_springs.values().any(|s| !s.is_settled())
             || self.popup_anim.is_animating()
-            || (!self.pinned
-                && !self.popup_anim.is_active()
-                && !self.hovering
-                && self.leave_at.is_some()
-                && !self.hidden)
     }
 
     pub fn start_reveal(&mut self) {

@@ -594,7 +594,7 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
                     f.fill_text(canvas::Text {
                         content: "MUTE".into(),
                         position: Point::ORIGIN,
-                        color: Color::WHITE,
+                        color: c.on_accent,
                         size: 13.5.into(),
                         font: BOLD_FONT,
                         align_x: iced::alignment::Horizontal::Center.into(),
@@ -5270,7 +5270,15 @@ where
                     text(label)
                         .font(BOLD_FONT)
                         .size(if is_capsule { 12.0 } else { 13.0 })
-                        .color(if urgent { white } else { dark })
+                        .color(if urgent {
+                            if crate::sekai::bright_fill_needs_dark_numeral(fill) {
+                                c_bar.number_fill
+                            } else {
+                                c_bar.ring_white
+                            }
+                        } else {
+                            dark
+                        })
                         .line_height(1.0)
                         .align_x(iced::alignment::Horizontal::Center)
                         .align_y(iced::alignment::Vertical::Center),

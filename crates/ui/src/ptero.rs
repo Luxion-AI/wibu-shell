@@ -725,17 +725,17 @@ trait WsIo: Read + Write + Send {}
 impl<T: Read + Write + Send> WsIo for T {}
 
 #[allow(deprecated)]
-fn tls_config() -> Arc<rustls::ClientConfig> {
+fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .expect("rustls protocol versions")
+        .map_err(|e| format!("rustls protocol versions: {e}"))?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    Arc::new(cfg)
+    Ok(Arc::new(cfg))
 }
 
 fn ws_credentials(cfg: &PteroConfig) -> Result<(String, String), String> {
@@ -789,7 +789,7 @@ fn ws_connect(socket_url: &str, origin: &str) -> Result<(Ws, TcpStream), String>
     let watch = tcp.try_clone().map_err(|e| e.to_string())?;
     let io: Box<dyn WsIo> = if tls {
         let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|e| e.to_string())?;
-        let conn = rustls::ClientConnection::new(tls_config(), name).map_err(|e| e.to_string())?;
+        let conn = rustls::ClientConnection::new(tls_config()?, name).map_err(|e| e.to_string())?;
         Box::new(rustls::StreamOwned::new(conn, tcp))
     } else {
         Box::new(tcp)

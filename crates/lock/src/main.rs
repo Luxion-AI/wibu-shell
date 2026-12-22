@@ -2,7 +2,7 @@ mod pam;
 
 use iced::keyboard;
 use iced::widget::canvas::{self, Canvas, Path, Stroke};
-use iced::widget::{Space, button, column, container, image, row, stack, text};
+use iced::widget::{Space, button, column, container, float, image, row, stack, text};
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Gradient, Length, Point, Radians,
     Rectangle, Shadow, Size, Subscription, Task, Vector, mouse,
@@ -1175,19 +1175,14 @@ impl LockApp {
             });
 
         let shake_x = self.shake_offset_x();
-        let pw_shifted = container(pw_pill).padding(iced::Padding {
-            top: 0.0,
-            right: (-shake_x).max(0.0),
-            bottom: 0.0,
-            left: shake_x.max(0.0),
-        });
+        let pw_shifted = float(pw_pill).translate(move |_, _| Vector::new(shake_x, 0.0));
 
         let mut pw_stack = column![].spacing(10).align_x(Alignment::Start);
         if let Some(err) = &self.failure {
             let bubble_inner = container(
                 row![
-                    text("\u{E002}").font(MS_FONT).size(17).color(Color::WHITE),
-                    text(err).font(BOLD_FONT).size(14).color(Color::WHITE),
+                    text("\u{E002}").font(MS_FONT).size(17).color(c.on_accent),
+                    text(err).font(BOLD_FONT).size(14).color(c.on_accent),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -1774,28 +1769,86 @@ impl LockPalette {
         let tertiary = hex_color(&p.tertiary);
         let fg = hex_color(&p.fg);
         let white = hex_color(&p.light_surface);
+        let mono = p.theme_preset.eq_ignore_ascii_case("mono");
+        let (pink, yellow, coral) = if mono {
+            (
+                Color::from_rgb8(218, 218, 218),
+                Color::from_rgb8(232, 232, 232),
+                Color::from_rgb8(178, 178, 178),
+            )
+        } else {
+            (
+                Color::from_rgb8(255, 146, 192),
+                Color::from_rgb8(255, 224, 102),
+                Color::from_rgb8(244, 108, 138),
+            )
+        };
 
+        // Light mode: pale enamel card surfaces with sticker-border ink so text
+        // keeps high contrast against the light background.
+        if p.theme_mode == "light" {
+            let surface = mix_color(white, light_accent, 0.05);
+            let surface_tile = mix_color(white, light_accent, 0.14);
+            let surface_divider = mix_color(white, col_border, 0.24);
+            let line = mix_color(white, col_border, 0.72);
+            return Self {
+                surface,
+                surface_tile,
+                surface_divider,
+                line,
+                line_shadow: Color {
+                    a: 0.34,
+                    ..col_border
+                },
+                ring_white: white,
+                chip_fill: mix_color(deep, col_border, 0.45),
+                accent_mint: light_accent,
+                accent_cyan: primary,
+                accent_alt: tertiary,
+                ink: col_border,
+                ink_sub: Color { a: 0.70, ..col_border },
+                number_fill: mix_color(deep, col_border, 0.30),
+                on_accent: mix_color(deep, col_border, 0.35),
+                pink,
+                yellow,
+                coral,
+            };
+        }
+
+        // Darker mode: push all enamel surfaces toward pure black while keeping
+        // mint/cyan accents readable and the sticker ring brighter than the face.
+        if p.theme_mode == "darker" {
+            let surface = mix_color(deep, Color::BLACK, 0.40);
+            let surface_tile = mix_color(surface, primary_cont, 0.22);
+            let surface_divider = mix_color(surface, light_accent, 0.24);
+            return Self {
+                surface,
+                surface_tile,
+                surface_divider,
+                line: mix_color(col_border, Color::BLACK, 0.32),
+                line_shadow: mix_color(deep, Color::BLACK, 0.72),
+                ring_white: mix_color(surface, white, 0.48),
+                chip_fill: mix_color(deep, Color::BLACK, 0.50),
+                accent_mint: light_accent,
+                accent_cyan: primary,
+                accent_alt: tertiary,
+                ink: fg,
+                ink_sub: Color { a: 0.66, ..fg },
+                number_fill: mix_color(deep, Color::BLACK, 0.55),
+                on_accent: mix_color(deep, col_border, 0.30),
+                pink,
+                yellow,
+                coral,
+            };
+        }
+
+        // Default (dark) mode keeps the classic deep enamel recipe.
         let surface = mix_color(deep, primary_cont, 0.20);
         let surface_tile = mix_color(surface, primary_cont, 0.30);
         let surface_divider = mix_color(surface, light_accent, 0.28);
         let line_shadow = mix_color(deep, Color::BLACK, 0.48);
         let ring_white = mix_color(white, col_border, 0.04);
         let number_fill = mix_color(deep, Color::BLACK, 0.36);
-
-        // Mono preset: strip hardcoded accent colors down to their luminance.
-        let mono = p.theme_preset.eq_ignore_ascii_case("mono");
-        let desat = |col: Color| -> Color {
-            if !mono {
-                return col;
-            }
-            let lum = col.r * 0.30 + col.g * 0.59 + col.b * 0.11;
-            Color {
-                r: lum,
-                g: lum,
-                b: lum,
-                a: col.a,
-            }
-        };
 
         Self {
             surface,
@@ -1812,9 +1865,9 @@ impl LockPalette {
             ink_sub: Color { a: 0.68, ..fg },
             number_fill,
             on_accent: mix_color(deep, col_border, 0.35),
-            pink: desat(Color::from_rgb8(255, 146, 192)),
-            yellow: desat(Color::from_rgb8(255, 224, 102)),
-            coral: desat(Color::from_rgb8(244, 108, 138)),
+            pink,
+            yellow,
+            coral,
         }
     }
 }
@@ -2051,11 +2104,11 @@ fn lock_power_btn<'a>(
             text(glyph)
                 .font(MS_FONT)
                 .size(16)
-                .color(if armed { Color::WHITE } else { c.accent_mint }),
+                .color(if armed { c.on_accent } else { c.accent_mint }),
             text(label)
                 .font(BOLD_FONT)
                 .size(12)
-                .color(if armed { Color::WHITE } else { c.ink }),
+                .color(if armed { c.on_accent } else { c.ink }),
         ]
         .spacing(5)
         .align_y(Alignment::Center),

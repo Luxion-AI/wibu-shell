@@ -157,6 +157,9 @@ impl ScratchpadState {
     }
 
     pub fn save(&self) {
+        if cfg!(test) {
+            return;
+        }
         let Some(path) = stash_file_path() else {
             return;
         };

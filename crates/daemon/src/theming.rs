@@ -1231,7 +1231,13 @@ pub fn run_matugen_on(src: &str, scheme: &str, contrast: f32) -> Result<ThemePal
             .arg(&frame)
             .status()
             .map(|s| s.success())
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || std::process::Command::new("ffmpeg")
+                .args(["-y", "-loglevel", "error", "-i", src, "-frames:v", "1"])
+                .arg(&frame)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
         if ok && frame.is_file() {
             frame
         } else {
@@ -1260,7 +1266,7 @@ pub fn run_matugen_on(src: &str, scheme: &str, contrast: f32) -> Result<ThemePal
         .output()?;
     if out.status.success() && !out.stdout.is_empty() {
         let target = matugen_dir.join("colors.json");
-        let tmp = target.with_extension("tmp");
+        let tmp = matugen_dir.join(format!("colors.{}.tmp", std::process::id()));
         fs::write(&tmp, &out.stdout)?;
         fs::rename(tmp, target)?;
     }

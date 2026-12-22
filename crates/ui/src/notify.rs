@@ -353,7 +353,7 @@ impl NotifyUiState {
                 .style(move |_, st| button::Style {
                     background: Some(Background::Color(
                         if matches!(st, button::Status::Hovered) {
-                            Color::from_rgba(1.0, 1.0, 1.0, 0.14)
+                            Color { a: 0.14, ..c.ink }
                         } else {
                             Color::TRANSPARENT
                         },
@@ -530,7 +530,7 @@ pub fn view_notify_history<'a, M: Clone + 'a>(
         text(if dnd { "DND ON" } else { "DND" })
             .size(10.5)
             .font(BOLD_FONT)
-            .color(if dnd { Color::WHITE } else { c.ring_white })
+            .color(if dnd { c.on_accent } else { c.ring_white })
             .into(),
         Background::Color(if dnd { c.coral } else { c.chip_fill }),
         11.0,
@@ -829,11 +829,10 @@ pub fn view_notify_history<'a, M: Clone + 'a>(
             .align_x(Alignment::Start)
             .align_y(Alignment::Start);
 
-            // Tinted vertical accent rail isolating the stub icon from the ticket body.
-            let accent_rail = container(Space::new().width(3.0).height(HIST_H - 26.0))
+            // Tinted vertical accent rail inset clear of the rounded card corner & border.
+            let accent_bar = container(Space::new().width(3.0).height(HIST_H - 34.0))
                 .width(3.0)
-                .height(HIST_H - 26.0)
-                .center_y(HIST_H - 26.0)
+                .height(HIST_H - 34.0)
                 .style(move |_| container::Style {
                     background: Some(Background::Color(rail_col)),
                     border: Border {
@@ -846,14 +845,24 @@ pub fn view_notify_history<'a, M: Clone + 'a>(
                     },
                     ..Default::default()
                 });
+            let accent_slot = container(accent_bar)
+                .width(9.0)
+                .height(HIST_H - 6.0)
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 6.0,
+                })
+                .center_y(HIST_H - 6.0);
 
             let card = container(
                 stack![
                     sekai_glossy_tile(
-                        row![accent_rail, icon_slot, right_body]
+                        row![accent_slot, icon_slot, right_body]
                             .spacing(0)
                             .align_y(Alignment::Center)
-                            .height(HIST_H)
+                            .height(HIST_H - 6.0)
                             .into(),
                         [0, 0],
                         c,

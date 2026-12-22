@@ -49,8 +49,6 @@ struct OsColors {
 
 impl OsColors {
     fn from_state(palette: &ThemePalette, dark: bool) -> Self {
-        let p = hex_rgb(&palette.primary);
-        let t = hex_rgb(&palette.tertiary);
         let d = hex_rgb(&palette.deep);
         let s = hex_rgb(&palette.surface);
         let sh = hex_rgb(&palette.surface_high);
@@ -60,20 +58,21 @@ impl OsColors {
         themed.is_dark = dark;
         let skia = SkiaSekai::from_theme(&themed);
 
-        let accent = rgba(p.0, p.1, p.2, 255);
-        let accent2 = rgba(t.0, t.1, t.2, 255);
+        let from_tc = |tc: TextColor| Color::from_rgba8(tc.r(), tc.g(), tc.b(), tc.a());
+        let accent = skia.accent_mint;
+        let accent2 = skia.accent_alt;
         if dark {
             Self {
                 dark: true,
                 bg: mix_c(rgba(d.0, d.1, d.2, 255), rgba(8, 15, 16, 255), 0.55),
-                card: mix_c(rgba(s.0, s.1, s.2, 240), rgba(14, 27, 29, 240), 0.45),
+                card: skia.surface,
                 card_hi: mix_c(rgba(sh.0, sh.1, sh.2, 248), accent, 0.14),
-                border: rgba(255, 255, 255, 62),
-                ink: rgba(242, 250, 250, 255),
-                ink_sub: rgba(172, 200, 200, 236),
+                border: skia.surface_divider,
+                ink: from_tc(skia.ink_text),
+                ink_sub: from_tc(skia.ink_sub_text),
                 accent,
                 accent2,
-                on_accent: rgba(6, 28, 30, 255),
+                on_accent: from_tc(skia.on_accent_text),
                 coral: skia.coral,
                 yellow: skia.yellow,
                 green: skia.green,
@@ -83,15 +82,15 @@ impl OsColors {
         } else {
             Self {
                 dark: false,
-                bg: rgba(242, 247, 247, 255),
-                card: rgba(255, 255, 255, 246),
-                card_hi: mix_c(rgba(232, 244, 243, 255), accent, 0.22),
-                border: rgba(15, 58, 60, 56),
-                ink: rgba(12, 34, 36, 255),
-                ink_sub: rgba(68, 96, 98, 240),
-                accent: mix_c(accent, rgba(0, 118, 114, 255), 0.35),
-                accent2: mix_c(accent2, rgba(24, 96, 164, 255), 0.35),
-                on_accent: rgba(255, 255, 255, 255),
+                bg: mix_c(rgba(s.0, s.1, s.2, 255), rgba(242, 247, 247, 255), 0.65),
+                card: skia.surface,
+                card_hi: skia.surface_hover,
+                border: skia.surface_divider,
+                ink: from_tc(skia.ink_text),
+                ink_sub: from_tc(skia.ink_sub_text),
+                accent: skia.accent_cyan,
+                accent2: skia.accent_alt,
+                on_accent: from_tc(skia.on_accent_text),
                 coral: skia.coral,
                 yellow: skia.yellow,
                 green: skia.green,
@@ -1508,7 +1507,7 @@ fn draw_app_header(
             50.0,
             30.0,
             23.0,
-            rgba(244, 252, 252, 255),
+            c.skia.ring_white,
         );
         st.hits.push((br, bh));
         tx = 88.0;
@@ -2617,7 +2616,8 @@ fn draw_app_notes(st: &mut PocketPhoneState, pm: &mut Pixmap, c: OsColors) {
 // ---------------------------------------------------------------------------
 
 fn draw_section_lbl(st: &mut PocketPhoneState, pm: &mut Pixmap, txt: &str, x: f32, y: f32, c: OsColors) {
-    draw_text(&mut st.font_system, &mut st.swash_cache, pm, txt, x, y, WF - x - 30.0, 22.0, 13.5, true, Align::Left, c.ink_sub);
+    draw_diamond(pm, x + 5.0, y + 11.0, 4.5, c.skia.accent_mint, None);
+    draw_text(&mut st.font_system, &mut st.swash_cache, pm, txt, x + 16.0, y, WF - x - 46.0, 22.0, 13.5, true, Align::Left, c.ink_sub);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2632,16 +2632,16 @@ fn draw_toggle_card(
     hit: PocketHit,
 ) {
     let r = HitRect::new(34.0, y, WF - 68.0, 98.0);
-    fill_rounded_rect(pm, r.x, r.y, r.w, r.h, 22.0, c.card);
-    stroke_rounded_rect(pm, r.x, r.y, r.w, r.h, 22.0, 1.5, c.border);
-    draw_text(&mut st.font_system, &mut st.swash_cache, pm, title, r.x + 22.0, r.y + 20.0, 410.0, 28.0, 19.0, true, Align::Left, c.ink);
-    draw_text(&mut st.font_system, &mut st.swash_cache, pm, sub, r.x + 22.0, r.y + 54.0, 410.0, 24.0, 14.0, false, Align::Left, c.ink_sub);
-    // Toggle pill switch
-    let sx = r.x + r.w - 94.0;
+    draw_sekai_card(pm, r.x, r.y, r.w, r.h, 24.0, c.skia);
+    draw_text(&mut st.font_system, &mut st.swash_cache, pm, title, r.x + 22.0, r.y + 20.0, 404.0, 28.0, 19.0, true, Align::Left, c.ink);
+    draw_text(&mut st.font_system, &mut st.swash_cache, pm, sub, r.x + 22.0, r.y + 54.0, 404.0, 24.0, 14.0, false, Align::Left, c.ink_sub);
+    // Double-outlined SekaiPop enamel toggle switch
+    let sx = r.x + r.w - 96.0;
     let sy = r.y + 30.0;
-    fill_rounded_rect(pm, sx, sy, 70.0, 38.0, 19.0, if on { c.green } else { c.card_hi });
-    let kx = if on { sx + 50.0 } else { sx + 20.0 };
-    fill_circle(pm, kx, sy + 19.0, 14.0, rgba(255, 255, 255, 255));
+    draw_sekai_pill(pm, sx, sy, 72.0, 38.0, 19.0, on, st.hover_hit == hit, c.skia.green, c.skia);
+    let kx = if on { sx + 51.0 } else { sx + 21.0 };
+    fill_circle(pm, kx, sy + 19.0, 12.5, c.skia.ring_white);
+    stroke_circle(pm, kx, sy + 19.0, 12.5, 1.8, c.skia.line);
     st.hits.push((r, hit));
 }
 
@@ -2657,7 +2657,7 @@ fn draw_pill_btn(
     hit: PocketHit,
 ) {
     let hov = st.hover_hit == hit;
-    let fg = if active { c.on_accent } else { c.ink };
+    let fg = if active { c.on_accent } else { c.skia.ring_white };
     draw_sekai_pill(
         pm,
         r.x,

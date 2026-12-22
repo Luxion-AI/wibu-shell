@@ -20,7 +20,7 @@ use iced::widget::{
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Event, Length, Point, Rectangle,
-    Size, Vector,
+    Shadow, Size, Vector,
 };
 use image::RgbaImage;
 use std::io::Write;
@@ -681,7 +681,7 @@ impl ScreenshotState {
                     text("\u{e5d0}")
                         .font(MS_FONT)
                         .size(17.0)
-                        .color(c.ink)
+                        .color(c.ring_white)
                         .into(),
                     Background::Color(c.chip_fill),
                     13.0,
@@ -722,8 +722,38 @@ impl ScreenshotState {
                 (self.sel_y - bar_h - 14.0).max(12.0)
             };
 
-            let floating_bar = float(container(bar).width(Length::Shrink))
-                .translate(move |_, _| Vector::new(bar_x, bar_y));
+            let bar_tray = container(
+                container(bar)
+                    .padding([6, 8])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(Color { a: 0.94, ..c.surface })),
+                        border: Border {
+                            color: c.ring_white,
+                            width: 1.8,
+                            radius: 17.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+            )
+            .padding(2.0)
+            .width(Length::Shrink)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.line)),
+                border: Border {
+                    color: c.line,
+                    width: 1.2,
+                    radius: 19.0.into(),
+                },
+                shadow: Shadow {
+                    color: c.line_shadow,
+                    offset: Vector::new(0.0, 4.0),
+                    blur_radius: 0.0,
+                },
+                ..Default::default()
+            });
+
+            let floating_bar =
+                float(bar_tray).translate(move |_, _| Vector::new(bar_x, bar_y));
 
             stack![bg_layer, overlay_canvas, floating_bar]
                 .width(Length::Fill)
@@ -1162,7 +1192,11 @@ impl ShotPreviewState {
         .width(Length::Shrink);
 
         let copy_btn = container(sekai_pill_btn(
-            text("\u{e14d}").font(MS_FONT).size(16.0).color(c.ink).into(),
+            text("\u{e14d}")
+                .font(MS_FONT)
+                .size(16.0)
+                .color(c.ring_white)
+                .into(),
             Background::Color(c.chip_fill),
             12.0,
             [6, 9],
@@ -1175,7 +1209,7 @@ impl ShotPreviewState {
             text(if self.saved { "\u{e5ca}" } else { "\u{e161}" })
                 .font(MS_FONT)
                 .size(16.0)
-                .color(if self.saved { c.on_accent } else { c.ink })
+                .color(if self.saved { c.on_accent } else { c.ring_white })
                 .into(),
             if self.saved {
                 v_grad(mix_col(c.green, c.ring_white, 0.25), c.green)
@@ -1209,8 +1243,48 @@ impl ShotPreviewState {
         .spacing(6)
         .align_y(Alignment::Center);
 
-        let body = column![thumb_box, status_row, btn_row]
-            .spacing(8)
+        let rem = if self.hovered {
+            1.0
+        } else {
+            (self
+                .expires_at
+                .saturating_duration_since(Instant::now())
+                .as_secs_f32()
+                / PREVIEW_STAY.as_secs_f32())
+            .clamp(0.0, 1.0)
+        };
+        let fill_col = if self.hovered { c.yellow } else { c.accent_mint };
+        let fill_parts = (rem * 100.0).round().max(1.0) as u16;
+        let empty_parts = 100u16.saturating_sub(fill_parts);
+        let fill_bar = container(Space::new().width(Length::Fill).height(3.0))
+            .width(Length::FillPortion(fill_parts))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(fill_col)),
+                border: Border {
+                    radius: 2.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        let bar_inner = if empty_parts > 0 {
+            row![fill_bar, Space::new().width(Length::FillPortion(empty_parts))]
+        } else {
+            row![fill_bar]
+        };
+        let countdown_bar = container(bar_inner.width(Length::Fill).height(3.0))
+        .width(Length::Fill)
+        .height(3.0)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c.surface_hover)),
+            border: Border {
+                radius: 2.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+
+        let body = column![thumb_box, status_row, btn_row, countdown_bar]
+            .spacing(7)
             .width(Length::Fill);
 
         let card = sekai_card(body.into(), PREVIEW_CARD_W, 10, c);

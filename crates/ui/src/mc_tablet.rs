@@ -98,7 +98,11 @@ impl McTheme {
             sekai: s,
             rim: s.line,
             shadow: s.line_shadow,
-            deep: s.chip_fill,
+            deep: if p.theme_mode == "light" {
+                s.surface_hover
+            } else {
+                s.chip_fill
+            },
             surface: s.surface,
             surface_tile: s.surface_tile,
             surface_hover: s.surface_hover,
@@ -109,8 +113,16 @@ impl McTheme {
             ring: s.ring_white,
             ink: s.ink,
             ink_sub: s.ink_sub,
-            term_bg: mix(bg, deep, 0.34),
-            term_fg: s.ink,
+            term_bg: if p.theme_mode == "light" {
+                s.chip_fill
+            } else {
+                mix(bg, deep, 0.34)
+            },
+            term_fg: if p.theme_mode == "light" {
+                s.ring_white
+            } else {
+                s.ink
+            },
             ok: s.green,
             warn: s.yellow,
             danger: s.coral,
@@ -532,17 +544,17 @@ impl McTabletState {
         self.x_shift += (self.target_x_shift - self.x_shift) * lerp_k;
         self.tilt_y += (self.target_tilt_y - self.tilt_y) * lerp_k;
 
-        if self.target_side_x == 0.0 && self.side_x.abs() < 0.06 {
-            self.side_x = 0.0;
+        if (self.target_side_x - self.side_x).abs() <= 0.08 {
+            self.side_x = self.target_side_x;
         }
-        if self.target_side_y == 0.0 && self.side_y.abs() < 0.06 {
-            self.side_y = 0.0;
+        if (self.target_side_y - self.side_y).abs() <= 0.08 {
+            self.side_y = self.target_side_y;
         }
-        if self.target_x_shift == 0.0 && self.x_shift.abs() < 0.1 {
-            self.x_shift = 0.0;
+        if (self.target_x_shift - self.x_shift).abs() <= 0.1 {
+            self.x_shift = self.target_x_shift;
         }
-        if self.target_tilt_y == 0.0 && self.tilt_y.abs() < 0.1 {
-            self.tilt_y = 0.0;
+        if (self.target_tilt_y - self.tilt_y).abs() <= 0.1 {
+            self.tilt_y = self.target_tilt_y;
         }
 
         let after = (self.side_x, self.side_y, self.x_shift, self.tilt_y);
@@ -3037,7 +3049,9 @@ impl<'a, M> canvas::Program<M> for SparklineCanvas<'a> {
             }
             let step = w / ((MAX_HIST - 1) as f32);
             let offset = (MAX_HIST - data.len()) as f32 * step;
-            let path = Path::new(|b| {
+            let bot_y = 8.0 + (h - 16.0);
+            let mut last_pt = Point::ORIGIN;
+            let line_path = Path::new(|b| {
                 for (i, v) in data.iter().enumerate() {
                     let x = offset + (i as f32) * step;
                     let y = 8.0 + (h - 16.0) * (1.0 - v.clamp(0.0, 1.0));
@@ -3046,12 +3060,47 @@ impl<'a, M> canvas::Program<M> for SparklineCanvas<'a> {
                     } else {
                         b.line_to(Point::new(x, y));
                     }
+                    last_pt = Point::new(x, y);
                 }
             });
-            frame.stroke(&path, Stroke::default().with_color(col).with_width(2.4));
+            let area_path = Path::new(|b| {
+                for (i, v) in data.iter().enumerate() {
+                    let x = offset + (i as f32) * step;
+                    let y = 8.0 + (h - 16.0) * (1.0 - v.clamp(0.0, 1.0));
+                    if i == 0 {
+                        b.move_to(Point::new(x, bot_y));
+                        b.line_to(Point::new(x, y));
+                    } else {
+                        b.line_to(Point::new(x, y));
+                    }
+                }
+                b.line_to(Point::new(last_pt.x, bot_y));
+                b.close();
+            });
+            let fill = canvas::Gradient::Linear(
+                canvas::gradient::Linear::new(Point::new(0.0, 8.0), Point::new(0.0, bot_y))
+                    .add_stop(0.0, Color { a: 0.28, ..col })
+                    .add_stop(1.0, Color { a: 0.02, ..col }),
+            );
+            frame.fill(&area_path, fill);
+            frame.stroke(&line_path, Stroke::default().with_color(col).with_width(2.4));
+            // Crisp live endpoint marker
+            frame.fill(&Path::circle(last_pt, 4.6), Color::WHITE);
+            frame.fill(&Path::circle(last_pt, 3.0), col);
         };
         draw_series(&mut frame, self.ram, self.ram_col);
         draw_series(&mut frame, self.cpu, self.cpu_col);
+        for (pct, label) in [(0.0_f32, "100%"), (0.5, "50%"), (1.0, "0%")] {
+            let y = 8.0 + (h - 16.0) * pct;
+            frame.fill_text(canvas::Text {
+                content: label.into(),
+                position: Point::new(4.0, (y - 6.0).max(0.0)),
+                color: Color { a: 0.65, ..self.grid_col },
+                size: 8.5.into(),
+                font: MED_FONT,
+                ..Default::default()
+            });
+        }
         vec![frame.into_geometry()]
     }
 }

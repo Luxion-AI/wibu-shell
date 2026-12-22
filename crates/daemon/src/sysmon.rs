@@ -300,15 +300,45 @@ fn read_proc_entry(
     })
 }
 
+fn seed_proc_times() -> HashMap<u32, u64> {
+    let mut map = HashMap::new();
+    let Ok(rd) = fs::read_dir("/proc") else {
+        return map;
+    };
+    for ent in rd.flatten() {
+        let Ok(pid) = ent.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let Some(rparen) = stat.rfind(')') else {
+            continue;
+        };
+        let Some(fields_str) = stat.get(rparen + 2..) else {
+            continue;
+        };
+        let fields: Vec<&str> = fields_str.split_whitespace().collect();
+        if fields.len() >= 13
+            && let (Ok(utime), Ok(stime)) = (fields[11].parse::<u64>(), fields[12].parse::<u64>())
+        {
+            map.insert(pid, utime.saturating_add(stime));
+        }
+    }
+    map
+}
+
 pub fn gather_snapshot(store: &mut SysMonStore) -> SysMonitorSnapshot {
-    // First poll ever: seed the baseline from /proc/stat, pause briefly, then re-read
-    // once so the opening System Monitor snapshot shows real CPU% instead of 0.0%.
+    // First poll ever: seed both /proc/stat AND per-process CPU times, pause briefly,
+    // then re-read so the opening System Monitor shows real CPU% on both totals & rows.
     let stat_raw = if store.prev_total.0 == 0 {
         let seed_raw = fs::read_to_string("/proc/stat").unwrap_or_default();
         let (seed_total, seed_cores) = parse_proc_stat(&seed_raw);
+        let seed_procs = seed_proc_times();
         std::thread::sleep(Duration::from_millis(60));
         store.prev_total = seed_total;
         store.prev_cores = seed_cores;
+        store.prev_procs = seed_procs;
         fs::read_to_string("/proc/stat").unwrap_or_default()
     } else {
         fs::read_to_string("/proc/stat").unwrap_or_default()
@@ -346,8 +376,34 @@ pub fn gather_snapshot(store: &mut SysMonStore) -> SysMonitorSnapshot {
         store.last_gpu_poll = Some(Instant::now());
     }
 
+fn os_page_size() -> u64 {
+    if let Ok(bytes) = fs::read("/proc/self/auxv") {
+        let step = std::mem::size_of::<usize>() * 2;
+        for chunk in bytes.chunks_exact(step) {
+            let half = step / 2;
+            let key = if half == 8 {
+                u64::from_ne_bytes(chunk[0..8].try_into().unwrap_or([0; 8]))
+            } else {
+                u32::from_ne_bytes(chunk[0..4].try_into().unwrap_or([0; 4])) as u64
+            };
+            if key == 6 {
+                // AT_PAGESZ
+                let val = if half == 8 {
+                    u64::from_ne_bytes(chunk[8..16].try_into().unwrap_or([0; 8]))
+                } else {
+                    u32::from_ne_bytes(chunk[4..8].try_into().unwrap_or([0; 4])) as u64
+                };
+                if val > 0 {
+                    return val;
+                }
+            }
+        }
+    }
+    4096
+}
+
     let my_uid = current_uid();
-    let page_bytes = 4096u64;
+    let page_bytes = os_page_size();
     let num_cpus = cur_cores.len().max(1) as f32;
     let mut next_procs = HashMap::new();
     let mut procs = Vec::new();

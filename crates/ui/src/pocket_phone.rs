@@ -993,7 +993,6 @@ impl PocketPhoneState {
             || self.pending_reply.is_some()
             || self.island.is_some()
             || (self.screen == PocketScreen::App(PocketApp::Snake) && self.snake.playing)
-            || self.active_call.is_some()
     }
 
     pub fn step_animations(&mut self, now: Instant, data: PocketData<'_>) -> (bool, bool) {

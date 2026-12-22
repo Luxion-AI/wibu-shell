@@ -9,7 +9,7 @@
 use crate::anim::{ease_in_cubic, ease_out_back};
 use crate::sekai::{
     BOLD_FONT, MED_FONT, MS_FONT, SekaiPalette, mix_col, sekai_card, sekai_chip_pill,
-    sekai_diamond, sekai_pill_btn, sekai_plate, sticker_text,
+    sekai_diamond, sekai_keycap, sekai_pill_btn, sekai_plate, sticker_text,
 };
 use crate::theme::hex_color;
 use iced::widget::{
@@ -28,32 +28,7 @@ use wibu_proto::{ClipboardItem, ClipboardSnapshot, ThemePalette};
 pub const CLIP_SEARCH_ID: &str = "wibu-clip-search-input";
 const OPEN_SECS: f32 = 0.28;
 const CLOSE_SECS: f32 = 0.20;
-const CARD_W: f32 = 540.0;
-
-/// Tactile bevelled keyboard keycap (hard bottom shadow, crisp hairline border).
-fn keycap<'a>(label: &'static str, c: SekaiPalette) -> Element<'a, ClipStudioMsg> {
-    container(text(label).font(BOLD_FONT).size(9.2).color(c.ink))
-        .padding([2, 6])
-        .style(move |_| container::Style {
-            background: Some(Background::Color(mix_col(
-                c.chip_fill,
-                c.ring_white,
-                0.10,
-            ))),
-            border: Border {
-                color: c.line,
-                width: 1.3,
-                radius: 6.0.into(),
-            },
-            shadow: Shadow {
-                color: c.line_shadow,
-                offset: Vector::new(0.0, 2.0),
-                blur_radius: 0.0,
-            },
-            ..Default::default()
-        })
-        .into()
-}
+const CARD_W: f32 = 560.0;
 
 /// Crisp accented pill badge for transient status feedback (Copied! / Pinned! / ...).
 fn status_pill<'a>(label: &'a str, accent: Color, c: SekaiPalette) -> Element<'a, ClipStudioMsg> {
@@ -318,16 +293,18 @@ impl ClipboardStudioState {
             .width(34.0)
         };
 
+        // Fixed width so the label never truncates when toggling AUTO-PASTE/COPY.
         let paste_pill = container(sekai_pill_btn(
             row![
                 text(if self.auto_paste { "\u{e14f}" } else { "\u{e14d}" })
                     .font(MS_FONT)
                     .size(13.5)
-                    .color(if self.auto_paste { c.on_accent } else { c.ink }),
-                text(if self.auto_paste { "PASTE" } else { "COPY" })
+                    .color(if self.auto_paste { c.on_accent } else { c.ring_white }),
+                text(if self.auto_paste { "AUTO-PASTE" } else { "COPY ONLY" })
                     .font(BOLD_FONT)
                     .size(10.0)
-                    .color(if self.auto_paste { c.on_accent } else { c.ink }),
+                    .wrapping(text::Wrapping::None)
+                    .color(if self.auto_paste { c.on_accent } else { c.ring_white }),
             ]
             .spacing(4)
             .align_y(Alignment::Center)
@@ -342,10 +319,10 @@ impl ClipboardStudioState {
             c,
             ClipStudioMsg::ToggleAutoPaste,
         ))
-        .width(Length::Shrink);
+        .width(128.0);
 
         let clear_btn: Element<'a, ClipStudioMsg> = if confirm_clear {
-            sekai_pill_btn(
+            container(sekai_pill_btn(
                 text("WIPE?")
                     .font(BOLD_FONT)
                     .size(10.0)
@@ -356,7 +333,9 @@ impl ClipboardStudioState {
                 [5, 9],
                 c,
                 ClipStudioMsg::ClearUnpinnedClick,
-            )
+            ))
+            .width(56.0)
+            .into()
         } else {
             icon_btn("\u{e16c}", c.chip_fill, c.coral, ClipStudioMsg::ClearUnpinnedClick).into()
         };
@@ -423,7 +402,7 @@ impl ClipboardStudioState {
 
         // Search input row (auto-focused on open)
         let search_input = text_input(
-            "Cari riwayat teks, URL, kode, #warna...",
+            "Search text, URL, code, #colors...",
             &self.query,
         )
         .id(WidgetId::new(CLIP_SEARCH_ID))
@@ -448,7 +427,7 @@ impl ClipboardStudioState {
                     radius: 12.0.into(),
                 },
                 icon: c.accent_mint,
-                placeholder: c.ink_sub,
+                placeholder: c.ring_white,
                 value: c.ink,
                 selection: Color {
                     a: 0.35,
@@ -541,13 +520,13 @@ impl ClipboardStudioState {
         let mut footer = row![
             sekai_diamond(6.0, c.accent_cyan, Color::TRANSPARENT),
             row![
-                row![keycap("Enter", c), text("Paste").font(MED_FONT).size(10.0).color(c.ink_sub),].spacing(4).align_y(Alignment::Center),
+                row![sekai_keycap("Enter", c), text("Paste").font(MED_FONT).size(10.0).color(c.ink_sub),].spacing(4).align_y(Alignment::Center),
                 text("·").font(MED_FONT).size(10.0).color(c.surface_divider),
-                row![keycap("↑↓", c), text("Pilih").font(MED_FONT).size(10.0).color(c.ink_sub),].spacing(4).align_y(Alignment::Center),
+                row![sekai_keycap("↑↓", c), text("Move").font(MED_FONT).size(10.0).color(c.ink_sub),].spacing(4).align_y(Alignment::Center),
                 text("·").font(MED_FONT).size(10.0).color(c.surface_divider),
-                row![keycap("Ctrl+P", c), text("Pin").font(MED_FONT).size(10.0).color(c.ink_sub),].spacing(4).align_y(Alignment::Center),
+                row![sekai_keycap("Ctrl+P", c), text("Pin").font(MED_FONT).size(10.0).color(c.ink_sub),].spacing(4).align_y(Alignment::Center),
                 text("·").font(MED_FONT).size(10.0).color(c.surface_divider),
-                row![keycap("Esc", c), text("Tutup").font(MED_FONT).size(10.0).color(c.ink_sub),].spacing(4).align_y(Alignment::Center),
+                row![sekai_keycap("Esc", c), text("Close").font(MED_FONT).size(10.0).color(c.ink_sub),].spacing(4).align_y(Alignment::Center),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -561,7 +540,7 @@ impl ClipboardStudioState {
                 footer = footer.push(status_pill(hint, c.accent_mint, c));
             }
             None => {
-                footer = footer.push(keycap("Mod+V", c));
+                footer = footer.push(sekai_keycap("Mod+V", c));
             }
         }
 
@@ -599,13 +578,13 @@ impl ClipboardStudioState {
         let items = self.filtered_items();
         if items.is_empty() {
             let empty_msg = if !self.query.trim().is_empty() {
-                "Tidak ada entri clipboard yang cocok dengan pencarian."
+                "No clipboard entries match your search."
             } else if self.filter == ClipFilter::Pinned {
-                "Belum ada item yang di-pin. Tekan ikon pin atau Ctrl+P pada item."
+                "No pinned items yet. Use the pin icon or Ctrl+P on an entry."
             } else if self.filter == ClipFilter::Images {
-                "Belum ada gambar di riwayat clipboard."
+                "No images in your clipboard history yet."
             } else {
-                "Riwayat clipboard kosong. Coba copy teks atau screenshot!"
+                "Clipboard history is empty. Copy some text or a screenshot!"
             };
             return container(
                 column![
@@ -776,7 +755,7 @@ impl ClipboardStudioState {
                 }
             }
 
-            let preview_str = trim_preview(&item.preview, 46);
+            let preview_str = trim_preview(&item.preview, 56);
             let main_btn = button(
                 row![
                     leading,
@@ -803,7 +782,7 @@ impl ClipboardStudioState {
                 .align_y(Alignment::Center),
             )
             .width(Length::Fill)
-            .padding([7, 10])
+            .padding([5, 9])
             .on_press(ClipStudioMsg::ActivateItem {
                 id: item.id.clone(),
                 force_copy_only: false,
@@ -859,7 +838,7 @@ impl ClipboardStudioState {
             );
             let del_btn = mini_action_btn(
                 "\u{e5cd}",
-                c.coral,
+                c.ring_white,
                 c.chip_fill,
                 c,
                 ClipStudioMsg::DeleteItem(item.id.clone()),
@@ -893,10 +872,45 @@ impl ClipboardStudioState {
 
         scrollable(list_col)
             .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::hidden(),
+                scrollable::Scrollbar::new()
+                    .width(4.0)
+                    .margin(1.0)
+                    .scroller_width(4.0),
             ))
             .height(376.0)
             .width(Length::Fill)
+            .style(move |_, _| scrollable::Style {
+                container: container::Style {
+                    border: Border {
+                        radius: 8.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                vertical_rail: scrollable::Rail {
+                    background: Some(Background::Color(c.surface_tile)),
+                    border: Border::default().rounded(3.0),
+                    scroller: scrollable::Scroller {
+                        background: Background::Color(c.accent_mint),
+                        border: Border::default().rounded(3.0),
+                    },
+                },
+                horizontal_rail: scrollable::Rail {
+                    background: Some(Background::Color(c.surface_tile)),
+                    border: Border::default().rounded(3.0),
+                    scroller: scrollable::Scroller {
+                        background: Background::Color(c.accent_mint),
+                        border: Border::default().rounded(3.0),
+                    },
+                },
+                gap: None,
+                auto_scroll: scrollable::AutoScroll {
+                    background: Background::Color(c.surface),
+                    border: Border::default(),
+                    shadow: iced::Shadow::default(),
+                    icon: c.ink,
+                },
+            })
             .into()
     }
 
@@ -904,7 +918,7 @@ impl ClipboardStudioState {
         let mut kao_col = column![
             row![
                 sekai_diamond(7.0, c.pink, Color::TRANSPARENT),
-                text("QUICK KAOMOJI & SYMBOLS (1-KLIK PASTE)")
+                text("QUICK KAOMOJI & SYMBOLS (ONE-CLICK PASTE)")
                     .font(BOLD_FONT)
                     .size(10.0)
                     .color(c.ink_sub),
@@ -947,10 +961,11 @@ impl ClipboardStudioState {
             kao_col = kao_col.push(r);
         }
 
+        // Tighter height keeps the bottom border safely inside the 376px tab.
         let editor = text_editor(&self.scratch_content)
-            .placeholder("Quick Scratchpad — catatan, perintah, link, todo (otomatis tersimpan)...")
+            .placeholder("Quick Scratchpad — notes, commands, links, todos (auto-saved)...")
             .on_action(ClipStudioMsg::ScratchAction)
-            .height(166.0)
+            .height(148.0)
             .padding(10)
             .style(move |_, status| {
                 let focused = matches!(status, text_editor::Status::Focused { .. });
@@ -961,7 +976,7 @@ impl ClipboardStudioState {
                         width: if focused { 1.8 } else { 1.2 },
                         radius: 12.0.into(),
                     },
-                    placeholder: c.ink_sub,
+                    placeholder: c.ring_white,
                     value: c.ink,
                     selection: Color {
                         a: 0.35,

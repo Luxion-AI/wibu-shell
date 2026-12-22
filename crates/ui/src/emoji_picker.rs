@@ -1260,7 +1260,11 @@ impl EmojiPickerState {
                     .spacing(6)
                     .align_y(Alignment::Center),
                     sticker_text(
-                        self.cat.label().to_string(),
+                        if self.query.trim().is_empty() {
+                            self.cat.label().to_string()
+                        } else {
+                            "Search".to_string()
+                        },
                         22.0,
                         180.0,
                         32.0,
@@ -1287,12 +1291,17 @@ impl EmojiPickerState {
         );
 
         let search = text_input(
-            "Cari emoji / kaomoji (misal: ngakak, love, miku, fire, shrug, check)...",
+            "Search emoji / kaomoji (e.g. laugh, love, miku, fire, shrug)...",
             &self.query,
         )
         .id(EMOJI_SEARCH_ID)
         .on_input(EmojiMsg::QueryChanged)
-        .padding([7, 12])
+        .padding(iced::Padding {
+            top: 7.0,
+            right: 32.0,
+            bottom: 7.0,
+            left: 12.0,
+        })
         .size(12.0)
         .style(move |_, _| text_input::Style {
             background: Background::Color(c.surface_tile),
@@ -1309,6 +1318,21 @@ impl EmojiPickerState {
                 ..c.accent_cyan
             },
         });
+        let search = stack![
+            search,
+            container(
+                float(
+                    text("\u{e8b6}")
+                        .font(MS_FONT)
+                        .size(15.0)
+                        .color(c.accent_mint),
+                )
+                .translate(|_, _| Vector::new(-8.0, -1.0))
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::End),
+        ];
 
         let mut cats = row![].spacing(5).width(Length::Fill);
         for cat in EmojiCat::ALL {
@@ -1349,26 +1373,39 @@ impl EmojiPickerState {
 
         let grid_el: Element<'a, EmojiMsg> = if items.is_empty() {
             container(
-                text("Tidak ada emoji atau kaomoji yang cocok.")
+                text("No emoji or kaomoji match your search.")
                     .font(MED_FONT)
                     .size(12.0)
                     .color(c.ink_sub),
             )
             .width(Length::Fill)
-            .height(280.0)
+            .height(284.0)
             .center_x(Length::Fill)
-            .center_y(280.0)
+            .center_y(284.0)
             .into()
         } else {
             // Tile builder shared by both layout modes.
             let tile_of = |glyph: String, name: String, is_k: bool| -> Element<'a, EmojiMsg> {
                 let inner: Element<'a, EmojiMsg> = if is_k {
-                    column![
-                        text(glyph.clone()).font(BOLD_FONT).size(13.0).color(c.ink),
-                        text(name).font(MED_FONT).size(9.0).color(c.ink_sub),
-                    ]
-                    .spacing(2)
-                    .align_x(Alignment::Center)
+                    container(
+                        column![
+                            text(glyph.clone())
+                                .font(BOLD_FONT)
+                                .size(13.0)
+                                .color(c.ink)
+                                .wrapping(text::Wrapping::None),
+                            text(name)
+                                .font(MED_FONT)
+                                .size(9.0)
+                                .color(c.ink_sub)
+                                .wrapping(text::Wrapping::None),
+                        ]
+                        .spacing(2)
+                        .align_x(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .center_x(Length::Fill)
+                    .clip(true)
                     .into()
                 } else {
                     text(glyph.clone())
@@ -1392,21 +1429,24 @@ impl EmojiPickerState {
                     let hov = matches!(st, button::Status::Hovered);
                     button::Style {
                         background: Some(Background::Color(if hov {
-                            mix_col(c.surface_hover, c.accent_mint, 0.28)
+                            mix_col(c.surface_hover, c.accent_cyan, 0.22)
                         } else {
-                            c.surface_hover
+                            // Recessed enamel slot: slightly darker than the card.
+                            c.surface_tile
                         })),
                         border: Border {
-                            color: if hov {
-                                c.accent_mint
-                            } else {
-                                Color {
-                                    a: 0.30,
-                                    ..c.surface_divider
-                                }
-                            },
-                            width: if hov { 1.4 } else { 1.0 },
+                            color: if hov { c.accent_cyan } else { c.line },
+                            width: if hov { 1.8 } else { 1.0 },
                             radius: 11.0.into(),
+                        },
+                        shadow: if hov {
+                            iced::Shadow {
+                                color: c.line_shadow,
+                                offset: Vector::new(0.0, 2.0),
+                                blur_radius: 7.0,
+                            }
+                        } else {
+                            iced::Shadow::default()
                         },
                         ..Default::default()
                     }
@@ -1445,7 +1485,7 @@ impl EmojiPickerState {
                 col.push(r)
             };
 
-            let mut col = if kaomoji_items.is_empty() || emoji_items.is_empty() {
+            let col = if kaomoji_items.is_empty() || emoji_items.is_empty() {
                 // Pure-emoji or pure-kaomoji sets keep the classic single grid.
                 let cols = if kaomoji_items.is_empty() { 8 } else { 3 };
                 for chunk in items.chunks(cols) {
@@ -1466,33 +1506,16 @@ impl EmojiPickerState {
                 col
             };
 
-            // Compact footer pill inside the scroll area balances short lists.
-            if items.len() < 48 {
-                let pill = container(
-                    text(format!("{} items · click to insert", items.len()))
-                        .font(MED_FONT)
-                        .size(9.5)
-                        .color(c.ink_sub),
-                )
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(c.surface_tile)),
-                    border: Border {
-                        color: c.surface_divider,
-                        width: 1.0,
-                        radius: 10.0.into(),
-                    },
-                    ..Default::default()
-                });
-                col = col
-                    .push(Space::new().width(Length::Fill).height(2))
-                    .push(container(pill).width(Length::Shrink).center_x(Length::Fill));
-            }
-
+            // Slim themed scrollbar: short grids fit fully (4 rows) without
+            // clipping halfway across the last row; tall grids scroll smoothly.
             scrollable(col)
                 .direction(scrollable::Direction::Vertical(
-                    scrollable::Scrollbar::hidden(),
+                    scrollable::Scrollbar::new()
+                        .width(4.0)
+                        .scroller_width(4.0)
+                        .margin(3.0),
                 ))
-                .height(292.0)
+                .height(284.0)
                 .width(Length::Fill)
                 .into()
         };
@@ -1500,12 +1523,13 @@ impl EmojiPickerState {
         let footer = row![
             sekai_diamond(6.0, c.accent_mint, Color::TRANSPARENT),
             text(format!(
-                "{} item · Klik untuk {} · Mod+. · Esc: Tutup",
+                "{} item{} · Click to {} · Mod+. · Esc closes",
                 items.len(),
+                if items.len() == 1 { "" } else { "s" },
                 if self.auto_paste {
-                    "langsung tempel (Ctrl+V)"
+                    "insert + auto-paste"
                 } else {
-                    "salin ke clipboard"
+                    "copy"
                 }
             ))
             .font(MED_FONT)
