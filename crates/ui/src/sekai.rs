@@ -1770,7 +1770,7 @@ impl<M> canvas::Program<M> for ToastBgCanvas {
 /// (`hub_screen.rs`, `power_screen.rs`) so they match the Iced `SekaiPlate` / `Pill` system 1:1.
 pub mod skia {
     use crate::phone_screen::{draw_text_into, fill_rounded_rect, stroke_rounded_rect};
-    use crate::theme::hex_rgb;
+    use super::SekaiPalette;
     use cosmic_text::{Align, Color as TextColor, FontSystem, SwashCache};
     use tiny_skia::{
         Color, FillRule, GradientStop, LinearGradient, Mask, Paint, PathBuilder, Pixmap, Point,
@@ -1830,138 +1830,40 @@ pub mod skia {
 
     impl SkiaSekai {
         pub fn from_theme(p: &ThemePalette) -> Self {
-            let deep = rgb(hex_rgb(&p.deep), 255);
-            let col_border = rgb(hex_rgb(&p.sticker_border), 255);
-            let primary = rgb(hex_rgb(&p.primary), 255);
-            let primary_cont = rgb(hex_rgb(&p.primary_cont), 255);
-            let light_accent = rgb(hex_rgb(&p.light_accent), 255);
-            let tertiary = rgb(hex_rgb(&p.tertiary), 255);
-            let fg = rgb(hex_rgb(&p.fg), 255);
-            let white = Color::WHITE;
-            let is_mono = p.theme_preset.eq_ignore_ascii_case("mono");
-            let mode = p.theme_mode.as_str();
-
-            let (pink, yellow, green, coral, lavender) = if is_mono {
-                (
-                    Color::from_rgba8(218, 218, 218, 255),
-                    Color::from_rgba8(232, 232, 232, 255),
-                    Color::from_rgba8(192, 192, 192, 255),
-                    Color::from_rgba8(178, 178, 178, 255),
-                    Color::from_rgba8(204, 204, 204, 255),
-                )
-            } else {
-                (
-                    Color::from_rgba8(255, 146, 192, 255),
-                    Color::from_rgba8(255, 224, 102, 255),
-                    rgb(hex_rgb(&p.green), 255),
-                    Color::from_rgba8(244, 108, 138, 255),
-                    Color::from_rgba8(184, 160, 232, 255),
+            let s = SekaiPalette::from_theme(p);
+            let to_skia = |c: iced::Color| {
+                Color::from_rgba(c.r, c.g, c.b, c.a).unwrap_or(Color::BLACK)
+            };
+            let to_tc = |c: iced::Color| {
+                TextColor::rgba(
+                    (c.r * 255.0).round() as u8,
+                    (c.g * 255.0).round() as u8,
+                    (c.b * 255.0).round() as u8,
+                    (c.a * 255.0).round() as u8,
                 )
             };
-
-            if mode == "light" {
-                let surface = mix(white, light_accent, 0.05);
-                let surface_hover = mix(white, col_border, 0.09);
-                let surface_tile = mix(white, light_accent, 0.14);
-                let surface_divider = mix(white, col_border, 0.24);
-                let line = mix(white, col_border, 0.72);
-                let line_shadow = Color::from_rgba(col_border.red(), col_border.green(), col_border.blue(), 0.34).unwrap_or(col_border);
-                let number_fill = mix(deep, col_border, 0.30);
-                let ink_sub = Color::from_rgba(col_border.red(), col_border.green(), col_border.blue(), 0.70).unwrap_or(col_border);
-                return Self {
-                    surface,
-                    surface_hover,
-                    surface_tile,
-                    surface_divider,
-                    line,
-                    line_shadow,
-                    ring_white: white,
-                    chip_fill: mix(deep, col_border, 0.45),
-                    accent_mint: light_accent,
-                    accent_cyan: primary,
-                    accent_alt: tertiary,
-                    pink,
-                    yellow,
-                    green,
-                    coral,
-                    lavender,
-                    ink_text: to_text(col_border),
-                    ink_sub_text: to_text(ink_sub),
-                    on_accent_text: to_text(mix(deep, col_border, 0.35)),
-                    number_fill_text: to_text(number_fill),
-                    line_text: to_text(col_border),
-                    white_text: TextColor::rgba(255, 255, 255, 255),
-                };
-            }
-
-            if mode == "darker" {
-                let surface = mix(deep, Color::BLACK, 0.40);
-                let surface_hover = mix(surface, primary_cont, 0.30);
-                let surface_tile = mix(surface, primary_cont, 0.22);
-                let surface_divider = mix(surface, light_accent, 0.24);
-                let line = mix(col_border, Color::BLACK, 0.32);
-                let line_shadow = mix(deep, Color::BLACK, 0.72);
-                let ring_white = mix(surface, white, 0.48);
-                let number_fill = mix(deep, Color::BLACK, 0.55);
-                let ink_sub = Color::from_rgba(fg.red(), fg.green(), fg.blue(), 0.66).unwrap_or(fg);
-                return Self {
-                    surface,
-                    surface_hover,
-                    surface_tile,
-                    surface_divider,
-                    line,
-                    line_shadow,
-                    ring_white,
-                    chip_fill: mix(deep, Color::BLACK, 0.50),
-                    accent_mint: light_accent,
-                    accent_cyan: primary,
-                    accent_alt: tertiary,
-                    pink,
-                    yellow,
-                    green,
-                    coral,
-                    lavender,
-                    ink_text: to_text(fg),
-                    ink_sub_text: to_text(ink_sub),
-                    on_accent_text: to_text(mix(deep, col_border, 0.30)),
-                    number_fill_text: to_text(number_fill),
-                    line_text: to_text(col_border),
-                    white_text: TextColor::rgba(255, 255, 255, 255),
-                };
-            }
-
-            let surface = mix(deep, primary_cont, 0.20);
-            let surface_hover = mix(surface, primary_cont, 0.42);
-            let surface_tile = mix(surface, primary_cont, 0.30);
-            let surface_divider = mix(surface, light_accent, 0.30);
-            let line_shadow = mix(deep, Color::BLACK, 0.50);
-            let ring_white = mix(white, col_border, 0.04);
-            let chip_fill = mix(deep, col_border, 0.46);
-            let on_accent = mix(deep, col_border, 0.35);
-            let number_fill = mix(deep, Color::BLACK, 0.38);
-
             Self {
-                surface,
-                surface_hover,
-                surface_tile,
-                surface_divider,
-                line: col_border,
-                line_shadow,
-                ring_white,
-                chip_fill,
-                accent_mint: light_accent,
-                accent_cyan: primary,
-                accent_alt: tertiary,
-                pink,
-                yellow,
-                green,
-                coral,
-                lavender,
-                ink_text: to_text(fg),
-                ink_sub_text: to_text(Color::from_rgba(fg.red(), fg.green(), fg.blue(), 0.70).unwrap_or(fg)),
-                on_accent_text: to_text(on_accent),
-                number_fill_text: to_text(number_fill),
-                line_text: to_text(col_border),
+                surface: to_skia(s.surface),
+                surface_hover: to_skia(s.surface_hover),
+                surface_tile: to_skia(s.surface_tile),
+                surface_divider: to_skia(s.surface_divider),
+                line: to_skia(s.line),
+                line_shadow: to_skia(s.line_shadow),
+                ring_white: to_skia(s.ring_white),
+                chip_fill: to_skia(s.chip_fill),
+                accent_mint: to_skia(s.accent_mint),
+                accent_cyan: to_skia(s.accent_cyan),
+                accent_alt: to_skia(s.accent_alt),
+                pink: to_skia(s.pink),
+                yellow: to_skia(s.yellow),
+                green: to_skia(s.green),
+                coral: to_skia(s.coral),
+                lavender: to_skia(s.lavender),
+                ink_text: to_tc(s.ink),
+                ink_sub_text: to_tc(s.ink_sub),
+                on_accent_text: to_tc(s.on_accent),
+                number_fill_text: to_tc(s.number_fill),
+                line_text: to_tc(s.line),
                 white_text: TextColor::rgba(255, 255, 255, 255),
             }
         }

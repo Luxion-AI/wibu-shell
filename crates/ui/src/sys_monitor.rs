@@ -229,17 +229,19 @@ impl SysMonitorState {
 
         let uptime_h = s.uptime_secs / 3600;
         let uptime_m = (s.uptime_secs % 3600) / 60;
-        let up_pill = sekai_chip_pill(
-            text(format!("UP {uptime_h}j {uptime_m:02}m"))
+        let up_pill = container(sekai_chip_pill(
+            text(format!("UP {uptime_h}h {uptime_m:02}m"))
                 .font(BOLD_FONT)
-                .size(9.4)
+                .size(9.6)
+                .wrapping(text::Wrapping::None)
                 .color(c.ring_white)
                 .into(),
             Background::Color(c.chip_fill),
             10.0,
-            [3, 10],
+            [4, 12],
             c,
-        );
+        ))
+        .width(Length::Shrink);
 
         let header = sekai_plate(
             row![

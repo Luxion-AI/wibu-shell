@@ -1461,19 +1461,47 @@ impl LockApp {
         ];
 
         let keycap = |ch: char, col: Color| {
+            let top = mix_color(col, c.ring_white, 0.28);
+            let sheen = container(Space::new().width(Length::Fill).height(3.0))
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color { a: 0.45, ..c.ring_white })),
+                    border: Border {
+                        radius: 2.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
             container(
                 container(
-                    text(ch.to_string())
-                        .font(BOLD_FONT)
-                        .size(64)
-                        .color(c.on_accent),
+                    column![
+                        container(sheen).padding([0, 14]),
+                        container(
+                            text(ch.to_string())
+                                .font(BOLD_FONT)
+                                .size(64)
+                                .color(c.on_accent),
+                        )
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center),
+                    ]
+                    .padding(iced::Padding {
+                        top: 6.0,
+                        right: 0.0,
+                        bottom: 4.0,
+                        left: 0.0,
+                    }),
                 )
                 .width(96)
                 .height(114)
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center)
                 .style(move |_| container::Style {
-                    background: Some(Background::Color(col)),
+                    background: Some(Background::Gradient(Gradient::Linear(
+                        iced::gradient::Linear::new(Radians(std::f32::consts::PI))
+                            .add_stop(0.0, top)
+                            .add_stop(1.0, col),
+                    ))),
                     border: Border {
                         color: c.ring_white,
                         width: 2.6,
@@ -1516,17 +1544,39 @@ impl LockApp {
         .spacing(12)
         .align_y(Alignment::Center);
 
-        // 3 framed wallpaper accent strips (Calendar Poster editorial aesthetic)
+        // 3 staggered editorial triptych wallpaper strips (Calendar Poster aesthetic)
         let mut strips = row![].spacing(14).align_y(Alignment::Center);
-        for strip_col in [c.accent_mint, c.accent_cyan, c.accent_alt] {
+        for (idx, (strip_col, strip_h)) in [
+            (c.accent_mint, 166.0_f32),
+            (c.accent_cyan, 206.0_f32),
+            (c.accent_alt, 166.0_f32),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let img_el: Element<'_, Message> = if let Some(h) = &self.wallpaper {
-                image(h.clone())
+                let raw = image(h.clone())
                     .width(126)
-                    .height(190)
-                    .content_fit(ContentFit::Cover)
-                    .into()
+                    .height(strip_h)
+                    .content_fit(ContentFit::Cover);
+                let tint = container(Space::new().width(126).height(strip_h)).style(move |_| {
+                    container::Style {
+                        background: Some(Background::Color(Color {
+                            a: if idx == 1 { 0.06 } else { 0.18 },
+                            ..strip_col
+                        })),
+                        ..Default::default()
+                    }
+                });
+                let sheen = container(Space::new().width(126).height(3.0)).style(move |_| {
+                    container::Style {
+                        background: Some(Background::Color(Color { a: 0.45, ..c.ring_white })),
+                        ..Default::default()
+                    }
+                });
+                stack![raw, tint, sheen].into()
             } else {
-                container(Space::new().width(126).height(190))
+                container(Space::new().width(126).height(strip_h))
                     .style(move |_| container::Style {
                         background: Some(Background::Color(mix_color(c.surface, strip_col, 0.35))),
                         ..Default::default()
@@ -1536,11 +1586,11 @@ impl LockApp {
             let frame_strip = container(
                 container(img_el)
                     .width(126)
-                    .height(190)
+                    .height(strip_h)
                     .clip(true)
                     .style(move |_| container::Style {
                         border: Border {
-                            color: c.ring_white,
+                            color: if idx == 1 { c.ring_white } else { mix_color(c.ring_white, strip_col, 0.45) },
                             width: 2.2,
                             radius: 16.0.into(),
                         },
@@ -1605,28 +1655,50 @@ impl LockApp {
             .rsplit_once('-')
             .and_then(|(_, d)| d.parse::<u32>().ok())
             .unwrap_or(cal_today);
-        let mut cal_col = column![
+        let month_hdr = container(
             row![
-                diamond_badge(8.0, c.accent_mint, c.line),
+                diamond_badge(8.0, c.on_accent, Color::TRANSPARENT),
                 text(month_lbl.to_ascii_uppercase())
                     .font(BOLD_FONT)
                     .size(13)
-                    .color(c.ink),
+                    .color(c.on_accent),
             ]
             .spacing(7)
             .align_y(Alignment::Center),
-        ]
-        .spacing(8);
+        )
+        .width(Length::Fill)
+        .padding([7, 12])
+        .style(move |_| container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(
+                iced::gradient::Linear::new(Radians(std::f32::consts::PI))
+                    .add_stop(0.0, c.accent_mint)
+                    .add_stop(1.0, c.accent_cyan),
+            ))),
+            border: Border {
+                color: c.line,
+                width: 1.6,
+                radius: 12.0.into(),
+            },
+            ..Default::default()
+        });
+
+        let mut cal_col = column![month_hdr].spacing(8);
 
         let mut hdr = row![].spacing(4);
-        for d_lbl in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
+        for (wi, d_lbl) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].into_iter().enumerate() {
+            let wd_col = match wi {
+                5 => c.accent_alt,
+                6 => c.coral,
+                _ => c.ink_sub,
+            };
             hdr = hdr.push(
-                container(text(d_lbl).font(BOLD_FONT).size(10.5).color(c.ink_sub))
+                container(text(d_lbl).font(BOLD_FONT).size(10.5).color(wd_col))
                     .width(34)
                     .align_x(Alignment::Center),
             );
         }
         cal_col = cal_col.push(hdr);
+        cal_col = cal_col.push(dotted_rule(c.surface_divider));
 
         let mut cells: Vec<Option<u32>> = vec![None; first_wd];
         for day in 1..=days_in_month {
