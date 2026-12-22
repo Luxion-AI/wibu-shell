@@ -1149,6 +1149,11 @@ impl WibuUiDaemon {
             palette: &self.palette,
             laptop: &self.laptop,
             extras: &self.extras,
+            sysctl: &self.sysctl,
+            audio: &self.audio,
+            notifs: &self.notify.snapshot,
+            shell_cfg: &self.shell_cfg,
+            niri: &self.niri,
         });
     }
 
@@ -1165,6 +1170,340 @@ impl WibuUiDaemon {
             PocketAction::MediaToggle => self.handle_view_action(ViewAction::MediaToggle),
             PocketAction::MediaPrev => self.handle_view_action(ViewAction::MediaPrev),
             PocketAction::MediaNext => self.handle_view_action(ViewAction::MediaNext),
+            PocketAction::SetWifi(enabled) => {
+                self.sysctl.wifi_enabled = enabled;
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::sysctl_rpc_task(Request::WifiSetEnabled { enabled })
+            }
+            PocketAction::WifiScan => Self::sysctl_rpc_task(Request::WifiScan),
+            PocketAction::WifiConnect(ssid) => {
+                self.sysctl.wifi_ssid = ssid.clone();
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::sysctl_rpc_task(Request::WifiConnect {
+                    ssid,
+                    password: None,
+                })
+            }
+            PocketAction::WifiDisconnect => {
+                self.sysctl.wifi_ssid.clear();
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::sysctl_rpc_task(Request::WifiDisconnect)
+            }
+            PocketAction::SetBt(enabled) => {
+                self.sysctl.bt_enabled = enabled;
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::sysctl_rpc_task(Request::BtSetEnabled { enabled })
+            }
+            PocketAction::BtScan(enabled) => {
+                self.sysctl.bt_scanning = enabled;
+                if enabled {
+                    self.sysctl.bt_enabled = true;
+                }
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::sysctl_rpc_task(Request::BtScan { enabled })
+            }
+            PocketAction::BtToggleDevice { mac, connect } => {
+                if let Some(d) = self.sysctl.bt_devices.iter_mut().find(|d| d.mac == mac) {
+                    d.connected = connect;
+                }
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::sysctl_rpc_task(Request::BtToggleDevice { mac, connect })
+            }
+            PocketAction::SetAirplane(enabled) => {
+                self.sysctl.airplane_on = enabled;
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::sysctl_rpc_task(Request::AirplaneSet { enabled })
+            }
+            PocketAction::SetNightLight(enabled) => {
+                let temp = if self.sysctl.night_light_temp >= 6500
+                    || self.sysctl.night_light_temp == 0
+                {
+                    4200
+                } else {
+                    self.sysctl.night_light_temp
+                };
+                self.sysctl.night_light_on = enabled;
+                self.sysctl.night_light_temp = temp;
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::sysctl_rpc_task(Request::NightLightSet {
+                    enabled,
+                    temp_k: temp,
+                })
+            }
+            PocketAction::SetCaffeine(enabled) => {
+                self.sysctl.caffeine_on = enabled;
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::sysctl_rpc_task(Request::CaffeineSet { enabled })
+            }
+            PocketAction::SetBrightness(pct) => {
+                self.laptop.backlight.percent = i64::from(pct);
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Task::perform(
+                    async move {
+                        let _ = rpc(&Request::LaptopSetBrightness { percent: pct });
+                        fetch_all_sync()
+                    },
+                    |(p, l, n)| DaemonMsg::DataLoaded(p, l, n),
+                )
+            }
+            PocketAction::SetVolume(pct) => {
+                self.extras.volume_pct = pct;
+                self.extras.volume_muted = pct == 0;
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                let pct_str = format!("{pct}%");
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let _ = Command::new("wpctl")
+                                .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &pct_str])
+                                .status();
+                            gather_extras()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::ExtrasLoaded,
+                )
+            }
+            PocketAction::ToggleMute => {
+                self.extras.volume_muted = !self.extras.volume_muted;
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(|| {
+                            let _ = Command::new("wpctl")
+                                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+                                .status();
+                            gather_extras()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    DaemonMsg::ExtrasLoaded,
+                )
+            }
+            PocketAction::ToggleMicMute => {
+                let t = self.handle_view_action(ViewAction::ToggleMic);
+                self.audio.source_muted = self.extras.mic_muted;
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                t
+            }
+            PocketAction::SetPowerMode(mode) => {
+                let t = self.handle_view_action(ViewAction::SetPowerMode(mode));
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                t
+            }
+            PocketAction::SetFanMode(mode) => {
+                let t = self.handle_view_action(ViewAction::SetFanMode(mode));
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                t
+            }
+            PocketAction::ToggleFnLock => {
+                let t = self.handle_view_action(ViewAction::ToggleFnLock);
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                t
+            }
+            PocketAction::ToggleDnd => self.handle_view_action(ViewAction::NotifyToggleDnd),
+            PocketAction::DismissNotif(id) => {
+                self.handle_view_action(ViewAction::NotifyDismiss(id))
+            }
+            PocketAction::ClearNotifs => self.handle_view_action(ViewAction::NotifyClear),
+            PocketAction::SetThemeMode(mode) => {
+                let mut cfg = self.shell_cfg.clone();
+                cfg.theme_mode = mode.clone();
+                self.apply_shell_config(cfg.clone());
+                let preset = self.shell_cfg.theme_preset.clone();
+                let custom_colors = if preset == "custom" {
+                    Some(self.shell_cfg.custom_palette.clone())
+                } else {
+                    None
+                };
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Task::batch([
+                    Self::save_config_task(cfg),
+                    Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                match rpc(&Request::ThemeSetPreset {
+                                    preset,
+                                    mode,
+                                    custom_colors,
+                                }) {
+                                    Ok(Response::ThemePalette(p)) => Some(p),
+                                    _ => None,
+                                }
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        },
+                        |opt| match opt {
+                            Some(p) => DaemonMsg::ThemeLoaded(p),
+                            None => DaemonMsg::Noop,
+                        },
+                    ),
+                ])
+            }
+            PocketAction::SetBarStyle(style) => {
+                let mut cfg = self.shell_cfg.clone();
+                cfg.bar_style = style;
+                self.apply_shell_config(cfg.clone());
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::save_config_task(cfg)
+            }
+            PocketAction::SetDockPosition(pos) => {
+                let mut cfg = self.shell_cfg.clone();
+                cfg.dock_position = pos;
+                let moved = self.apply_shell_config(cfg.clone());
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                let save = Self::save_config_task(cfg);
+                if moved {
+                    Task::batch([save, self.reposition_dock_surface()])
+                } else {
+                    save
+                }
+            }
+            PocketAction::ToggleAutoBar => {
+                let mut cfg = self.shell_cfg.clone();
+                cfg.auto_show_bar = !cfg.auto_show_bar;
+                self.apply_shell_config(cfg.clone());
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::save_config_task(cfg)
+            }
+            PocketAction::ToggleAutoDock => {
+                let mut cfg = self.shell_cfg.clone();
+                cfg.auto_show_dock = !cfg.auto_show_dock;
+                self.apply_shell_config(cfg.clone());
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::save_config_task(cfg)
+            }
+            PocketAction::ToggleClock24h => {
+                let mut cfg = self.shell_cfg.clone();
+                cfg.clock_24h = !cfg.clock_24h;
+                self.apply_shell_config(cfg.clone());
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::save_config_task(cfg)
+            }
+            PocketAction::ToggleClockSec => {
+                let mut cfg = self.shell_cfg.clone();
+                cfg.clock_seconds = !cfg.clock_seconds;
+                self.apply_shell_config(cfg.clone());
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::save_config_task(cfg)
+            }
+            PocketAction::SetLockStyle(style) => {
+                let mut cfg = self.shell_cfg.clone();
+                cfg.lock_style = style;
+                self.apply_shell_config(cfg.clone());
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::save_config_task(cfg)
+            }
+            PocketAction::ToggleDesktopWidgets => {
+                let mut cfg = self.shell_cfg.clone();
+                cfg.desktop_widgets_enabled = !cfg.desktop_widgets_enabled;
+                self.apply_shell_config(cfg.clone());
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Task::batch([
+                    Self::save_config_task(cfg),
+                    self.sync_desktop_widgets_surface(),
+                ])
+            }
+            PocketAction::ToggleUpdatesAur => {
+                let mut cfg = self.shell_cfg.clone();
+                cfg.updates_check_aur = !cfg.updates_check_aur;
+                self.apply_shell_config(cfg.clone());
+                if self.pocket_vis {
+                    self.redraw_pocket();
+                }
+                Self::save_config_task(cfg)
+            }
+            PocketAction::TakeScreenshot => {
+                let hide = self.hide_pocket();
+                let trigger = Task::perform(
+                    async {
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                    },
+                    |()| {
+                        DaemonMsg::IpcRequest(Request::UiShow {
+                            panel: "screenshot".into(),
+                            title: None,
+                            value: None,
+                        })
+                    },
+                );
+                Task::batch([hide, trigger])
+            }
+            PocketAction::OpenPanel(panel) => self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                panel: panel.into(),
+                title: None,
+                value: None,
+            })),
+            PocketAction::ReloadNiri => Task::perform(
+                async {
+                    let _ = tokio::task::spawn_blocking(|| {
+                        let _ = Command::new("niri")
+                            .args(["msg", "action", "load-config-file"])
+                            .status();
+                    })
+                    .await;
+                },
+                |()| DaemonMsg::Noop,
+            ),
+            PocketAction::LockDesktop => {
+                let hide = self.hide_pocket();
+                run_power_action(crate::PowerAction::Lock);
+                hide
+            }
         }
     }
 
@@ -2651,6 +2990,11 @@ impl WibuUiDaemon {
                     palette: &self.palette,
                     laptop: &self.laptop,
                     extras: &self.extras,
+                    sysctl: &self.sysctl,
+                    audio: &self.audio,
+                    notifs: &self.notify.snapshot,
+                    shell_cfg: &self.shell_cfg,
+                    niri: &self.niri,
                 },
             );
             if changed {
@@ -3065,7 +3409,55 @@ impl WibuUiDaemon {
                                     self.pocket.shade_open = false;
                                     self.pocket.screen = PocketScreen::Recents;
                                 }
-                                "settings" => self.pocket.open_app(PocketApp::Settings),
+                                "settings" => {
+                                    self.pocket.open_app(PocketApp::Settings);
+                                    self.pocket.settings_page =
+                                        crate::pocket_phone::SettingsPage::Main;
+                                }
+                                "settings:net" | "settings:network" => {
+                                    self.pocket.open_app(PocketApp::Settings);
+                                    self.pocket.settings_page =
+                                        crate::pocket_phone::SettingsPage::Network;
+                                }
+                                "settings:bt" | "settings:bluetooth" => {
+                                    self.pocket.open_app(PocketApp::Settings);
+                                    self.pocket.settings_page =
+                                        crate::pocket_phone::SettingsPage::Bluetooth;
+                                }
+                                "settings:sound" => {
+                                    self.pocket.open_app(PocketApp::Settings);
+                                    self.pocket.settings_page =
+                                        crate::pocket_phone::SettingsPage::Sound;
+                                }
+                                "settings:display" => {
+                                    self.pocket.open_app(PocketApp::Settings);
+                                    self.pocket.settings_page =
+                                        crate::pocket_phone::SettingsPage::Display;
+                                }
+                                "settings:shell" => {
+                                    self.pocket.open_app(PocketApp::Settings);
+                                    self.pocket.settings_page =
+                                        crate::pocket_phone::SettingsPage::Shell;
+                                }
+                                "settings:battery" => {
+                                    self.pocket.open_app(PocketApp::Settings);
+                                    self.pocket.settings_page =
+                                        crate::pocket_phone::SettingsPage::Battery;
+                                }
+                                "settings:storage" => {
+                                    self.pocket.open_app(PocketApp::Settings);
+                                    self.pocket.real_sys =
+                                        crate::pocket_phone::gather_real_sys_stats();
+                                    self.pocket.settings_page =
+                                        crate::pocket_phone::SettingsPage::Storage;
+                                }
+                                "settings:about" => {
+                                    self.pocket.open_app(PocketApp::Settings);
+                                    self.pocket.real_sys =
+                                        crate::pocket_phone::gather_real_sys_stats();
+                                    self.pocket.settings_page =
+                                        crate::pocket_phone::SettingsPage::About;
+                                }
                                 "chat" => self.pocket.open_app(PocketApp::Chat),
                                 "dialer" => self.pocket.open_app(PocketApp::Dialer),
                                 "gram" => self.pocket.open_app(PocketApp::SekaiGram),
@@ -3097,6 +3489,11 @@ impl WibuUiDaemon {
                                 palette: &self.palette,
                                 laptop: &self.laptop,
                                 extras: &self.extras,
+                                sysctl: &self.sysctl,
+                                audio: &self.audio,
+                                notifs: &self.notify.snapshot,
+                                shell_cfg: &self.shell_cfg,
+                                niri: &self.niri,
                             },
                             false,
                         );
@@ -3112,7 +3509,17 @@ impl WibuUiDaemon {
                             false,
                         );
                         self.pocket_id = Some(id);
-                        Task::batch([close_others, scrim, show, fetch_all_task(), self.refresh_extras_task()])
+                        Task::batch([
+                            close_others,
+                            scrim,
+                            show,
+                            fetch_all_task(),
+                            self.refresh_extras_task(),
+                            Self::fetch_sysctl_task(),
+                            Self::fetch_audio_task(),
+                            Self::fetch_notifications_task(),
+                            Self::fetch_config_task(),
+                        ])
                     }
                     "mc" | "mctablet" | "tablet" => {
                         if self.mc_vis {
@@ -3690,6 +4097,13 @@ impl WibuUiDaemon {
                 let mut tasks = Vec::new();
                 if self.apply_shell_config(cfg) {
                     tasks.push(self.reposition_dock_surface());
+                }
+                if self.pocket_vis {
+                    if self.pocket.is_transitioning() {
+                        self.pocket_dirty = true;
+                    } else {
+                        self.redraw_pocket();
+                    }
                 }
                 tasks.push(self.sync_desktop_widgets_surface());
                 Task::batch(tasks)
@@ -5541,6 +5955,13 @@ impl WibuUiDaemon {
             }
             DaemonMsg::NotificationsLoaded(snap) => {
                 let has_toasts = self.notify.sync_snapshot(snap, &self.launcher.apps);
+                if self.pocket_vis {
+                    if self.pocket.is_transitioning() {
+                        self.pocket_dirty = true;
+                    } else {
+                        self.redraw_pocket();
+                    }
+                }
                 if has_toasts {
                     let h = self.notify.used_height();
                     self.notify_region_h = h;
@@ -5886,6 +6307,13 @@ impl WibuUiDaemon {
                         self.redraw_hub();
                     }
                 }
+                if self.pocket_vis {
+                    if self.pocket.is_transitioning() {
+                        self.pocket_dirty = true;
+                    } else {
+                        self.redraw_pocket();
+                    }
+                }
                 Task::none()
             }
             DaemonMsg::SysControlLoaded(s) => {
@@ -5896,6 +6324,13 @@ impl WibuUiDaemon {
                         self.hub_dirty = true;
                     } else {
                         self.redraw_hub();
+                    }
+                }
+                if self.pocket_vis {
+                    if self.pocket.is_transitioning() {
+                        self.pocket_dirty = true;
+                    } else {
+                        self.redraw_pocket();
                     }
                 }
                 Task::none()
@@ -6138,6 +6573,11 @@ impl WibuUiDaemon {
                     palette: &self.palette,
                     laptop: &self.laptop,
                     extras: &self.extras,
+                    sysctl: &self.sysctl,
+                    audio: &self.audio,
+                    notifs: &self.notify.snapshot,
+                    shell_cfg: &self.shell_cfg,
+                    niri: &self.niri,
                 };
                 match ev {
                     PhoneUiEvent::HoverFace(face) => {
@@ -6742,6 +7182,11 @@ impl WibuUiDaemon {
                                 palette: &self.palette,
                                 laptop: &self.laptop,
                                 extras: &self.extras,
+                                sysctl: &self.sysctl,
+                                audio: &self.audio,
+                                notifs: &self.notify.snapshot,
+                                shell_cfg: &self.shell_cfg,
+                                niri: &self.niri,
                             },
                         );
                         return self.handle_pocket_action(act);

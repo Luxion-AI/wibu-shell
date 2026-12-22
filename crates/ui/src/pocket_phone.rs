@@ -24,7 +24,10 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use wibu_proto::{LaptopStatus, ThemePalette};
+use wibu_proto::{
+    AudioSnapshot, LaptopStatus, NiriSnapshot, NotificationSnapshot, ShellConfig,
+    SystemControlSnapshot, ThemePalette,
+};
 
 pub const POCKET_SZ: (u32, u32) = (740, 840);
 pub const POCKET_DEFAULT_YAW: f32 = -33.0;
@@ -55,13 +58,201 @@ impl HitRect {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PocketAction {
     None,
     ClosePhone,
+    // Real Media
     MediaToggle,
     MediaPrev,
     MediaNext,
+    // Real Hardware & Quick Shade Controls
+    SetWifi(bool),
+    WifiScan,
+    WifiConnect(String),
+    WifiDisconnect,
+    SetBt(bool),
+    BtScan(bool),
+    BtToggleDevice { mac: String, connect: bool },
+    SetAirplane(bool),
+    SetNightLight(bool),
+    SetCaffeine(bool),
+    SetBrightness(u8),
+    SetVolume(u8),
+    ToggleMute,
+    ToggleMicMute,
+    SetPowerMode(String),
+    SetFanMode(String),
+    ToggleFnLock,
+    // Real Desktop Notifications
+    ToggleDnd,
+    DismissNotif(u32),
+    ClearNotifs,
+    // Real Wibu-Shell Settings
+    SetThemeMode(String),
+    SetBarStyle(String),
+    SetDockPosition(String),
+    ToggleAutoBar,
+    ToggleAutoDock,
+    ToggleClock24h,
+    ToggleClockSec,
+    SetLockStyle(String),
+    ToggleDesktopWidgets,
+    ToggleUpdatesAur,
+    // Real Utilities & Panels
+    TakeScreenshot,
+    OpenPanel(&'static str),
+    ReloadNiri,
+    LockDesktop,
+}
+
+#[derive(Debug, Clone)]
+pub struct RealSysStats {
+    pub user: String,
+    pub hostname: String,
+    pub kernel: String,
+    pub cpu_model: String,
+    pub disk_used_gb: f32,
+    pub disk_total_gb: f32,
+    pub mem_used_gb: f32,
+    pub mem_total_gb: f32,
+    pub cache_mb: f32,
+}
+
+impl Default for RealSysStats {
+    fn default() -> Self {
+        Self {
+            user: "user".into(),
+            hostname: "linux".into(),
+            kernel: String::new(),
+            cpu_model: String::new(),
+            disk_used_gb: 0.0,
+            disk_total_gb: 0.0,
+            mem_used_gb: 0.0,
+            mem_total_gb: 0.0,
+            cache_mb: 0.0,
+        }
+    }
+}
+
+pub fn gather_real_sys_stats() -> RealSysStats {
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_else(|_| "user".into());
+    let hostname = std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "cachyos".into());
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let cpu_model = std::fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|raw| {
+            raw.lines()
+                .find(|l| l.starts_with("model name"))
+                .and_then(|l| l.split_once(':'))
+                .map(|(_, v)| v.trim().to_string())
+        })
+        .unwrap_or_default();
+
+    let (disk_used_gb, disk_total_gb) = std::process::Command::new("df")
+        .args(["-B1", "--output=used,size", "/"])
+        .output()
+        .ok()
+        .and_then(|o| {
+            let s = String::from_utf8_lossy(&o.stdout);
+            let line = s.lines().nth(1)?;
+            let mut it = line.split_whitespace();
+            let used = it.next()?.parse::<f64>().ok()?;
+            let total = it.next()?.parse::<f64>().ok()?;
+            Some((
+                (used / 1_073_741_824.0) as f32,
+                (total / 1_073_741_824.0) as f32,
+            ))
+        })
+        .unwrap_or((0.0, 0.0));
+
+    let (mut mem_total_kb, mut mem_avail_kb) = (0f64, 0f64);
+    if let Ok(raw) = std::fs::read_to_string("/proc/meminfo") {
+        for line in raw.lines() {
+            if let Some(rest) = line.strip_prefix("MemTotal:") {
+                mem_total_kb = rest.split_whitespace().next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                mem_avail_kb = rest.split_whitespace().next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            }
+        }
+    }
+    let mem_total_gb = (mem_total_kb / 1_048_576.0) as f32;
+    let mem_used_gb = ((mem_total_kb - mem_avail_kb).max(0.0) / 1_048_576.0) as f32;
+
+    let cache_dir = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
+        .join("wibu-shell");
+    let mut cache_bytes = 0u64;
+    let mut stack = vec![cache_dir];
+    let mut seen = 0usize;
+    while let Some(dir) = stack.pop() {
+        if seen > 400 {
+            break;
+        }
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for ent in rd.flatten() {
+                seen += 1;
+                let p = ent.path();
+                if let Ok(md) = ent.metadata() {
+                    if md.is_dir() {
+                        stack.push(p);
+                    } else {
+                        cache_bytes = cache_bytes.saturating_add(md.len());
+                    }
+                }
+            }
+        }
+    }
+
+    RealSysStats {
+        user,
+        hostname,
+        kernel,
+        cpu_model,
+        disk_used_gb,
+        disk_total_gb,
+        mem_used_gb,
+        mem_total_gb,
+        cache_mb: (cache_bytes as f32) / (1024.0 * 1024.0),
+    }
+}
+
+#[cfg(not(test))]
+pub fn clean_real_temp_cache() -> f32 {
+    let cache_dir = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
+        .join("wibu-shell");
+    let mut freed = 0u64;
+    let video_frame = cache_dir.join("video-frame.png");
+    if let Ok(md) = std::fs::metadata(&video_frame)
+        && std::fs::remove_file(&video_frame).is_ok()
+    {
+        freed = freed.saturating_add(md.len());
+    }
+    let thumbs = cache_dir.join("thumbs");
+    if let Ok(rd) = std::fs::read_dir(thumbs) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if let Ok(md) = ent.metadata()
+                && md.is_file()
+                && std::fs::remove_file(&p).is_ok()
+            {
+                freed = freed.saturating_add(md.len());
+            }
+        }
+    }
+    (freed as f32) / (1024.0 * 1024.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,8 +297,8 @@ pub enum PhonePosePreset {
 impl PhonePosePreset {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::RightTilt => "Miring Kanan",
-            Self::LeftTilt => "Miring Kiri",
+            Self::RightTilt => "Right Tilt",
+            Self::LeftTilt => "Left Tilt",
             Self::Flat => "Flat 2D",
         }
     }
@@ -143,9 +334,9 @@ pub enum PhonePosition {
 impl PhonePosition {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Left => "Kiri",
-            Self::Center => "Tengah",
-            Self::Right => "Kanan",
+            Self::Left => "Left",
+            Self::Center => "Center",
+            Self::Right => "Right",
         }
     }
 }
@@ -227,10 +418,13 @@ impl PocketApp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsPage {
     Main,
-    Display,
     Network,
-    Storage,
+    Bluetooth,
+    Sound,
+    Display,
+    Shell,
     Battery,
+    Storage,
     About,
 }
 
@@ -419,14 +613,6 @@ pub struct StoreAppItem {
     pub size_lbl: String,
     pub rating: String,
     pub installed: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct FakeNotif {
-    pub app: PocketApp,
-    pub title: String,
-    pub body: String,
-    pub time: String,
 }
 
 #[derive(Debug, Clone)]
@@ -693,18 +879,20 @@ pub enum PocketHit {
     RecentsFocus(PocketApp),
     RecentsClose(PocketApp),
     RecentsClearAll,
-    // Quick shade
+    // Quick shade (real hardware controls!)
     ShadeClose,
     ShadeToggleWifi,
-    ShadeToggleData,
     ShadeToggleBt,
-    ShadeToggleFlashlight,
     ShadeToggleAirplane,
-    ShadeToggleDark,
+    ShadeToggleNightLight,
+    ShadeToggleDnd,
+    ShadeToggleCaffeine,
     ShadeBrightness(u8),
-    ShadeNotif(usize),
+    ShadeVolume(u8),
+    ShadeToggleMute,
+    ShadeNotifDismiss(u32),
     ShadeClearNotifs,
-    // Settings
+    // Settings (complete real settings + 3D phone prefs!)
     SettingsOpen(SettingsPage),
     SettingsWallpaper(PhoneWallpaper),
     SettingsPose(PhonePosePreset),
@@ -714,6 +902,32 @@ pub enum PocketHit {
     SettingsCarrier(usize),
     SettingsCleanCache,
     SettingsAboutTap,
+    RealWifiScan,
+    RealWifiConnect(String),
+    RealWifiDisconnect,
+    RealBtScan,
+    RealBtToggleDev(String, bool),
+    RealSoundVol(u8),
+    RealSoundMute,
+    RealSoundMicMute,
+    RealPowerMode(String),
+    RealFanMode(String),
+    RealToggleFnLock,
+    RealCfgThemeMode(String),
+    RealCfgBarStyle(String),
+    RealCfgDockPos(String),
+    RealCfgToggleAutoBar,
+    RealCfgToggleAutoDock,
+    RealCfgToggleClock24h,
+    RealCfgToggleClockSec,
+    RealCfgLockStyle(String),
+    RealCfgToggleWidgets,
+    RealCfgToggleAur,
+    RealOpenPanel(&'static str),
+    RealTakeShot,
+    RealReloadNiri,
+    RealLockDesktop,
+    RealRefreshStorage,
     // Chat
     ChatOpenThread(usize),
     ChatBackList,
@@ -757,6 +971,11 @@ pub struct PocketData<'a> {
     pub palette: &'a ThemePalette,
     pub laptop: &'a LaptopStatus,
     pub extras: &'a DesktopExtras,
+    pub sysctl: &'a SystemControlSnapshot,
+    pub audio: &'a AudioSnapshot,
+    pub notifs: &'a NotificationSnapshot,
+    pub shell_cfg: &'a ShellConfig,
+    pub niri: &'a NiriSnapshot,
 }
 
 pub struct PocketPhoneState {
@@ -771,7 +990,7 @@ pub struct PocketPhoneState {
     pub shade_progress: f32,
     pub flashlight_on: bool,
     pub island: Option<IslandBanner>,
-    pub notifs: Vec<FakeNotif>,
+    pub real_sys: RealSysStats,
     // Chat state
     pub active_chat: Option<usize>,
     pub chat_input: String,
@@ -827,26 +1046,6 @@ impl PocketPhoneState {
         }
         let base_pose = persist.pose_preset.pose();
         let store_items = default_store_apps(&persist.installed_store_ids);
-        let notifs = vec![
-            FakeNotif {
-                app: PocketApp::Chat,
-                title: "Ibuki".into(),
-                body: "HP barunya miring ke kanan nih, udah coba Gacha belum?".into(),
-                time: "Baru saja".into(),
-            },
-            FakeNotif {
-                app: PocketApp::Chat,
-                title: "Grup Niri Ricing".into(),
-                body: "Rico: gila 58 MB PSS doang native Rust 144Hz!".into(),
-                time: "5m lalu".into(),
-            },
-            FakeNotif {
-                app: PocketApp::Store,
-                title: "WibuStore".into(),
-                body: "Update tersedia: Download 64GB RAM v2.5".into(),
-                time: "12m lalu".into(),
-            },
-        ];
         let seed = Instant::now().elapsed().as_nanos() as u64 ^ 0x517cc1b727220a95;
         Self {
             font_system: init_font_system(),
@@ -860,7 +1059,7 @@ impl PocketPhoneState {
             shade_progress: 0.0,
             flashlight_on: false,
             island: None,
-            notifs,
+            real_sys: RealSysStats::default(),
             active_chat: None,
             chat_input: String::new(),
             pending_reply: None,
@@ -927,6 +1126,10 @@ impl PocketPhoneState {
         self.shade_progress = 0.0;
         self.hover_hit = PocketHit::None;
         self.ussd_modal = None;
+        #[cfg(not(test))]
+        {
+            self.real_sys = gather_real_sys_stats();
+        }
         if self.persist.lock_screen_enabled {
             self.screen = PocketScreen::Locked;
         } else if self.screen == PocketScreen::Locked {
@@ -1099,7 +1302,7 @@ impl PocketPhoneState {
                     th.messages.push(ChatBubble {
                         from_me: false,
                         text: pend.reply_text.clone(),
-                        time: t_lbl.clone(),
+                        time: t_lbl,
                     });
                     if self.screen != PocketScreen::App(PocketApp::Chat)
                         || self.active_chat != Some(pend.thread_idx)
@@ -1107,16 +1310,6 @@ impl PocketPhoneState {
                         th.unread = th.unread.saturating_add(1);
                     }
                     let sender = th.name.clone();
-                    self.notifs.insert(
-                        0,
-                        FakeNotif {
-                            app: PocketApp::Chat,
-                            title: sender.clone(),
-                            body: pend.reply_text.clone(),
-                            time: t_lbl,
-                        },
-                    );
-                    self.notifs.truncate(6);
                     self.show_island("\u{e0b7}", sender, pend.reply_text, 0);
                     save_persist(&self.persist);
                     need_screen_redraw = true;
@@ -1293,12 +1486,12 @@ impl PocketPhoneState {
             }
             return PocketAction::None;
         }
-        let act = self.apply_hit(hit);
+        let act = self.apply_hit(hit, data);
         self.redraw(data);
         act
     }
 
-    fn apply_hit(&mut self, hit: PocketHit) -> PocketAction {
+    fn apply_hit(&mut self, hit: PocketHit, data: PocketData<'_>) -> PocketAction {
         match hit {
             PocketHit::None => {}
             PocketHit::StatusBar => {
@@ -1308,7 +1501,7 @@ impl PocketPhoneState {
             }
             PocketHit::Unlock => {
                 self.screen = PocketScreen::Home;
-                self.show_island("\u{e898}", "WibuOS Unlocked", "Selamat datang kembali!", 0);
+                self.show_island("\u{e898}", "WibuOS Unlocked", "Welcome back!", 0);
             }
             PocketHit::NavBack => {
                 let _ = self.go_back();
@@ -1347,113 +1540,206 @@ impl PocketPhoneState {
             PocketHit::RecentsClearAll => {
                 self.open_apps.clear();
                 self.screen = PocketScreen::Home;
-                self.show_island("\u{e0b8}", "RAM Bersih!", "Semua app simulasi ditutup", 0);
+                self.show_island("\u{e0b8}", "Recents Cleared", "All open apps closed", 0);
             }
             PocketHit::ShadeClose => {
                 self.shade_open = false;
             }
             PocketHit::ShadeToggleWifi => {
-                self.persist.wifi = !self.persist.wifi;
-                if self.persist.wifi {
-                    self.persist.airplane = false;
-                }
+                let next = !data.sysctl.wifi_enabled;
+                self.persist.wifi = next;
                 self.show_island(
                     "\u{e63e}",
-                    "Wi-Fi",
-                    if self.persist.wifi { "Tersambung: WibuNet_5G" } else { "Dimatikan" },
+                    "Wi-Fi (Real)",
+                    if next { "Enabling Wi-Fi…" } else { "Disabling Wi-Fi…" },
                     0,
                 );
-                save_persist(&self.persist);
-            }
-            PocketHit::ShadeToggleData => {
-                self.persist.data_5g = !self.persist.data_5g;
-                if self.persist.data_5g {
-                    self.persist.airplane = false;
-                }
-                self.show_island(
-                    "\u{e1d8}",
-                    self.persist.carrier.clone(),
-                    if self.persist.data_5g { "5G+ Ultra Cepat Aktif" } else { "Data Seluler OFF" },
-                    0,
-                );
-                save_persist(&self.persist);
+                return PocketAction::SetWifi(next);
             }
             PocketHit::ShadeToggleBt => {
-                self.persist.bluetooth = !self.persist.bluetooth;
+                let next = !data.sysctl.bt_enabled;
+                self.persist.bluetooth = next;
                 self.show_island(
                     "\u{e1a7}",
-                    "Bluetooth",
-                    if self.persist.bluetooth { "Moondrop TWS Tersambung" } else { "Dimatikan" },
+                    "Bluetooth (Real)",
+                    if next { "Enabling Bluetooth…" } else { "Disabling Bluetooth…" },
                     3,
                 );
-                save_persist(&self.persist);
-            }
-            PocketHit::ShadeToggleFlashlight => {
-                self.flashlight_on = !self.flashlight_on;
-                self.show_island(
-                    "\u{f00b}",
-                    "Senter LED",
-                    if self.flashlight_on { "Menyala Terang!" } else { "Dimatikan" },
-                    1,
-                );
+                return PocketAction::SetBt(next);
             }
             PocketHit::ShadeToggleAirplane => {
-                self.persist.airplane = !self.persist.airplane;
-                if self.persist.airplane {
-                    self.persist.wifi = false;
-                    self.persist.data_5g = false;
-                } else {
-                    self.persist.wifi = true;
-                    self.persist.data_5g = true;
-                }
+                let next = !data.sysctl.airplane_on;
+                self.persist.airplane = next;
                 self.show_island(
                     "\u{e195}",
-                    "Mode Pesawat",
-                    if self.persist.airplane { "Aktif · Sinyal Off" } else { "Nonaktif · Sinyal On" },
+                    "Airplane Mode (Real)",
+                    if next { "All radios OFF" } else { "Radios restored" },
                     2,
                 );
-                save_persist(&self.persist);
+                return PocketAction::SetAirplane(next);
             }
-            PocketHit::ShadeToggleDark | PocketHit::SettingsToggleDark => {
+            PocketHit::ShadeToggleNightLight => {
+                let next = !data.sysctl.night_light_on;
+                self.show_island(
+                    "\u{e518}",
+                    "Night Light (Real)",
+                    if next { "Warm filter ON" } else { "Warm filter OFF" },
+                    1,
+                );
+                return PocketAction::SetNightLight(next);
+            }
+            PocketHit::ShadeToggleDnd => {
+                let next = !data.notifs.dnd;
+                self.show_island(
+                    "\u{e7f6}",
+                    "Do Not Disturb (Real)",
+                    if next { "Notifications muted" } else { "Notifications active" },
+                    2,
+                );
+                return PocketAction::ToggleDnd;
+            }
+            PocketHit::ShadeToggleCaffeine => {
+                let next = !data.sysctl.caffeine_on;
+                self.show_island(
+                    "\u{e541}",
+                    "Caffeine (Real)",
+                    if next { "Screen stays awake" } else { "Normal sleep timer" },
+                    0,
+                );
+                return PocketAction::SetCaffeine(next);
+            }
+            PocketHit::SettingsToggleDark => {
                 self.persist.dark_mode = !self.persist.dark_mode;
                 self.show_island(
                     "\u{e51c}",
-                    "Tema WibuOS",
-                    if self.persist.dark_mode { "Mode Gelap Enamel" } else { "Mode Terang Crisp" },
+                    "WibuOS Theme",
+                    if self.persist.dark_mode { "Enamel Dark" } else { "Crisp Light" },
                     0,
                 );
                 save_persist(&self.persist);
             }
             PocketHit::ShadeBrightness(pct) => {
-                self.persist.brightness = (f32::from(pct) / 100.0).clamp(0.35, 1.0);
-                save_persist(&self.persist);
+                let clamped = pct.clamp(10, 100);
+                self.persist.brightness = f32::from(clamped) / 100.0;
+                self.show_island("\u{e3ac}", "Brightness (Real)", format!("{clamped}%"), 1);
+                return PocketAction::SetBrightness(clamped);
             }
-            PocketHit::ShadeNotif(idx) => {
-                if idx < self.notifs.len() {
-                    let app = self.notifs.remove(idx).app;
-                    self.open_app(app);
-                }
+            PocketHit::ShadeVolume(pct) | PocketHit::RealSoundVol(pct) => {
+                let clamped = pct.clamp(0, 100);
+                self.show_island("\u{e050}", "Volume (Real)", format!("{clamped}%"), 0);
+                return PocketAction::SetVolume(clamped);
+            }
+            PocketHit::ShadeToggleMute | PocketHit::RealSoundMute => {
+                self.show_island("\u{e04f}", "Audio Output", "Toggled Mute", 2);
+                return PocketAction::ToggleMute;
+            }
+            PocketHit::RealSoundMicMute => {
+                self.show_island("\u{e02b}", "Microphone", "Toggled Mic Mute", 2);
+                return PocketAction::ToggleMicMute;
+            }
+            PocketHit::ShadeNotifDismiss(id) => {
+                return PocketAction::DismissNotif(id);
             }
             PocketHit::ShadeClearNotifs => {
-                self.notifs.clear();
+                self.show_island("\u{e0b8}", "Notifications", "Cleared desktop alerts", 0);
+                return PocketAction::ClearNotifs;
+            }
+            PocketHit::RealWifiScan => {
+                self.show_island("\u{e63e}", "Wi-Fi Scan", "Scanning nearby SSIDs…", 0);
+                return PocketAction::WifiScan;
+            }
+            PocketHit::RealWifiConnect(ssid) => {
+                self.show_island("\u{e63e}", "Connecting Wi-Fi", ssid.clone(), 0);
+                return PocketAction::WifiConnect(ssid);
+            }
+            PocketHit::RealWifiDisconnect => {
+                self.show_island("\u{e63e}", "Wi-Fi", "Disconnected", 2);
+                return PocketAction::WifiDisconnect;
+            }
+            PocketHit::RealBtScan => {
+                let next = !data.sysctl.bt_scanning;
+                self.show_island("\u{e1a7}", "Bluetooth Scan", if next { "Scanning…" } else { "Stopped" }, 3);
+                return PocketAction::BtScan(next);
+            }
+            PocketHit::RealBtToggleDev(mac, connect) => {
+                self.show_island("\u{e1a7}", "Bluetooth", if connect { "Connecting device…" } else { "Disconnecting…" }, 3);
+                return PocketAction::BtToggleDevice { mac, connect };
+            }
+            PocketHit::RealPowerMode(mode) => {
+                self.show_island("\u{e9e4}", "Power Mode", mode.clone(), 0);
+                return PocketAction::SetPowerMode(mode);
+            }
+            PocketHit::RealFanMode(mode) => {
+                self.show_island("\u{ec15}", "Fan Mode", mode.clone(), 3);
+                return PocketAction::SetFanMode(mode);
+            }
+            PocketHit::RealToggleFnLock => {
+                self.show_island("\u{e312}", "Fn Lock", "Toggled hardware Fn lock", 0);
+                return PocketAction::ToggleFnLock;
+            }
+            PocketHit::RealCfgThemeMode(mode) => {
+                self.show_island("\u{e51c}", "Shell Theme Mode", mode.clone(), 0);
+                return PocketAction::SetThemeMode(mode);
+            }
+            PocketHit::RealCfgBarStyle(style) => {
+                self.show_island("\u{e8f1}", "Top Bar Style", style.clone(), 0);
+                return PocketAction::SetBarStyle(style);
+            }
+            PocketHit::RealCfgDockPos(pos) => {
+                self.show_island("\u{e8f3}", "Dock Position", pos.clone(), 0);
+                return PocketAction::SetDockPosition(pos);
+            }
+            PocketHit::RealCfgToggleAutoBar => return PocketAction::ToggleAutoBar,
+            PocketHit::RealCfgToggleAutoDock => return PocketAction::ToggleAutoDock,
+            PocketHit::RealCfgToggleClock24h => return PocketAction::ToggleClock24h,
+            PocketHit::RealCfgToggleClockSec => return PocketAction::ToggleClockSec,
+            PocketHit::RealCfgLockStyle(st) => {
+                self.show_island("\u{e897}", "Lockscreen Style", st.clone(), 3);
+                return PocketAction::SetLockStyle(st);
+            }
+            PocketHit::RealCfgToggleWidgets => return PocketAction::ToggleDesktopWidgets,
+            PocketHit::RealCfgToggleAur => return PocketAction::ToggleUpdatesAur,
+            PocketHit::RealOpenPanel(panel) => {
+                self.shade_open = false;
+                return PocketAction::OpenPanel(panel);
+            }
+            PocketHit::RealTakeShot => {
+                return PocketAction::TakeScreenshot;
+            }
+            PocketHit::RealReloadNiri => {
+                self.show_island("\u{e5d5}", "Niri", "Reloading config…", 0);
+                return PocketAction::ReloadNiri;
+            }
+            PocketHit::RealLockDesktop => {
+                return PocketAction::LockDesktop;
+            }
+            PocketHit::RealRefreshStorage => {
+                self.real_sys = gather_real_sys_stats();
+                self.show_island("\u{e1db}", "Storage", "Disk stats refreshed", 0);
             }
             PocketHit::SettingsOpen(page) => {
+                if page == SettingsPage::Storage || page == SettingsPage::About {
+                    #[cfg(not(test))]
+                    {
+                        self.real_sys = gather_real_sys_stats();
+                    }
+                }
                 self.settings_page = page;
             }
             PocketHit::SettingsWallpaper(wp) => {
                 self.persist.wallpaper = wp;
-                self.show_island("\u{e3f4}", "Wallpaper HP", wp.label(), 0);
+                self.show_island("\u{e3f4}", "Phone Wallpaper", wp.label(), 0);
                 save_persist(&self.persist);
             }
             PocketHit::SettingsPose(preset) => {
                 self.persist.pose_preset = preset;
                 self.target_pose = preset.pose();
-                self.show_island("\u{e8d4}", "Sudut 3D HP", preset.label(), 0);
+                self.show_island("\u{e8d4}", "3D Angle", preset.label(), 0);
                 save_persist(&self.persist);
             }
             PocketHit::SettingsPosition(pos) => {
                 self.persist.position = pos;
-                self.show_island("\u{e89f}", "Posisi Layar", pos.label(), 0);
+                self.show_island("\u{e89f}", "Screen Side", pos.label(), 0);
                 save_persist(&self.persist);
             }
             PocketHit::SettingsToggleLockScreen => {
@@ -1463,17 +1749,24 @@ impl PocketPhoneState {
             PocketHit::SettingsCarrier(idx) => {
                 if let Some(&c) = CARRIERS.get(idx) {
                     self.persist.carrier = c.to_string();
-                    self.show_island("\u{e1d8}", "Operator", c, 0);
+                    self.show_island("\u{e1d8}", "Carrier", c, 0);
                     save_persist(&self.persist);
                 }
             }
             PocketHit::SettingsCleanCache => {
-                let freed = self.persist.cache_gb;
-                self.persist.cache_gb = 0.4;
+                #[cfg(not(test))]
+                let freed_mb = clean_real_temp_cache();
+                #[cfg(test)]
+                let freed_mb = 0.0_f32;
+                self.persist.cache_gb = 0.0;
+                #[cfg(not(test))]
+                {
+                    self.real_sys = gather_real_sys_stats();
+                }
                 self.show_island(
                     "\u{e872}",
-                    "Cache Dibersihkan!",
-                    format!("{freed:.1} GB meme dibersihkan"),
+                    "Temp Cache Cleaned",
+                    format!("Freed {freed_mb:.1} MB from ~/.cache/wibu-shell"),
                     0,
                 );
                 save_persist(&self.persist);
@@ -1615,14 +1908,14 @@ impl PocketPhoneState {
                 self.persist.photos.insert(
                     0,
                     FakePhoto {
-                        title: format!("Foto #{n} ({filter_name})"),
+                        title: format!("Photo #{n} ({filter_name})"),
                         filter: self.cam_filter,
                         zoom_idx: self.cam_zoom,
                         accent_idx: (lcg_next(&mut self.rng) % 5) as u8,
                     },
                 );
                 self.persist.photos.truncate(12);
-                self.show_island("\u{e3b0}", "Cekrek!", format!("Foto #{n} disimpan ke Galeri"), 0);
+                self.show_island("\u{e3b0}", "Shutter!", format!("Photo #{n} saved to Gallery"), 0);
                 save_persist(&self.persist);
             }
             PocketHit::CameraFocusTap(x, y) => {
@@ -1946,7 +2239,7 @@ impl PocketPhoneState {
             }
             PocketScreen::App(PocketApp::Chat) if self.active_chat.is_some() => match key {
                 keyboard::Key::Named(keyboard::key::Named::Enter) => {
-                    let _ = self.apply_hit(PocketHit::ChatSend);
+                    let _ = self.apply_hit(PocketHit::ChatSend, data);
                     self.redraw(data);
                 }
                 keyboard::Key::Named(keyboard::key::Named::Backspace) => {
@@ -1969,7 +2262,7 @@ impl PocketPhoneState {
             },
             PocketScreen::App(PocketApp::Notes) => match key {
                 keyboard::Key::Named(keyboard::key::Named::Enter) => {
-                    let _ = self.apply_hit(PocketHit::NotesAdd);
+                    let _ = self.apply_hit(PocketHit::NotesAdd, data);
                     self.redraw(data);
                 }
                 keyboard::Key::Named(keyboard::key::Named::Backspace) => {

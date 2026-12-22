@@ -111,7 +111,7 @@ pub fn render_pocket_screen(st: &mut PocketPhoneState, data: PocketData<'_>) -> 
 
     // 2. Main Screen Content
     match st.screen {
-        PocketScreen::Locked => draw_lock_screen(st, &mut pm, &clock_hm, &date_str, c),
+        PocketScreen::Locked => draw_lock_screen(st, &mut pm, data, &clock_hm, &date_str, c),
         PocketScreen::Home => draw_home_screen(st, &mut pm, data, &clock_hm, &date_str, c),
         PocketScreen::Recents => draw_recents_screen(st, &mut pm, c),
         PocketScreen::App(app) => {
@@ -137,9 +137,9 @@ pub fn render_pocket_screen(st: &mut PocketPhoneState, data: PocketData<'_>) -> 
         draw_nav_bar(st, &mut pm, c);
     }
 
-    // 4. Pull-down Quick Control Shade overlay
+    // 4. Pull-down Quick Control Shade overlay (real laptop controls!)
     if st.shade_progress > 0.01 {
-        draw_quick_shade(st, &mut pm, &date_str, c);
+        draw_quick_shade(st, &mut pm, data, &date_str, c);
     }
 
     // 5. Status Bar + Punch-Hole Camera / Dynamic Island (always top-most!)
@@ -363,7 +363,7 @@ fn draw_status_bar_and_island(
         return;
     }
 
-    // Left: Clock + Carrier
+    // Left: Clock + Real Wi-Fi SSID / Airplane / Carrier
     draw_text(
         &mut st.font_system,
         &mut st.swash_cache,
@@ -378,12 +378,16 @@ fn draw_status_bar_and_island(
         Align::Left,
         txt_col,
     );
-    let carrier_lbl = if st.persist.airplane {
-        "PESAWAT".to_string()
+    let carrier_lbl = if data.sysctl.airplane_on {
+        "AIRPLANE".to_string()
+    } else if !data.sysctl.wifi_ssid.is_empty() {
+        trim_chars(&data.sysctl.wifi_ssid, 14)
     } else if st.persist.dev_mode {
-        format!("{} · DEV", trim_chars(&st.persist.carrier, 11))
+        format!("{} · DEV", trim_chars(&st.persist.carrier, 10))
+    } else if data.sysctl.wifi_enabled {
+        "Wi-Fi Ready".to_string()
     } else {
-        trim_chars(&st.persist.carrier, 14)
+        "Offline".to_string()
     };
     draw_text(
         &mut st.font_system,
@@ -448,9 +452,9 @@ fn draw_status_bar_and_island(
         txt_col,
     );
 
-    // Wi-Fi icon
+    // Real Wi-Fi icon
     rx -= 30.0;
-    if st.persist.wifi && !st.persist.airplane {
+    if data.sysctl.wifi_enabled && !data.sysctl.airplane_on {
         draw_icon(
             &mut st.font_system,
             &mut st.swash_cache,
@@ -461,13 +465,13 @@ fn draw_status_bar_and_island(
             24.0,
             26.0,
             20.0,
-            txt_col,
+            if !data.sysctl.wifi_ssid.is_empty() { txt_col } else { with_alpha(txt_col, 130) },
         );
     }
 
-    // Signal bars or Airplane icon
-    rx -= 32.0;
-    if st.persist.airplane {
+    // Real BT / DND / Airplane icon
+    rx -= 28.0;
+    if data.sysctl.airplane_on {
         draw_icon(
             &mut st.font_system,
             &mut st.swash_cache,
@@ -480,16 +484,32 @@ fn draw_status_bar_and_island(
             20.0,
             c.yellow,
         );
-    } else {
-        for i in 0..4 {
-            let bh = 6.0 + (i as f32) * 4.0;
-            let col = if st.persist.data_5g {
-                txt_col
-            } else {
-                with_alpha(txt_col, 70)
-            };
-            fill_rounded_rect(pm, rx + (i as f32) * 6.0, 44.0 - bh, 4.0, bh, 1.5, col);
-        }
+    } else if data.notifs.dnd {
+        draw_icon(
+            &mut st.font_system,
+            &mut st.swash_cache,
+            pm,
+            "\u{e7f6}",
+            rx,
+            22.0,
+            24.0,
+            26.0,
+            19.0,
+            c.coral,
+        );
+    } else if data.sysctl.bt_enabled {
+        draw_icon(
+            &mut st.font_system,
+            &mut st.swash_cache,
+            pm,
+            "\u{e1a7}",
+            rx,
+            22.0,
+            24.0,
+            26.0,
+            19.0,
+            c.accent2,
+        );
     }
 }
 
@@ -565,6 +585,7 @@ fn draw_nav_bar(st: &mut PocketPhoneState, pm: &mut Pixmap, c: OsColors) {
 fn draw_lock_screen(
     st: &mut PocketPhoneState,
     pm: &mut Pixmap,
+    data: PocketData<'_>,
     clock_hm: &str,
     date_str: &str,
     c: OsColors,
@@ -606,55 +627,75 @@ fn draw_lock_screen(
         with_alpha(fg, 220),
     );
 
-    // Lockscreen notification cards (double-ring SekaiPop enamel)
+    // Real desktop notifications on lock screen (falls back cleanly when empty)
     let mut ny = 356.0;
-    for (idx, n) in st.notifs.clone().iter().take(3).enumerate() {
-        let r = HitRect::new(42.0, ny, WF - 84.0, 92.0);
+    if data.notifs.items.is_empty() {
+        let r = HitRect::new(42.0, ny, WF - 84.0, 74.0);
         draw_sekai_card(pm, r.x, r.y, r.w, r.h, 24.0, c.skia);
-        fill_rounded_rect(pm, r.x + 16.0, r.y + 20.0, 52.0, 52.0, 15.0, app_color(n.app, c));
-        stroke_rounded_rect(pm, r.x + 16.0, r.y + 20.0, 52.0, 52.0, 15.0, 1.8, c.skia.ring_white);
-        draw_icon(
-            &mut st.font_system,
-            &mut st.swash_cache,
-            pm,
-            n.app.icon_cp(),
-            r.x + 16.0,
-            r.y + 26.0,
-            52.0,
-            40.0,
-            26.0,
-            rgba(255, 255, 255, 255),
-        );
         draw_text(
             &mut st.font_system,
             &mut st.swash_cache,
             pm,
-            &n.title,
-            r.x + 82.0,
-            r.y + 18.0,
-            340.0,
-            24.0,
-            17.5,
+            "All caught up · No desktop notifications",
+            r.x + 20.0,
+            r.y + 24.0,
+            r.w - 40.0,
+            26.0,
+            15.5,
             true,
-            Align::Left,
-            c.ink,
-        );
-        draw_text(
-            &mut st.font_system,
-            &mut st.swash_cache,
-            pm,
-            &trim_chars(&n.body, 38),
-            r.x + 82.0,
-            r.y + 46.0,
-            r.w - 102.0,
-            26.0,
-            14.5,
-            false,
-            Align::Left,
+            Align::Center,
             c.ink_sub,
         );
-        st.hits.push((r, PocketHit::ShadeNotif(idx)));
-        ny += 106.0;
+    } else {
+        for n in data.notifs.items.iter().take(3) {
+            let r = HitRect::new(42.0, ny, WF - 84.0, 92.0);
+            draw_sekai_card(pm, r.x, r.y, r.w, r.h, 24.0, c.skia);
+            let badge_col = if n.urgency >= 2 { c.coral } else { c.accent };
+            fill_rounded_rect(pm, r.x + 16.0, r.y + 20.0, 52.0, 52.0, 15.0, badge_col);
+            stroke_rounded_rect(pm, r.x + 16.0, r.y + 20.0, 52.0, 52.0, 15.0, 1.8, c.skia.ring_white);
+            draw_icon(
+                &mut st.font_system,
+                &mut st.swash_cache,
+                pm,
+                if n.urgency >= 2 { "\u{e002}" } else { "\u{e7f4}" },
+                r.x + 16.0,
+                r.y + 26.0,
+                52.0,
+                40.0,
+                26.0,
+                c.on_accent,
+            );
+            draw_text(
+                &mut st.font_system,
+                &mut st.swash_cache,
+                pm,
+                &trim_chars(&n.summary, 28),
+                r.x + 82.0,
+                r.y + 18.0,
+                340.0,
+                24.0,
+                17.5,
+                true,
+                Align::Left,
+                c.ink,
+            );
+            draw_text(
+                &mut st.font_system,
+                &mut st.swash_cache,
+                pm,
+                &trim_chars(if n.body.is_empty() { &n.app_name } else { &n.body }, 38),
+                r.x + 82.0,
+                r.y + 46.0,
+                r.w - 102.0,
+                26.0,
+                14.5,
+                false,
+                Align::Left,
+                c.ink_sub,
+            );
+            st.hits.push((r, PocketHit::ShadeNotifDismiss(n.id)));
+            ny += 106.0;
+        }
     }
 
     // Double-ring Fingerprint Unlock Medallion
@@ -969,15 +1010,14 @@ fn draw_home_screen(
         draw_app_icon_tile(st, pm, app, cx, iy, badge, c, true);
     }
 
-    // SekaiPop chip-pill hint strip (clean English copy, no tacky "Fake App")
-    let hint_txt = if !st.persist.installed_store_ids.is_empty() {
-        format!(
-            "{} Apps Installed · Pull Status Bar for Quick Shade",
-            st.persist.installed_store_ids.len()
-        )
-    } else {
-        "Pull Status Bar for Quick Shade · Ctrl+L Lock".to_string()
-    };
+    // Live Laptop Sync Status Strip
+    let hint_txt = format!(
+        "Wi-Fi {} · BT {} · Vol {}% · Bright {}% · Shade ↓",
+        if data.sysctl.wifi_enabled && !data.sysctl.airplane_on { "ON" } else { "OFF" },
+        if data.sysctl.bt_enabled { "ON" } else { "OFF" },
+        if data.extras.volume_muted { 0 } else { data.extras.volume_pct },
+        data.laptop.backlight.percent.clamp(0, 100),
+    );
     fill_rounded_rect(pm, 58.0, 916.0, WF - 116.0, 38.0, 19.0, c.skia.line_shadow);
     fill_rounded_rect(pm, 58.0, 913.0, WF - 116.0, 38.0, 19.0, c.skia.line);
     fill_rounded_rect(pm, 60.0, 915.0, WF - 120.0, 34.0, 17.0, c.skia.chip_fill);
@@ -1123,18 +1163,23 @@ fn draw_app_icon_tile(
 // Pull-Down Quick Shade & Recents Switcher
 // ---------------------------------------------------------------------------
 
-fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, c: OsColors) {
+fn draw_quick_shade(
+    st: &mut PocketPhoneState,
+    pm: &mut Pixmap,
+    data: PocketData<'_>,
+    date_str: &str,
+    c: OsColors,
+) {
     let p = st.shade_progress.clamp(0.0, 1.0);
     fill_rect(pm, 0.0, 0.0, WF, HF, rgba(4, 10, 12, (p * 196.0) as u8));
     st.hits
         .push((HitRect::new(0.0, 0.0, WF, HF), PocketHit::ShadeClose));
 
-    let panel_h = 840.0;
+    let panel_h = 918.0;
     let py = -panel_h * (1.0 - p);
-    draw_sekai_card(pm, 18.0, py + 76.0, WF - 36.0, panel_h - 68.0, 32.0, c.skia);
-    // Absorb clicks inside the shade card
+    draw_sekai_card(pm, 18.0, py + 74.0, WF - 36.0, panel_h - 62.0, 32.0, c.skia);
     st.hits.push((
-        HitRect::new(18.0, py + 76.0, WF - 36.0, panel_h - 68.0),
+        HitRect::new(18.0, py + 74.0, WF - 36.0, panel_h - 62.0),
         PocketHit::None,
     ));
 
@@ -1145,8 +1190,8 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
         pm,
         date_str,
         46.0,
-        py + 104.0,
-        290.0,
+        py + 102.0,
+        240.0,
         28.0,
         20.0,
         true,
@@ -1156,7 +1201,17 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
     draw_pill_btn(
         st,
         pm,
-        HitRect::new(WF - 252.0, py + 98.0, 108.0, 40.0),
+        HitRect::new(WF - 332.0, py + 96.0, 92.0, 40.0),
+        "Shot",
+        false,
+        c.accent,
+        c,
+        PocketHit::RealTakeShot,
+    );
+    draw_pill_btn(
+        st,
+        pm,
+        HitRect::new(WF - 232.0, py + 96.0, 92.0, 40.0),
         "Lock",
         false,
         c.coral,
@@ -1166,7 +1221,7 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
     draw_pill_btn(
         st,
         pm,
-        HitRect::new(WF - 134.0, py + 98.0, 92.0, 40.0),
+        HitRect::new(WF - 132.0, py + 96.0, 88.0, 40.0),
         "Close",
         true,
         c.accent,
@@ -1174,32 +1229,37 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
         PocketHit::ShadeClose,
     );
 
-    // 3×2 Double-Ring SekaiPop Quick Toggle Tiles
+    // 3×2 REAL Laptop Control Quick Toggles
+    let wifi_lbl = if !data.sysctl.wifi_ssid.is_empty() {
+        trim_chars(&data.sysctl.wifi_ssid, 11)
+    } else {
+        "Wi-Fi".to_string()
+    };
     let tiles = [
-        ("\u{e63e}", "Wi-Fi", st.persist.wifi && !st.persist.airplane, c.skia.accent_mint, PocketHit::ShadeToggleWifi),
-        ("\u{e1d8}", "5G+ Data", st.persist.data_5g && !st.persist.airplane, c.skia.accent_alt, PocketHit::ShadeToggleData),
-        ("\u{e1a7}", "Bluetooth", st.persist.bluetooth, c.skia.lavender, PocketHit::ShadeToggleBt),
-        ("\u{f00b}", "Torch", st.flashlight_on, c.skia.yellow, PocketHit::ShadeToggleFlashlight),
-        ("\u{e195}", "Airplane", st.persist.airplane, c.skia.coral, PocketHit::ShadeToggleAirplane),
-        ("\u{e51c}", if st.persist.dark_mode { "Dark" } else { "Light" }, st.persist.dark_mode, c.skia.green, PocketHit::ShadeToggleDark),
+        ("\u{e63e}", wifi_lbl.as_str(), data.sysctl.wifi_enabled && !data.sysctl.airplane_on, c.skia.accent_mint, PocketHit::ShadeToggleWifi),
+        ("\u{e1a7}", "Bluetooth", data.sysctl.bt_enabled, c.skia.lavender, PocketHit::ShadeToggleBt),
+        ("\u{e518}", "Night Light", data.sysctl.night_light_on, c.skia.yellow, PocketHit::ShadeToggleNightLight),
+        ("\u{e7f6}", "DND", data.notifs.dnd, c.skia.coral, PocketHit::ShadeToggleDnd),
+        ("\u{e541}", "Caffeine", data.sysctl.caffeine_on, c.skia.green, PocketHit::ShadeToggleCaffeine),
+        ("\u{e195}", "Airplane", data.sysctl.airplane_on, c.skia.accent_alt, PocketHit::ShadeToggleAirplane),
     ];
     for (i, (cp, lbl, on, col, hit)) in tiles.into_iter().enumerate() {
         let gx = 42.0 + ((i % 3) as f32) * 194.0;
-        let gy = py + 162.0 + ((i / 3) as f32) * 116.0;
-        let r = HitRect::new(gx, gy, 180.0, 102.0);
+        let gy = py + 158.0 + ((i / 3) as f32) * 112.0;
+        let r = HitRect::new(gx, gy, 180.0, 98.0);
         let hov = st.hover_hit == hit;
         draw_sekai_pill(pm, r.x, r.y, r.w, r.h, 24.0, on, hov, col, c.skia);
-        let fg = if on { c.on_accent } else { c.ink };
+        let fg = if on { c.on_accent } else { c.skia.ring_white };
         draw_icon(
             &mut st.font_system,
             &mut st.swash_cache,
             pm,
             cp,
             r.x + 16.0,
-            r.y + 14.0,
+            r.y + 12.0,
             40.0,
-            40.0,
-            30.0,
+            38.0,
+            29.0,
             fg,
         );
         draw_text(
@@ -1208,10 +1268,10 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
             pm,
             lbl,
             r.x + 18.0,
-            r.y + 62.0,
+            r.y + 58.0,
             148.0,
             26.0,
-            17.0,
+            16.5,
             true,
             Align::Left,
             fg,
@@ -1219,13 +1279,14 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
         st.hits.push((r, hit));
     }
 
-    // Virtual Brightness Strip with signature slanted parallelogram gauge!
-    let by = py + 408.0;
+    // REAL Laptop Display Brightness Strip
+    let by = py + 392.0;
+    let br_pct = data.laptop.backlight.percent.clamp(0, 100) as i32;
     draw_text(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
-        "DISPLAY BRIGHTNESS",
+        &format!("BRIGHTNESS · {br_pct}%"),
         46.0,
         by,
         240.0,
@@ -1240,18 +1301,17 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
         304.0,
         by - 2.0,
         304.0,
-        22.0,
-        st.persist.brightness.clamp(0.1, 1.0),
+        20.0,
+        (br_pct as f32 / 100.0).clamp(0.05, 1.0),
         c.skia.yellow,
         c.skia,
     );
-    let levels = [(40u8, "40%"), (65, "65%"), (85, "85%"), (100, "100%")];
-    for (i, (pct, lbl)) in levels.into_iter().enumerate() {
-        let act = ((st.persist.brightness * 100.0).round() as i32 - i32::from(pct)).abs() <= 10;
+    for (i, (pct, lbl)) in [(25u8, "25%"), (50, "50%"), (75, "75%"), (100, "100%")].into_iter().enumerate() {
+        let act = (br_pct - i32::from(pct)).abs() <= 12;
         draw_pill_btn(
             st,
             pm,
-            HitRect::new(42.0 + (i as f32) * 144.0, by + 32.0, 134.0, 44.0),
+            HitRect::new(42.0 + (i as f32) * 144.0, by + 28.0, 134.0, 42.0),
             lbl,
             act,
             c.skia.yellow,
@@ -1260,13 +1320,60 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
         );
     }
 
-    // Notifications inside Quick Shade
-    let ny0 = py + 506.0;
+    // REAL Laptop Speaker Volume Strip
+    let vy = py + 478.0;
+    let vol_pct = if data.extras.volume_muted { 0 } else { data.extras.volume_pct as i32 };
+    let vol_lbl = if data.extras.volume_muted {
+        "VOLUME · MUTED".to_string()
+    } else {
+        format!("VOLUME · {vol_pct}%")
+    };
     draw_text(
         &mut st.font_system,
         &mut st.swash_cache,
         pm,
-        &format!("NOTIFICATIONS ({})", st.notifs.len()),
+        &vol_lbl,
+        46.0,
+        vy,
+        240.0,
+        22.0,
+        13.5,
+        true,
+        Align::Left,
+        c.ink_sub,
+    );
+    draw_slanted_gauge(
+        pm,
+        304.0,
+        vy - 2.0,
+        304.0,
+        20.0,
+        (vol_pct as f32 / 100.0).clamp(0.03, 1.0),
+        if data.extras.volume_muted { c.skia.coral } else { c.skia.accent_mint },
+        c.skia,
+    );
+    draw_pill_btn(st, pm, HitRect::new(42.0, vy + 28.0, 134.0, 42.0), if data.extras.volume_muted { "Unmute" } else { "Mute" }, data.extras.volume_muted, c.skia.coral, c, PocketHit::ShadeToggleMute);
+    for (i, (pct, lbl)) in [(30u8, "30%"), (65, "65%"), (100, "100%")].into_iter().enumerate() {
+        let act = !data.extras.volume_muted && (vol_pct - i32::from(pct)).abs() <= 14;
+        draw_pill_btn(
+            st,
+            pm,
+            HitRect::new(186.0 + (i as f32) * 144.0, vy + 28.0, 134.0, 42.0),
+            lbl,
+            act,
+            c.skia.accent_mint,
+            c,
+            PocketHit::ShadeVolume(pct),
+        );
+    }
+
+    // REAL Desktop Notifications inside Quick Shade
+    let ny0 = py + 568.0;
+    draw_text(
+        &mut st.font_system,
+        &mut st.swash_cache,
+        pm,
+        &format!("NOTIFICATIONS ({})", data.notifs.items.len()),
         46.0,
         ny0,
         240.0,
@@ -1276,7 +1383,7 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
         Align::Left,
         c.ink_sub,
     );
-    if !st.notifs.is_empty() {
+    if !data.notifs.items.is_empty() {
         draw_pill_btn(
             st,
             pm,
@@ -1288,14 +1395,14 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
             PocketHit::ShadeClearNotifs,
         );
     }
-    if st.notifs.is_empty() {
+    if data.notifs.items.is_empty() {
         draw_text(
             &mut st.font_system,
             &mut st.swash_cache,
             pm,
-            "No new notifications",
+            "No new desktop notifications",
             46.0,
-            ny0 + 54.0,
+            ny0 + 62.0,
             WF - 92.0,
             26.0,
             16.5,
@@ -1305,38 +1412,56 @@ fn draw_quick_shade(st: &mut PocketPhoneState, pm: &mut Pixmap, date_str: &str, 
         );
     } else {
         let mut ny = ny0 + 38.0;
-        for (idx, n) in st.notifs.clone().iter().take(3).enumerate() {
+        for n in data.notifs.items.iter().take(3) {
             let r = HitRect::new(42.0, ny, WF - 84.0, 82.0);
             draw_sekai_card(pm, r.x, r.y, r.w, r.h, 20.0, c.skia);
-            draw_text(
-                &mut st.font_system,
-                &mut st.swash_cache,
-                pm,
-                &format!("{}  ·  {}", n.title, n.time),
-                r.x + 16.0,
-                r.y + 12.0,
-                r.w - 32.0,
-                24.0,
-                15.5,
-                true,
-                Align::Left,
-                c.accent,
-            );
-            draw_text(
-                &mut st.font_system,
-                &mut st.swash_cache,
-                pm,
-                &trim_chars(&n.body, 46),
-                r.x + 16.0,
-                r.y + 42.0,
-                r.w - 32.0,
-                24.0,
-                14.5,
-                false,
-                Align::Left,
-                c.ink,
-            );
-            st.hits.push((r, PocketHit::ShadeNotif(idx)));
+            let body_trim = n.body.trim();
+            if body_trim.is_empty() {
+                draw_text(
+                    &mut st.font_system,
+                    &mut st.swash_cache,
+                    pm,
+                    &trim_chars(&format!("{}  ·  {}", n.summary, n.app_name), 36),
+                    r.x + 18.0,
+                    r.y + 29.0,
+                    r.w - 36.0,
+                    24.0,
+                    15.5,
+                    true,
+                    Align::Left,
+                    if n.urgency >= 2 { c.coral } else { c.accent },
+                );
+            } else {
+                draw_text(
+                    &mut st.font_system,
+                    &mut st.swash_cache,
+                    pm,
+                    &trim_chars(&format!("{}  ·  {}", n.summary, n.app_name), 34),
+                    r.x + 18.0,
+                    r.y + 14.0,
+                    r.w - 36.0,
+                    24.0,
+                    15.5,
+                    true,
+                    Align::Left,
+                    if n.urgency >= 2 { c.coral } else { c.accent },
+                );
+                draw_text(
+                    &mut st.font_system,
+                    &mut st.swash_cache,
+                    pm,
+                    &trim_chars(body_trim, 46),
+                    r.x + 18.0,
+                    r.y + 44.0,
+                    r.w - 36.0,
+                    24.0,
+                    14.5,
+                    false,
+                    Align::Left,
+                    c.ink,
+                );
+            }
+            st.hits.push((r, PocketHit::ShadeNotifDismiss(n.id)));
             ny += 92.0;
         }
     }
@@ -1552,362 +1677,376 @@ fn draw_app_settings(
         Some(PocketHit::SettingsOpen(SettingsPage::Main))
     };
     let (hdr, sub) = match sub_page {
-        SettingsPage::Main => ("Settings", "WibuPhone 9 Pro · WibuOS 3.0"),
-        SettingsPage::Display => ("Display & 3D Pose", "Theme, chassis angle, dock & lock"),
-        SettingsPage::Network => ("Network & SIM", "Virtual 5G+ carrier & airplane mode"),
-        SettingsPage::Storage => ("Storage", "1 TB UFS 4.0 · Meme & FLAC Analyzer"),
-        SettingsPage::Battery => ("Battery & Power", "Live sync with laptop battery"),
-        SettingsPage::About => ("About Phone", "WibuPhone 9 Pro specs"),
+        SettingsPage::Main => ("Settings", "WibuOS 4.0 · Real Laptop Bridge"),
+        SettingsPage::Network => ("Wi-Fi & Network", "Live nmcli networks & airplane mode"),
+        SettingsPage::Bluetooth => ("Bluetooth", "Live paired & nearby devices"),
+        SettingsPage::Sound => ("Sound & EQ", "Volume, mic, EasyEffects & DSP"),
+        SettingsPage::Display => ("Display & Phone 3D", "Brightness, night light, theme & pose"),
+        SettingsPage::Shell => ("Wibu-Shell", "Top bar, dock, clock & lockscreen"),
+        SettingsPage::Battery => ("Battery & Power", "Hardware profile, fan & Fn lock"),
+        SettingsPage::Storage => ("Storage & Memory", "Live disk usage & temp cache"),
+        SettingsPage::About => ("About System", "Hardware info & quick actions"),
     };
     draw_app_header(st, pm, hdr, sub, back, c);
 
     match sub_page {
         SettingsPage::Main => {
-            // Double-ring SekaiPop profile card + StickerText avatar
-            let pr = HitRect::new(30.0, 188.0, WF - 60.0, 108.0);
-            draw_sekai_card(pm, pr.x, pr.y, pr.w, pr.h, 26.0, c.skia);
-            draw_sekai_pill(
-                pm,
-                pr.x + 22.0,
-                pr.y + 20.0,
-                68.0,
-                68.0,
-                34.0,
-                true,
-                false,
-                c.skia.accent_mint,
-                c.skia,
-            );
-            draw_sticker_text(
-                &mut st.font_system,
-                &mut st.swash_cache,
-                pm,
-                "L",
-                pr.x + 22.0,
-                pr.y + 30.0,
-                68.0,
-                48.0,
-                34.0,
-                40.0,
-                Align::Center,
-                c.skia.number_fill_text,
-                to_text(c.skia.ring_white),
-                to_text(c.skia.line),
-            );
-            draw_text(
-                &mut st.font_system,
-                &mut st.swash_cache,
-                pm,
-                "Luxion · WibuID",
-                pr.x + 108.0,
-                pr.y + 24.0,
-                380.0,
-                30.0,
-                22.0,
-                true,
-                Align::Left,
-                c.ink,
-            );
-            draw_text(
-                &mut st.font_system,
-                &mut st.swash_cache,
-                pm,
-                if st.persist.dev_mode {
-                    "WibuOS 3.0 · Developer Mode ON"
-                } else {
-                    "WibuCloud Sync · 240W HyperCharge"
-                },
-                pr.x + 108.0,
-                pr.y + 58.0,
-                420.0,
-                24.0,
-                15.0,
-                false,
-                Align::Left,
-                c.accent,
-            );
+            // Real user@hostname profile card
+            let pr = HitRect::new(28.0, 182.0, WF - 56.0, 96.0);
+            draw_sekai_card(pm, pr.x, pr.y, pr.w, pr.h, 24.0, c.skia);
+            draw_sekai_pill(pm, pr.x + 18.0, pr.y + 16.0, 64.0, 64.0, 32.0, true, false, c.skia.accent_mint, c.skia);
+            let initial = st.real_sys.user.chars().next().unwrap_or('L').to_ascii_uppercase().to_string();
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, &initial, pr.x + 18.0, pr.y + 28.0, 64.0, 40.0, 32.0, true, Align::Center, c.on_accent);
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, &format!("{} @ {}", st.real_sys.user, st.real_sys.hostname), pr.x + 98.0, pr.y + 20.0, 440.0, 28.0, 20.5, true, Align::Left, c.ink);
+            let sub_meta = if st.real_sys.kernel.is_empty() {
+                "WibuOS 4.0 · Wayland Native".to_string()
+            } else {
+                format!("Kernel {} · {}", trim_chars(&st.real_sys.kernel, 22), data.laptop.mode)
+            };
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, &sub_meta, pr.x + 98.0, pr.y + 52.0, 450.0, 22.0, 14.0, false, Align::Left, c.accent);
 
-            let rows = [
-                (SettingsPage::Display, "\u{e3f4}", "Display, Wallpaper & 3D Pose", format!("{} · {}", st.persist.wallpaper.label(), st.persist.pose_preset.label()), c.accent),
-                (SettingsPage::Network, "\u{e1d8}", "Network & Carrier", format!("{} · Wi-Fi {}", st.persist.carrier, if st.persist.wifi { "ON" } else { "OFF" }), c.accent2),
-                (SettingsPage::Storage, "\u{e1db}", "Storage (1 TB)", format!("Used 955 GB · Cache {:.1} GB", st.persist.cache_gb), c.yellow),
-                (SettingsPage::Battery, "\u{e1a4}", "Battery & Charging", format!("{}% · {}", data.laptop.power_supply.battery_capacity, if data.laptop.power_supply.ac_online { "HyperCharge 240W" } else { "On Battery" }), c.green),
-                (SettingsPage::About, "\u{e88e}", "About Phone", "WibuPhone 9 Pro · Snapdragon Wibu 8".into(), c.lavender),
+            // 2×4 Real SekaiPop Settings Grid (zero overflow, instant access!)
+            let wifi_sub = if !data.sysctl.wifi_enabled || data.sysctl.airplane_on {
+                "Off".to_string()
+            } else if !data.sysctl.wifi_ssid.is_empty() {
+                trim_chars(&data.sysctl.wifi_ssid, 16)
+            } else {
+                "Ready".to_string()
+            };
+            let bt_conn = data.sysctl.bt_devices.iter().filter(|d| d.connected).count();
+            let bt_sub = if !data.sysctl.bt_enabled {
+                "Off".to_string()
+            } else if bt_conn > 0 {
+                format!("{bt_conn} connected")
+            } else {
+                "On · Ready".to_string()
+            };
+            let vol_sub = if data.extras.volume_muted {
+                "Muted".to_string()
+            } else {
+                format!("{}% · {}", data.extras.volume_pct, if data.extras.mic_muted { "Mic OFF" } else { "Mic ON" })
+            };
+            let br_sub = format!("{}% · {}", data.laptop.backlight.percent.clamp(0, 100), if data.sysctl.night_light_on { "Warm" } else { "Normal" });
+            let shell_sub = format!("{} · {}", data.shell_cfg.theme_mode, data.shell_cfg.bar_style);
+            let bat_sub = format!("{}% · {}", data.laptop.power_supply.battery_capacity, if data.laptop.power_supply.ac_online { "AC" } else { "BAT" });
+            let stor_sub = if st.real_sys.disk_total_gb > 0.0 {
+                format!("{:.0}/{:.0} GB", st.real_sys.disk_used_gb, st.real_sys.disk_total_gb)
+            } else {
+                "Tap to scan".into()
+            };
+
+            let cards = [
+                (SettingsPage::Network, "\u{e63e}", "Wi-Fi & Net", wifi_sub, c.skia.accent_mint),
+                (SettingsPage::Bluetooth, "\u{e1a7}", "Bluetooth", bt_sub, c.skia.lavender),
+                (SettingsPage::Sound, "\u{e050}", "Sound & EQ", vol_sub, c.skia.accent_cyan),
+                (SettingsPage::Display, "\u{e3ac}", "Display & 3D", br_sub, c.skia.yellow),
+                (SettingsPage::Shell, "\u{e8f1}", "Wibu-Shell", shell_sub, c.skia.pink),
+                (SettingsPage::Battery, "\u{e1a4}", "Battery & Fan", bat_sub, c.skia.green),
+                (SettingsPage::Storage, "\u{e1db}", "Storage & RAM", stor_sub, c.skia.coral),
+                (SettingsPage::About, "\u{e88e}", "About System", format!("{} ws · {} wins", data.niri.workspaces.len(), data.niri.windows.len()), c.skia.accent_alt),
             ];
-            let mut ry = 318.0;
-            for (page, cp, title, desc, col) in rows {
-                let r = HitRect::new(30.0, ry, WF - 60.0, 104.0);
+            for (i, (page, cp, title, desc, col)) in cards.into_iter().enumerate() {
+                let cx = 28.0 + ((i % 2) as f32) * 304.0;
+                let cy = 296.0 + ((i / 2) as f32) * 164.0;
+                let r = HitRect::new(cx, cy, 294.0, 148.0);
                 let hov = st.hover_hit == PocketHit::SettingsOpen(page);
                 draw_sekai_card(pm, r.x, r.y, r.w, r.h, 24.0, c.skia);
                 if hov {
-                    fill_rounded_rect(pm, r.x + 4.0, r.y + 4.0, r.w - 8.0, r.h - 10.0, 20.0, with_alpha(col, 32));
+                    fill_rounded_rect(pm, r.x + 4.0, r.y + 4.0, r.w - 8.0, r.h - 10.0, 20.0, with_alpha(col, 34));
                 }
-                draw_sekai_pill(pm, r.x + 20.0, r.y + 24.0, 56.0, 56.0, 18.0, true, false, col, c.skia);
-                draw_icon(&mut st.font_system, &mut st.swash_cache, pm, cp, r.x + 20.0, r.y + 32.0, 56.0, 40.0, 27.0, c.on_accent);
-                draw_text(&mut st.font_system, &mut st.swash_cache, pm, title, r.x + 92.0, r.y + 22.0, 412.0, 28.0, 19.0, true, Align::Left, c.ink);
-                draw_text(&mut st.font_system, &mut st.swash_cache, pm, &trim_chars(&desc, 36), r.x + 92.0, r.y + 56.0, 412.0, 24.0, 14.5, false, Align::Left, c.ink_sub);
-                draw_text(&mut st.font_system, &mut st.swash_cache, pm, "›", r.x + r.w - 44.0, r.y + 32.0, 28.0, 36.0, 28.0, true, Align::Center, c.ink_sub);
+                draw_sekai_pill(pm, r.x + 18.0, r.y + 18.0, 52.0, 52.0, 16.0, true, false, col, c.skia);
+                draw_icon(&mut st.font_system, &mut st.swash_cache, pm, cp, r.x + 18.0, r.y + 24.0, 52.0, 40.0, 26.0, c.on_accent);
+                draw_text(&mut st.font_system, &mut st.swash_cache, pm, title, r.x + 20.0, r.y + 82.0, r.w - 36.0, 26.0, 18.5, true, Align::Left, c.ink);
+                draw_text(&mut st.font_system, &mut st.swash_cache, pm, &desc, r.x + 20.0, r.y + 112.0, r.w - 36.0, 22.0, 13.8, false, Align::Left, c.ink_sub);
                 st.hits.push((r, PocketHit::SettingsOpen(page)));
-                ry += 118.0;
-            }
-        }
-        SettingsPage::Display => {
-            draw_section_lbl(st, pm, "INTERNAL WALLPAPER", 34.0, 192.0, c);
-            for (i, wp) in PhoneWallpaper::ALL.into_iter().enumerate() {
-                let bx = 34.0 + ((i % 2) as f32) * 298.0;
-                let by = 224.0 + ((i / 2) as f32) * 74.0;
-                draw_pill_btn(
-                    st,
-                    pm,
-                    HitRect::new(bx, by, 286.0, 60.0),
-                    wp.label(),
-                    st.persist.wallpaper == wp,
-                    c.accent,
-                    c,
-                    PocketHit::SettingsWallpaper(wp),
-                );
             }
 
-            draw_section_lbl(st, pm, "3D CHASSIS ANGLE", 34.0, 466.0, c);
-            let poses = [
-                PhonePosePreset::RightTilt,
-                PhonePosePreset::LeftTilt,
-                PhonePosePreset::Flat,
-            ];
-            for (i, pr) in poses.into_iter().enumerate() {
-                draw_pill_btn(
-                    st,
-                    pm,
-                    HitRect::new(34.0 + (i as f32) * 198.0, 498.0, 188.0, 58.0),
-                    pr.label(),
-                    st.persist.pose_preset == pr,
-                    c.accent2,
-                    c,
-                    PocketHit::SettingsPose(pr),
-                );
-            }
-
-            draw_section_lbl(st, pm, "DESKTOP POSITION", 34.0, 582.0, c);
-            let positions = [PhonePosition::Left, PhonePosition::Center, PhonePosition::Right];
-            for (i, pos) in positions.into_iter().enumerate() {
-                draw_pill_btn(
-                    st,
-                    pm,
-                    HitRect::new(34.0 + (i as f32) * 198.0, 614.0, 188.0, 56.0),
-                    pos.label(),
-                    st.persist.position == pos,
-                    c.green,
-                    c,
-                    PocketHit::SettingsPosition(pos),
-                );
-            }
-
-            draw_toggle_card(
-                st,
-                pm,
-                700.0,
-                "Enamel Dark Mode",
-                "Switch WibuOS interior theme (Dark / Light)",
-                st.persist.dark_mode,
-                c,
-                PocketHit::SettingsToggleDark,
-            );
-            draw_toggle_card(
-                st,
-                pm,
-                816.0,
-                "Show Lock Screen",
-                "Require fingerprint unlock when opened",
-                st.persist.lock_screen_enabled,
-                c,
-                PocketHit::SettingsToggleLockScreen,
-            );
+            // Bottom quick launch bar to full desktop studios
+            draw_section_lbl(st, pm, "OPEN DESKTOP STUDIOS", 34.0, 962.0, c);
+            draw_pill_btn(st, pm, HitRect::new(28.0, 994.0, 190.0, 56.0), "Settings", false, c.accent, c, PocketHit::RealOpenPanel("settings"));
+            draw_pill_btn(st, pm, HitRect::new(232.0, 994.0, 190.0, 56.0), "Sys Monitor", false, c.skia.accent_cyan, c, PocketHit::RealOpenPanel("monitor"));
+            draw_pill_btn(st, pm, HitRect::new(436.0, 994.0, 190.0, 56.0), "Power Menu", false, c.skia.coral, c, PocketHit::RealOpenPanel("powermenu"));
         }
         SettingsPage::Network => {
-            draw_section_lbl(st, pm, "VIRTUAL SIM CARRIER", 34.0, 196.0, c);
-            for (i, &name) in CARRIERS.iter().enumerate() {
-                let bx = 34.0 + ((i % 2) as f32) * 298.0;
-                let by = 228.0 + ((i / 2) as f32) * 78.0;
-                draw_pill_btn(
-                    st,
-                    pm,
-                    HitRect::new(bx, by, 286.0, 64.0),
-                    name,
-                    st.persist.carrier == name,
-                    c.accent,
-                    c,
-                    PocketHit::SettingsCarrier(i),
-                );
-            }
-            draw_toggle_card(st, pm, 412.0, "Wi-Fi (WibuNet_5G)", "Simulated 2.4 Gbps link", st.persist.wifi, c, PocketHit::ShadeToggleWifi);
-            draw_toggle_card(st, pm, 528.0, "5G+ Cellular", "1ms ping to isekai server", st.persist.data_5g, c, PocketHit::ShadeToggleData);
-            draw_toggle_card(st, pm, 644.0, "Bluetooth 5.4 LDAC", "Connected: Moondrop TWS", st.persist.bluetooth, c, PocketHit::ShadeToggleBt);
-            draw_toggle_card(st, pm, 760.0, "Airplane Mode", "Disable all virtual radios", st.persist.airplane, c, PocketHit::ShadeToggleAirplane);
-        }
-        SettingsPage::Storage => {
-            let total_used = 412.0 + 284.0 + 190.0 + 14.0 + st.persist.cache_gb;
-            let cr = HitRect::new(34.0, 196.0, WF - 68.0, 180.0);
-            draw_sekai_card(pm, cr.x, cr.y, cr.w, cr.h, 26.0, c.skia);
-            draw_sticker_text(
-                &mut st.font_system,
-                &mut st.swash_cache,
-                pm,
-                &format!("{total_used:.1} GB / 1024 GB"),
-                cr.x + 24.0,
-                cr.y + 22.0,
-                cr.w - 48.0,
-                44.0,
-                32.0,
-                38.0,
-                Align::Left,
-                c.skia.number_fill_text,
-                to_text(c.skia.ring_white),
-                to_text(c.skia.line),
-            );
-            draw_text(&mut st.font_system, &mut st.swash_cache, pm, "UFS 4.0 Virtual Storage", cr.x + 24.0, cr.y + 72.0, 320.0, 24.0, 15.0, false, Align::Left, c.ink_sub);
-            draw_slanted_gauge(
-                pm,
-                cr.x + 24.0,
-                cr.y + 118.0,
-                cr.w - 48.0,
-                26.0,
-                (total_used / 1024.0).clamp(0.05, 1.0),
-                c.skia.accent_mint,
-                c.skia,
-            );
-
-            let items = [
-                ("Memes & Anime Archive", "412.0 GB", c.coral),
-                ("24-bit FLAC Audiophile", "284.0 GB", c.accent),
-                ("Steam Game Backlog", "190.0 GB", c.lavender),
-                ("WibuOS 3.0 System", "14.0 GB", c.green),
-                ("Temp Cache", &format!("{:.1} GB", st.persist.cache_gb), c.yellow),
-            ];
-            let mut iy = 406.0;
-            for (k, v, col) in items {
-                draw_sekai_card(pm, 34.0, iy, WF - 68.0, 74.0, 20.0, c.skia);
-                draw_diamond(pm, 64.0, iy + 37.0, 7.5, col, Some(c.skia.line));
-                draw_text(&mut st.font_system, &mut st.swash_cache, pm, k, 88.0, iy + 24.0, 350.0, 26.0, 18.0, true, Align::Left, c.ink);
-                draw_text(&mut st.font_system, &mut st.swash_cache, pm, v, WF - 190.0, iy + 24.0, 134.0, 26.0, 18.0, true, Align::Right, col);
-                iy += 88.0;
-            }
-            draw_pill_btn(
+            draw_toggle_card(
                 st,
                 pm,
-                HitRect::new(34.0, 876.0, WF - 68.0, 66.0),
-                "Clean Meme Cache Now",
-                true,
-                c.accent,
+                188.0,
+                "Wi-Fi Radio (Real)",
+                if !data.sysctl.wifi_ssid.is_empty() {
+                    &data.sysctl.wifi_ssid
+                } else if data.sysctl.wifi_enabled {
+                    "Enabled · Not connected"
+                } else {
+                    "Disabled"
+                },
+                data.sysctl.wifi_enabled && !data.sysctl.airplane_on,
                 c,
-                PocketHit::SettingsCleanCache,
+                PocketHit::ShadeToggleWifi,
             );
+            draw_toggle_card(
+                st,
+                pm,
+                302.0,
+                "Airplane Mode (Real)",
+                "Disable Wi-Fi & Bluetooth radios",
+                data.sysctl.airplane_on,
+                c,
+                PocketHit::ShadeToggleAirplane,
+            );
+            draw_section_lbl(st, pm, "AVAILABLE NETWORKS", 34.0, 418.0, c);
+            draw_pill_btn(st, pm, HitRect::new(WF - 166.0, 408.0, 132.0, 40.0), "Scan", true, c.accent, c, PocketHit::RealWifiScan);
+
+            if data.sysctl.wifi_networks.is_empty() {
+                draw_sekai_card(pm, 30.0, 460.0, WF - 60.0, 110.0, 22.0, c.skia);
+                draw_text(&mut st.font_system, &mut st.swash_cache, pm, "No networks listed · Tap Scan above", 50.0, 502.0, WF - 100.0, 26.0, 16.0, true, Align::Center, c.ink_sub);
+            } else {
+                let mut ny = 458.0;
+                for net in data.sysctl.wifi_networks.iter().take(6) {
+                    let r = HitRect::new(30.0, ny, WF - 60.0, 82.0);
+                    draw_sekai_card(pm, r.x, r.y, r.w, r.h, 20.0, c.skia);
+                    draw_diamond(pm, r.x + 26.0, r.y + 41.0, 6.5, if net.active { c.skia.green } else { c.skia.accent_mint }, Some(c.skia.line));
+                    let lock_mark = if net.secured { " · Lock" } else { "" };
+                    draw_text(&mut st.font_system, &mut st.swash_cache, pm, &trim_chars(&net.ssid, 22), r.x + 48.0, r.y + 18.0, 320.0, 26.0, 17.5, true, Align::Left, c.ink);
+                    draw_text(&mut st.font_system, &mut st.swash_cache, pm, &format!("Signal {}%{lock_mark}", net.signal), r.x + 48.0, r.y + 46.0, 280.0, 22.0, 13.5, false, Align::Left, c.ink_sub);
+                    let btn_hit = if net.active {
+                        PocketHit::RealWifiDisconnect
+                    } else {
+                        PocketHit::RealWifiConnect(net.ssid.clone())
+                    };
+                    draw_pill_btn(st, pm, HitRect::new(r.x + r.w - 146.0, r.y + 19.0, 128.0, 44.0), if net.active { "Disconnect" } else { "Connect" }, net.active, if net.active { c.coral } else { c.accent }, c, btn_hit);
+                    ny += 90.0;
+                }
+            }
+            draw_section_lbl(st, pm, "VIRTUAL SIM CARRIER (DEV)", 34.0, 1020.0, c);
+            for (i, &name) in CARRIERS.iter().take(3).enumerate() {
+                draw_pill_btn(st, pm, HitRect::new(30.0 + (i as f32) * 202.0, 1050.0, 192.0, 44.0), name, st.persist.carrier == name, c.accent2, c, PocketHit::SettingsCarrier(i));
+            }
+        }
+        SettingsPage::Bluetooth => {
+            draw_toggle_card(
+                st,
+                pm,
+                188.0,
+                "Bluetooth Radio (Real)",
+                if data.sysctl.bt_enabled { "Adapter powered ON" } else { "Adapter powered OFF" },
+                data.sysctl.bt_enabled,
+                c,
+                PocketHit::ShadeToggleBt,
+            );
+            draw_section_lbl(st, pm, "PAIRED & NEARBY DEVICES", 34.0, 310.0, c);
+            draw_pill_btn(st, pm, HitRect::new(WF - 178.0, 300.0, 144.0, 40.0), if data.sysctl.bt_scanning { "Stop Scan" } else { "Scan BT" }, data.sysctl.bt_scanning, c.lavender, c, PocketHit::RealBtScan);
+
+            if data.sysctl.bt_devices.is_empty() {
+                draw_sekai_card(pm, 30.0, 358.0, WF - 60.0, 130.0, 24.0, c.skia);
+                draw_text(&mut st.font_system, &mut st.swash_cache, pm, "No Bluetooth devices yet\nEnable adapter & tap Scan BT", 50.0, 396.0, WF - 100.0, 62.0, 16.5, true, Align::Center, c.ink_sub);
+            } else {
+                let mut by = 356.0;
+                for dev in data.sysctl.bt_devices.iter().take(6) {
+                    let r = HitRect::new(30.0, by, WF - 60.0, 90.0);
+                    draw_sekai_card(pm, r.x, r.y, r.w, r.h, 22.0, c.skia);
+                    draw_sekai_pill(pm, r.x + 16.0, r.y + 20.0, 50.0, 50.0, 16.0, dev.connected, false, c.skia.lavender, c.skia);
+                    draw_icon(&mut st.font_system, &mut st.swash_cache, pm, "\u{e1a7}", r.x + 16.0, r.y + 26.0, 50.0, 38.0, 25.0, if dev.connected { c.on_accent } else { c.skia.ring_white });
+                    draw_text(&mut st.font_system, &mut st.swash_cache, pm, &trim_chars(&dev.name, 22), r.x + 80.0, r.y + 18.0, 320.0, 26.0, 17.5, true, Align::Left, c.ink);
+                    let bat_txt = dev.battery_pct.map(|b| format!(" · {b}%")).unwrap_or_default();
+                    let status_txt = if dev.connected { "Connected" } else if dev.paired { "Paired" } else { "Available" };
+                    draw_text(&mut st.font_system, &mut st.swash_cache, pm, &format!("{status_txt}{bat_txt}"), r.x + 80.0, r.y + 48.0, 300.0, 22.0, 13.5, false, Align::Left, c.ink_sub);
+                    draw_pill_btn(
+                        st,
+                        pm,
+                        HitRect::new(r.x + r.w - 148.0, r.y + 23.0, 130.0, 44.0),
+                        if dev.connected { "Disconnect" } else { "Connect" },
+                        dev.connected,
+                        if dev.connected { c.coral } else { c.lavender },
+                        c,
+                        PocketHit::RealBtToggleDev(dev.mac.clone(), !dev.connected),
+                    );
+                    by += 104.0;
+                }
+            }
+            draw_pill_btn(st, pm, HitRect::new(30.0, 1020.0, WF - 60.0, 54.0), "Open Full Network Hub", false, c.accent, c, PocketHit::RealOpenPanel("hub"));
+        }
+        SettingsPage::Sound => {
+            let vol = if data.extras.volume_muted { 0 } else { data.extras.volume_pct as i32 };
+            draw_sekai_card(pm, 30.0, 192.0, WF - 60.0, 186.0, 26.0, c.skia);
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, "MASTER OUTPUT VOLUME", 54.0, 212.0, 320.0, 22.0, 13.5, true, Align::Left, c.ink_sub);
+            draw_sticker_text(&mut st.font_system, &mut st.swash_cache, pm, &if data.extras.volume_muted { "MUTED".to_string() } else { format!("{vol}%") }, 54.0, 236.0, 260.0, 48.0, 38.0, 44.0, Align::Left, c.skia.number_fill_text, to_text(c.skia.ring_white), to_text(c.skia.line));
+            draw_slanted_gauge(pm, 54.0, 294.0, WF - 108.0, 22.0, (vol as f32 / 100.0).clamp(0.03, 1.0), if data.extras.volume_muted { c.skia.coral } else { c.skia.accent_mint }, c.skia);
+            for (i, (pct, lbl)) in [(20u8, "20%"), (45, "45%"), (70, "70%"), (100, "100%")].into_iter().enumerate() {
+                let act = !data.extras.volume_muted && (vol - i32::from(pct)).abs() <= 13;
+                draw_pill_btn(st, pm, HitRect::new(48.0 + (i as f32) * 142.0, 326.0, 132.0, 40.0), lbl, act, c.accent, c, PocketHit::RealSoundVol(pct));
+            }
+            draw_toggle_card(st, pm, 398.0, "Speaker Output Mute", "Toggle default PipeWire sink mute", data.extras.volume_muted, c, PocketHit::RealSoundMute);
+            draw_toggle_card(st, pm, 512.0, "Microphone Mute", "Toggle default PipeWire input mute", data.extras.mic_muted, c, PocketHit::RealSoundMicMute);
+
+            let active_sink = data.audio.sinks.iter().find(|s| s.is_default).map(|s| s.description.as_str()).unwrap_or("Default Output");
+            draw_sekai_card(pm, 30.0, 628.0, WF - 60.0, 126.0, 24.0, c.skia);
+            draw_diamond(pm, 58.0, 662.0, 6.0, c.skia.accent_cyan, None);
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, "ACTIVE OUTPUT & DSP", 76.0, 650.0, 340.0, 22.0, 13.5, true, Align::Left, c.ink_sub);
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, &trim_chars(active_sink, 34), 56.0, 682.0, WF - 112.0, 28.0, 18.0, true, Align::Left, c.ink);
+            let dsp_txt = if data.audio.easyeffects.running {
+                format!("EasyEffects: {} ({})", if data.audio.easyeffects.bypassed { "Bypassed" } else { "Active" }, trim_chars(&data.audio.easyeffects.active_preset, 20))
+            } else {
+                "EasyEffects: Not running".into()
+            };
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, &dsp_txt, 56.0, 714.0, WF - 112.0, 22.0, 14.0, false, Align::Left, c.accent);
+
+            draw_pill_btn(st, pm, HitRect::new(30.0, 780.0, WF - 60.0, 64.0), "Open ROG Ally EQ Pad", true, c.accent, c, PocketHit::RealOpenPanel("eqpad"));
+            draw_pill_btn(st, pm, HitRect::new(30.0, 862.0, WF - 60.0, 58.0), "Open Now Playing Control Hub", false, c.accent2, c, PocketHit::RealOpenPanel("hub"));
+        }
+        SettingsPage::Display => {
+            let br_pct = data.laptop.backlight.percent.clamp(0, 100) as i32;
+            draw_sekai_card(pm, 30.0, 188.0, WF - 60.0, 142.0, 24.0, c.skia);
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, &format!("LAPTOP BRIGHTNESS · {br_pct}%"), 54.0, 206.0, 340.0, 22.0, 13.5, true, Align::Left, c.ink_sub);
+            draw_slanted_gauge(pm, 54.0, 236.0, WF - 108.0, 20.0, (br_pct as f32 / 100.0).clamp(0.05, 1.0), c.skia.yellow, c.skia);
+            for (i, (pct, lbl)) in [(25u8, "25%"), (50, "50%"), (75, "75%"), (100, "100%")].into_iter().enumerate() {
+                draw_pill_btn(st, pm, HitRect::new(48.0 + (i as f32) * 142.0, 270.0, 132.0, 42.0), lbl, (br_pct - i32::from(pct)).abs() <= 12, c.skia.yellow, c, PocketHit::ShadeBrightness(pct));
+            }
+
+            draw_toggle_card(st, pm, 344.0, "Night Light (Real)", "Warm screen color temperature", data.sysctl.night_light_on, c, PocketHit::ShadeToggleNightLight);
+            draw_toggle_card(st, pm, 456.0, "Caffeine / Stay Awake", "Prevent screen idle & auto-suspend", data.sysctl.caffeine_on, c, PocketHit::ShadeToggleCaffeine);
+
+            draw_section_lbl(st, pm, "PHONE WALLPAPER", 34.0, 574.0, c);
+            for (i, wp) in PhoneWallpaper::ALL.into_iter().enumerate() {
+                let bx = 34.0 + ((i % 3) as f32) * 198.0;
+                let by = 602.0 + ((i / 3) as f32) * 56.0;
+                draw_pill_btn(st, pm, HitRect::new(bx, by, 188.0, 46.0), wp.label(), st.persist.wallpaper == wp, c.accent, c, PocketHit::SettingsWallpaper(wp));
+            }
+
+            draw_section_lbl(st, pm, "3D CHASSIS ANGLE & SIDE", 34.0, 728.0, c);
+            for (i, pr) in [PhonePosePreset::RightTilt, PhonePosePreset::LeftTilt, PhonePosePreset::Flat].into_iter().enumerate() {
+                draw_pill_btn(st, pm, HitRect::new(34.0 + (i as f32) * 198.0, 756.0, 188.0, 46.0), pr.label(), st.persist.pose_preset == pr, c.accent2, c, PocketHit::SettingsPose(pr));
+            }
+            for (i, pos) in [PhonePosition::Left, PhonePosition::Center, PhonePosition::Right].into_iter().enumerate() {
+                draw_pill_btn(st, pm, HitRect::new(34.0 + (i as f32) * 198.0, 812.0, 188.0, 44.0), pos.label(), st.persist.position == pos, c.green, c, PocketHit::SettingsPosition(pos));
+            }
+
+            draw_toggle_card(st, pm, 872.0, "Phone Enamel Dark Mode", "Toggle WibuPhone interior Dark / Light", st.persist.dark_mode, c, PocketHit::SettingsToggleDark);
+            draw_toggle_card(st, pm, 984.0, "Phone Lock Screen", "Require fingerprint tap when opened", st.persist.lock_screen_enabled, c, PocketHit::SettingsToggleLockScreen);
+        }
+        SettingsPage::Shell => {
+            draw_section_lbl(st, pm, "SHELL THEME MODE (REAL)", 34.0, 190.0, c);
+            for (i, (val, lbl)) in [("dark", "Dark"), ("darker", "Darker"), ("light", "Light")].into_iter().enumerate() {
+                draw_pill_btn(st, pm, HitRect::new(34.0 + (i as f32) * 198.0, 220.0, 188.0, 50.0), lbl, data.shell_cfg.theme_mode == val, c.accent, c, PocketHit::RealCfgThemeMode(val.into()));
+            }
+            draw_section_lbl(st, pm, "TOP BAR STYLE", 34.0, 290.0, c);
+            for (i, (val, lbl)) in [("float", "Float"), ("capsule", "Capsule"), ("straight", "Straight"), ("glass", "Glass")].into_iter().enumerate() {
+                draw_pill_btn(st, pm, HitRect::new(34.0 + (i as f32) * 148.0, 320.0, 138.0, 48.0), lbl, data.shell_cfg.bar_style == val, c.accent2, c, PocketHit::RealCfgBarStyle(val.into()));
+            }
+            draw_section_lbl(st, pm, "DOCK POSITION", 34.0, 388.0, c);
+            for (i, (val, lbl)) in [("left", "Left"), ("right", "Right"), ("bottom", "Bottom")].into_iter().enumerate() {
+                draw_pill_btn(st, pm, HitRect::new(34.0 + (i as f32) * 198.0, 418.0, 188.0, 48.0), lbl, data.shell_cfg.dock_position == val, c.green, c, PocketHit::RealCfgDockPos(val.into()));
+            }
+            draw_section_lbl(st, pm, "LOCKSCREEN STYLE", 34.0, 486.0, c);
+            for (i, (val, lbl)) in [("gacha", "Gacha Card"), ("poster", "Calendar Poster")].into_iter().enumerate() {
+                draw_pill_btn(st, pm, HitRect::new(34.0 + (i as f32) * 298.0, 516.0, 286.0, 48.0), lbl, data.shell_cfg.lock_style == val, c.lavender, c, PocketHit::RealCfgLockStyle(val.into()));
+            }
+            draw_toggle_card(st, pm, 584.0, "Auto-Show Top Bar", "Reveal bar when cursor hits top edge", data.shell_cfg.auto_show_bar, c, PocketHit::RealCfgToggleAutoBar);
+            draw_toggle_card(st, pm, 696.0, "Auto-Show Dock", "Reveal dock when cursor hits dock edge", data.shell_cfg.auto_show_dock, c, PocketHit::RealCfgToggleAutoDock);
+            draw_toggle_card(st, pm, 808.0, "24-Hour Clock & Seconds", "Click toggles 24h · toggle seconds below", data.shell_cfg.clock_24h, c, PocketHit::RealCfgToggleClock24h);
+            draw_pill_btn(st, pm, HitRect::new(34.0, 922.0, 186.0, 48.0), if data.shell_cfg.clock_seconds { "Sec: ON" } else { "Sec: OFF" }, data.shell_cfg.clock_seconds, c.yellow, c, PocketHit::RealCfgToggleClockSec);
+            draw_pill_btn(st, pm, HitRect::new(232.0, 922.0, 190.0, 48.0), if data.shell_cfg.desktop_widgets_enabled { "Widgets: ON" } else { "Widgets: OFF" }, data.shell_cfg.desktop_widgets_enabled, c.accent, c, PocketHit::RealCfgToggleWidgets);
+            draw_pill_btn(st, pm, HitRect::new(434.0, 922.0, 186.0, 48.0), if data.shell_cfg.updates_check_aur { "AUR: ON" } else { "AUR: OFF" }, data.shell_cfg.updates_check_aur, c.green, c, PocketHit::RealCfgToggleAur);
+
+            draw_pill_btn(st, pm, HitRect::new(34.0, 992.0, 286.0, 56.0), "Wallpaper Studio", true, c.accent, c, PocketHit::RealOpenPanel("wallpapers"));
+            draw_pill_btn(st, pm, HitRect::new(334.0, 992.0, 286.0, 56.0), "Keybinds Cheatsheet", false, c.accent2, c, PocketHit::RealOpenPanel("keybinds"));
         }
         SettingsPage::Battery => {
             let cap = data.laptop.power_supply.battery_capacity.clamp(0, 100);
             let ac = data.laptop.power_supply.ac_online;
-            draw_sekai_card(pm, 34.0, 198.0, WF - 68.0, 236.0, 28.0, c.skia);
-            draw_sticker_text(
-                &mut st.font_system,
-                &mut st.swash_cache,
-                pm,
-                &format!("{cap}%"),
-                40.0,
-                220.0,
-                WF - 80.0,
-                82.0,
-                68.0,
-                76.0,
-                Align::Center,
-                c.skia.number_fill_text,
-                to_text(c.skia.ring_white),
-                to_text(c.skia.line),
-            );
-            draw_slanted_gauge(
-                pm,
-                78.0,
-                314.0,
-                WF - 156.0,
-                22.0,
-                (cap as f32 / 100.0).clamp(0.03, 1.0),
-                if ac { c.skia.green } else if cap <= 20 { c.skia.coral } else { c.skia.accent_mint },
-                c.skia,
-            );
-            draw_text(
-                &mut st.font_system,
-                &mut st.swash_cache,
-                pm,
-                if ac { "HyperCharge 240W Active" } else { "Discharging · 144Hz Saver" },
-                40.0,
-                352.0,
-                WF - 80.0,
-                28.0,
-                18.5,
-                true,
-                Align::Center,
-                c.ink,
-            );
-            draw_text(
-                &mut st.font_system,
-                &mut st.swash_cache,
-                pm,
-                "Synced live with your real laptop battery",
-                40.0,
-                388.0,
-                WF - 80.0,
-                24.0,
-                14.5,
-                false,
-                Align::Center,
-                c.ink_sub,
-            );
-            let specs = [
-                ("Battery Health", "100% (Immortal)"),
-                ("Laptop CPU Temp", &format!("{}°C", data.laptop.telemetry.cpu_temp)),
-                ("Power Profile", &data.laptop.mode),
-                ("Est. Runtime", "Unlimited (Virtual)"),
-            ];
-            let mut sy = 460.0;
-            for (k, v) in specs {
-                draw_sekai_card(pm, 34.0, sy, WF - 68.0, 78.0, 20.0, c.skia);
-                draw_diamond(pm, 58.0, sy + 39.0, 5.5, c.skia.accent_mint, None);
-                draw_text(&mut st.font_system, &mut st.swash_cache, pm, k, 74.0, sy + 26.0, 280.0, 26.0, 18.0, true, Align::Left, c.ink);
-                draw_text(&mut st.font_system, &mut st.swash_cache, pm, v, WF - 290.0, sy + 26.0, 232.0, 26.0, 18.0, true, Align::Right, c.accent);
-                sy += 92.0;
+            draw_sekai_card(pm, 34.0, 188.0, WF - 68.0, 210.0, 28.0, c.skia);
+            draw_sticker_text(&mut st.font_system, &mut st.swash_cache, pm, &format!("{cap}%"), 40.0, 206.0, WF - 80.0, 76.0, 62.0, 70.0, Align::Center, c.skia.number_fill_text, to_text(c.skia.ring_white), to_text(c.skia.line));
+            draw_slanted_gauge(pm, 78.0, 294.0, WF - 156.0, 22.0, (cap as f32 / 100.0).clamp(0.03, 1.0), if ac { c.skia.green } else if cap <= 20 { c.skia.coral } else { c.skia.accent_mint }, c.skia);
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, if ac { "AC Connected · Charging" } else { "Discharging on Battery" }, 40.0, 332.0, WF - 80.0, 26.0, 18.0, true, Align::Center, c.ink);
+            let cpu_t = if data.laptop.telemetry.cpu_temp >= 0 {
+                format!("CPU {}°C", data.laptop.telemetry.cpu_temp)
+            } else {
+                "CPU N/A".into()
+            };
+            let fan_t = if data.laptop.telemetry.cpu_fan >= 0 {
+                format!(" · Fan {} RPM", data.laptop.telemetry.cpu_fan)
+            } else {
+                String::new()
+            };
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, &format!("{cpu_t}{fan_t} · Limits {}–{}%", data.laptop.battery.charge_start, data.laptop.battery.charge_end), 40.0, 364.0, WF - 80.0, 22.0, 13.8, false, Align::Center, c.ink_sub);
+
+            draw_section_lbl(st, pm, "POWER PROFILE (REAL)", 34.0, 420.0, c);
+            let cur_mode = data.laptop.mode.to_ascii_lowercase();
+            for (i, (m, lbl, col)) in [("battery", "Saver", c.green), ("balanced", "Balanced", c.accent), ("performance", "Perf", c.coral)].into_iter().enumerate() {
+                let act = cur_mode.contains(m) || (m == "battery" && (cur_mode.contains("quiet") || cur_mode.contains("saver")));
+                draw_pill_btn(st, pm, HitRect::new(34.0 + (i as f32) * 198.0, 450.0, 188.0, 58.0), lbl, act, col, c, PocketHit::RealPowerMode(m.into()));
             }
+            draw_section_lbl(st, pm, "FAN CONTROL (REAL)", 34.0, 530.0, c);
+            let cur_fan = data.laptop.fan_mode.to_ascii_lowercase();
+            for (i, (fm, lbl)) in [("auto", "Auto"), ("silent", "Silent"), ("max", "Turbo")].into_iter().enumerate() {
+                draw_pill_btn(st, pm, HitRect::new(34.0 + (i as f32) * 198.0, 560.0, 188.0, 54.0), lbl, cur_fan.contains(fm), c.lavender, c, PocketHit::RealFanMode(fm.into()));
+            }
+            if data.laptop.keyboard.fn_lock_supported {
+                draw_toggle_card(st, pm, 640.0, "Hardware Fn Lock", "Toggle primary F1–F12 key behavior", data.laptop.keyboard.fn_lock, c, PocketHit::RealToggleFnLock);
+            }
+            draw_sekai_card(pm, 34.0, 766.0, WF - 68.0, 146.0, 24.0, c.skia);
+            let pwr_t = if data.laptop.telemetry.cpu_power_w >= 0.0 {
+                format!("{:.1}W", data.laptop.telemetry.cpu_power_w)
+            } else {
+                "N/A".into()
+            };
+            let gpu_t = match (data.laptop.telemetry.gpu_temp >= 0, data.laptop.telemetry.gpu_clock_mhz >= 0) {
+                (true, true) => format!("{}°C / {} MHz", data.laptop.telemetry.gpu_temp, data.laptop.telemetry.gpu_clock_mhz),
+                (true, false) => format!("{}°C (idle)", data.laptop.telemetry.gpu_temp),
+                (false, true) => format!("{} MHz", data.laptop.telemetry.gpu_clock_mhz),
+                (false, false) => "N/A".into(),
+            };
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, &format!("CPU Power: {pwr_t}  ·  GPU: {gpu_t}"), 56.0, 804.0, WF - 112.0, 26.0, 16.5, true, Align::Left, c.ink);
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, &format!("Active Profile: {}", data.laptop.active_profile_name), 56.0, 846.0, WF - 112.0, 24.0, 14.5, false, Align::Left, c.accent);
+        }
+        SettingsPage::Storage => {
+            let used = st.real_sys.disk_used_gb;
+            let total = st.real_sys.disk_total_gb.max(1.0);
+            let frac = (used / total).clamp(0.03, 1.0);
+            let cr = HitRect::new(34.0, 196.0, WF - 68.0, 196.0);
+            draw_sekai_card(pm, cr.x, cr.y, cr.w, cr.h, 26.0, c.skia);
+            draw_sticker_text(&mut st.font_system, &mut st.swash_cache, pm, &format!("{used:.1} / {total:.0} GB"), cr.x + 24.0, cr.y + 22.0, cr.w - 48.0, 44.0, 32.0, 38.0, Align::Left, c.skia.number_fill_text, to_text(c.skia.ring_white), to_text(c.skia.line));
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, "Real Root Filesystem (df /)", cr.x + 24.0, cr.y + 72.0, 360.0, 24.0, 15.0, false, Align::Left, c.ink_sub);
+            draw_slanted_gauge(pm, cr.x + 24.0, cr.y + 118.0, cr.w - 48.0, 26.0, frac, if frac > 0.85 { c.skia.coral } else { c.skia.accent_mint }, c.skia);
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, &format!("{:.1}% used · {:.1} GB free", frac * 100.0, (total - used).max(0.0)), cr.x + 24.0, cr.y + 154.0, cr.w - 48.0, 22.0, 14.0, true, Align::Left, c.accent);
+
+            let mem_frac = if st.real_sys.mem_total_gb > 0.0 {
+                (st.real_sys.mem_used_gb / st.real_sys.mem_total_gb).clamp(0.03, 1.0)
+            } else {
+                0.0
+            };
+            draw_sekai_card(pm, 34.0, 414.0, WF - 68.0, 140.0, 24.0, c.skia);
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, "REAL SYSTEM MEMORY (RAM)", 58.0, 434.0, 360.0, 22.0, 13.5, true, Align::Left, c.ink_sub);
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, &format!("{:.2} / {:.2} GB", st.real_sys.mem_used_gb, st.real_sys.mem_total_gb), 58.0, 464.0, WF - 116.0, 30.0, 22.0, true, Align::Left, c.ink);
+            draw_slanted_gauge(pm, 58.0, 506.0, WF - 116.0, 22.0, mem_frac, c.skia.accent_cyan, c.skia);
+
+            draw_sekai_card(pm, 34.0, 578.0, WF - 68.0, 96.0, 22.0, c.skia);
+            draw_diamond(pm, 64.0, 626.0, 7.0, c.skia.yellow, Some(c.skia.line));
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, "Wibu-Shell Cache (~/.cache/wibu-shell)", 86.0, 598.0, 480.0, 26.0, 16.5, true, Align::Left, c.ink);
+            draw_text(&mut st.font_system, &mut st.swash_cache, pm, &format!("{:.1} MB total (thumbnails & temp frames)", st.real_sys.cache_mb), 86.0, 630.0, 480.0, 22.0, 14.0, false, Align::Left, c.ink_sub);
+
+            draw_pill_btn(st, pm, HitRect::new(34.0, 704.0, 286.0, 58.0), "Refresh Stats", false, c.accent2, c, PocketHit::RealRefreshStorage);
+            draw_pill_btn(st, pm, HitRect::new(334.0, 704.0, 286.0, 58.0), "Clean Temp Cache", true, c.accent, c, PocketHit::SettingsCleanCache);
+            draw_pill_btn(st, pm, HitRect::new(34.0, 782.0, WF - 68.0, 56.0), "Open Clipboard Studio", false, c.lavender, c, PocketHit::RealOpenPanel("clipboard"));
         }
         SettingsPage::About => {
-            let hero = HitRect::new(34.0, 198.0, WF - 68.0, 168.0);
+            let hero = HitRect::new(34.0, 188.0, WF - 68.0, 148.0);
             draw_sekai_plate(pm, hero.x, hero.y, hero.w, hero.h, 28.0, c.skia.accent_mint, c.skia.accent_cyan, c.skia);
-            draw_sticker_text(
-                &mut st.font_system,
-                &mut st.swash_cache,
-                pm,
-                "WibuOS 3.0",
-                hero.x,
-                hero.y + 30.0,
-                hero.w,
-                56.0,
-                44.0,
-                50.0,
-                Align::Center,
-                c.skia.number_fill_text,
-                to_text(c.skia.ring_white),
-                to_text(c.skia.line),
-            );
+            draw_sticker_text(&mut st.font_system, &mut st.swash_cache, pm, "WibuOS 4.0", hero.x, hero.y + 24.0, hero.w, 54.0, 42.0, 48.0, Align::Center, c.skia.number_fill_text, to_text(c.skia.ring_white), to_text(c.skia.line));
             draw_text(
                 &mut st.font_system,
                 &mut st.swash_cache,
                 pm,
                 if st.persist.dev_mode {
-                    "Developer Mode Unlocked! (Easter Egg)"
+                    "Developer Mode Active! (Tap 5x Easter Egg)"
                 } else {
-                    "Tap this card 5x for secret Developer Mode!"
+                    "Real Desktop Bridge · Tap 5x for Dev Mode"
                 },
                 hero.x + 20.0,
-                hero.y + 106.0,
+                hero.y + 92.0,
                 hero.w - 40.0,
-                28.0,
-                16.0,
+                26.0,
+                15.0,
                 true,
                 Align::Center,
                 c.on_accent,
@@ -1915,20 +2054,24 @@ fn draw_app_settings(
             st.hits.push((hero, PocketHit::SettingsAboutTap));
 
             let rows = [
-                ("Device Name", "WibuPhone 9 Pro Max"),
-                ("Chipset", "Snapdragon Wibu 8 Elite"),
-                ("Memory", "24 GB LPDDR5X (+64GB Cloud)"),
-                ("Display", "6.78\" AMOLED 144 Hz VSync"),
-                ("Stack", "Rust + Iced Wayland Native"),
-                ("Secret Dial Codes", "*#06#  ·  *#1337#  ·  911"),
+                ("Host", format!("{}@{}", st.real_sys.user, st.real_sys.hostname)),
+                ("Kernel", if st.real_sys.kernel.is_empty() { "Linux Wayland".into() } else { st.real_sys.kernel.clone() }),
+                ("CPU", if st.real_sys.cpu_model.is_empty() { "Unknown".into() } else { trim_chars(&st.real_sys.cpu_model, 48) }),
+                ("Niri Session", format!("{} workspaces · {} open windows", data.niri.workspaces.len(), data.niri.windows.len())),
+                ("UI Engine", "Rust + Iced Wayland + tiny-skia".to_string()),
             ];
-            let mut ay = 396.0;
+            let mut ay = 356.0;
             for (k, v) in rows {
-                draw_sekai_card(pm, 34.0, ay, WF - 68.0, 78.0, 20.0, c.skia);
-                draw_text(&mut st.font_system, &mut st.swash_cache, pm, k, 56.0, ay + 14.0, 500.0, 22.0, 13.5, true, Align::Left, c.ink_sub);
-                draw_text(&mut st.font_system, &mut st.swash_cache, pm, &trim_chars(v, 36), 56.0, ay + 40.0, WF - 116.0, 26.0, 18.0, true, Align::Left, c.ink);
-                ay += 90.0;
+                draw_sekai_card(pm, 34.0, ay, WF - 68.0, 74.0, 20.0, c.skia);
+                draw_text(&mut st.font_system, &mut st.swash_cache, pm, k, 56.0, ay + 12.0, 500.0, 20.0, 13.0, true, Align::Left, c.ink_sub);
+                draw_text(&mut st.font_system, &mut st.swash_cache, pm, &v, 56.0, ay + 36.0, WF - 116.0, 26.0, 17.5, true, Align::Left, c.ink);
+                ay += 86.0;
             }
+            draw_section_lbl(st, pm, "REAL SYSTEM ACTIONS", 34.0, 804.0, c);
+            draw_pill_btn(st, pm, HitRect::new(34.0, 834.0, 286.0, 56.0), "Reload Niri", false, c.accent, c, PocketHit::RealReloadNiri);
+            draw_pill_btn(st, pm, HitRect::new(334.0, 834.0, 286.0, 56.0), "Lock Desktop", true, c.coral, c, PocketHit::RealLockDesktop);
+            draw_pill_btn(st, pm, HitRect::new(34.0, 906.0, 286.0, 56.0), "System Monitor", false, c.accent2, c, PocketHit::RealOpenPanel("monitor"));
+            draw_pill_btn(st, pm, HitRect::new(334.0, 906.0, 286.0, 56.0), "Power Menu", false, c.yellow, c, PocketHit::RealOpenPanel("powermenu"));
         }
     }
 }
@@ -2549,7 +2692,8 @@ fn draw_app_camera(st: &mut PocketPhoneState, pm: &mut Pixmap, c: OsColors) {
     st.hits.push((sr, PocketHit::CameraShutter));
 
     let last_lbl = st.persist.photos.first().map(|p| p.title.as_str()).unwrap_or("No photos yet");
-    draw_text(&mut st.font_system, &mut st.swash_cache, pm, &trim_chars(last_lbl, 16), WF - 210.0, 988.0, 174.0, 30.0, 14.0, true, Align::Right, c.skia.ring_white);
+    draw_text(&mut st.font_system, &mut st.swash_cache, pm, &trim_chars(last_lbl, 16), WF - 210.0, 954.0, 174.0, 24.0, 13.5, true, Align::Right, c.skia.ring_white);
+    draw_pill_btn(st, pm, HitRect::new(WF - 196.0, 988.0, 160.0, 48.0), "Real Shot", true, c.skia.accent_mint, c, PocketHit::RealTakeShot);
 }
 
 // ---------------------------------------------------------------------------
