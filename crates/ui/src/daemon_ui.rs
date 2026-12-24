@@ -20,7 +20,10 @@ use crate::dock::{
 use crate::emoji_picker::{EMOJI_SEARCH_ID, EmojiMsg, EmojiPickerState};
 use crate::eq_pad::{EqPadMsg, EqPadState};
 use crate::eq_widget::PresetCategory;
-use crate::game_hud::{HUD_SZ, view_game_hud};
+use crate::game_hud::{
+    HUD_SZ, HudMoveState, HudMsg, hud_preset_pos, resolve_hud_pos, view_game_hud,
+    view_game_hud_move,
+};
 use crate::gamepad::GamepadReader;
 use crate::hub_screen::{HubData, HubHit, HubPhoneState, HubTab};
 use crate::ipc::{fetch_all_sync, fetch_apps_sync, rpc};
@@ -119,6 +122,7 @@ enum DaemonMsg {
     LyricsLoaded(LyricsSnapshot),
     LyricsTick,
     Desktop(DesktopMsg),
+    Hud(HudMsg),
     DesktopVizTick,
     Keybinds(KeybindsMsg),
     Emoji(EmojiMsg),
@@ -287,6 +291,7 @@ struct WibuUiDaemon {
     wall_vis: bool,
     settings_vis: bool,
     hud_vis: bool,
+    hud_edit: HudMoveState,
     lyrics_hud_vis: bool,
     desktop_vis: bool,
     desktop_edit_layer: bool,
@@ -695,6 +700,7 @@ impl WibuUiDaemon {
                 wall_vis: false,
                 settings_vis: false,
                 hud_vis: false,
+                hud_edit: HudMoveState::default(),
                 lyrics_hud_vis: false,
                 desktop_vis: false,
                 desktop_edit_layer: false,
@@ -2598,23 +2604,81 @@ impl WibuUiDaemon {
     }
 
     fn set_hud_visible(&mut self, visible: bool) -> Task<DaemonMsg> {
-        if visible == self.hud_vis {
+        if visible == self.hud_vis && !self.hud_edit.edit_mode {
             return Task::none();
         }
         self.hud_vis = visible;
         if visible {
+            self.hud_edit.edit_mode = false;
+            self.hud_edit.end_drag();
+            let (hx, hy) = resolve_hud_pos(self.shell_cfg.hud_x, self.shell_cfg.hud_y);
+            self.hud_edit.x = hx;
+            self.hud_edit.y = hy;
+            let close_old = close_overlay(&mut self.hud_id);
             let (id, show) = spawn_overlay(
                 HUD_SZ,
-                Anchor::Top | Anchor::Right,
-                (64, 16, 0, 0),
+                Anchor::Top | Anchor::Left,
+                (hy, 0, 0, hx),
                 Layer::Overlay,
                 KeyboardInteractivity::None,
                 true,
             );
             self.hud_id = Some(id);
-            Task::batch([show, self.refresh_extras_task(), Self::fetch_smart_modes_task()])
+            Task::batch([close_old, show, self.refresh_extras_task(), Self::fetch_smart_modes_task()])
         } else {
+            self.hud_edit.edit_mode = false;
+            self.hud_edit.end_drag();
             close_overlay(&mut self.hud_id)
+        }
+    }
+
+    fn reposition_hud_surface(&mut self) -> Task<DaemonMsg> {
+        if !self.hud_vis || self.hud_edit.edit_mode {
+            return Task::none();
+        }
+        let Some(id) = self.hud_id else {
+            return Task::none();
+        };
+        let (hx, hy) = resolve_hud_pos(self.shell_cfg.hud_x, self.shell_cfg.hud_y);
+        self.hud_edit.x = hx;
+        self.hud_edit.y = hy;
+        Task::done(DaemonMsg::MarginChange {
+            id,
+            margin: (hy, 0, 0, hx),
+        })
+    }
+
+    fn set_hud_edit_mode(&mut self, enable: bool) -> Task<DaemonMsg> {
+        if enable {
+            let close_others = self.close_competing_overlays("hud_move");
+            let close_old = close_overlay(&mut self.hud_id);
+            let (hx, hy) = resolve_hud_pos(self.shell_cfg.hud_x, self.shell_cfg.hud_y);
+            self.hud_edit.x = hx;
+            self.hud_edit.y = hy;
+            self.hud_edit.edit_mode = true;
+            self.hud_edit.end_drag();
+            self.hud_vis = true;
+            let full_anchor = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+            let (id, show) = spawn_overlay(
+                SCRIM_SZ,
+                full_anchor,
+                (0, 0, 0, 0),
+                Layer::Overlay,
+                KeyboardInteractivity::OnDemand,
+                false,
+            );
+            self.hud_id = Some(id);
+            Task::batch([close_others, close_old, show, self.refresh_extras_task()])
+        } else {
+            self.hud_edit.edit_mode = false;
+            self.hud_edit.end_drag();
+            let mut cfg = self.shell_cfg.clone();
+            cfg.hud_x = self.hud_edit.x;
+            cfg.hud_y = self.hud_edit.y;
+            self.apply_shell_config(cfg.clone());
+            let save = Self::save_config_task(cfg);
+            let show_ct = self.set_hud_visible(true);
+            Task::batch([save, show_ct])
         }
     }
 
@@ -2638,6 +2702,7 @@ impl WibuUiDaemon {
             &cfg.custom_palette,
         );
         self.settings_studio.config = cfg.clone();
+        self.hud_edit.sync_from_config(cfg.hud_x, cfg.hud_y);
         self.shell_cfg = cfg;
         pos_changed
     }
@@ -3869,12 +3934,31 @@ impl WibuUiDaemon {
                     "dock-files" => self.open_dock_files_popup(FilesTab::QuickFiles),
                     "dock-shelf" => self.open_dock_files_popup(FilesTab::Shelf),
                     "hud" => {
-                        let target = match title.as_deref() {
-                            Some("on") | Some("true") | Some("1") => true,
-                            Some("off") | Some("false") | Some("0") => false,
-                            _ => !self.hud_vis,
-                        };
-                        self.set_hud_visible(target)
+                        match title.as_deref() {
+                            Some("move" | "edit" | "drag") => self.set_hud_edit_mode(true),
+                            Some("reset") => {
+                                self.hud_edit.reset();
+                                let mut cfg = self.shell_cfg.clone();
+                                cfg.hud_x = -1;
+                                cfg.hud_y = -1;
+                                self.apply_shell_config(cfg.clone());
+                                Task::batch([Self::save_config_task(cfg), self.reposition_hud_surface()])
+                            }
+                            Some(p) if hud_preset_pos(p).is_some() => {
+                                let (px, py) = hud_preset_pos(p).unwrap_or((1464, 1020));
+                                let mut cfg = self.shell_cfg.clone();
+                                cfg.hud_x = px;
+                                cfg.hud_y = py;
+                                self.apply_shell_config(cfg.clone());
+                                Task::batch([Self::save_config_task(cfg), self.reposition_hud_surface()])
+                            }
+                            Some("on") | Some("true") | Some("1") => self.set_hud_visible(true),
+                            Some("off") | Some("false") | Some("0") => self.set_hud_visible(false),
+                            _ => {
+                                let next = !self.hud_vis;
+                                self.set_hud_visible(next)
+                            }
+                        }
                     }
                     "dock-timer" => {
                         let target = DockPopup::Timer;
@@ -4305,6 +4389,7 @@ impl WibuUiDaemon {
                     }
                 }
                 tasks.push(self.sync_bar_mode());
+                tasks.push(self.reposition_hud_surface());
                 tasks.push(self.sync_desktop_widgets_surface());
                 Task::batch(tasks)
             }
@@ -4330,6 +4415,29 @@ impl WibuUiDaemon {
                 self.desktop_widgets.step_phase(0.016);
                 Task::none()
             }
+            DaemonMsg::Hud(msg) => match msg {
+                HudMsg::DragStart => {
+                    self.hud_edit.begin_drag();
+                    Task::none()
+                }
+                HudMsg::FinishMove => self.set_hud_edit_mode(false),
+                HudMsg::ResetPos => {
+                    self.hud_edit.reset();
+                    Task::none()
+                }
+                HudMsg::HideNow => {
+                    self.hud_edit.edit_mode = false;
+                    self.hud_edit.end_drag();
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.game_hud_on_game = false;
+                    self.apply_shell_config(cfg.clone());
+                    Task::batch([
+                        Self::save_config_task(cfg),
+                        Self::set_smart_mode_task(None, None, Some(false)),
+                        self.set_hud_visible(false),
+                    ])
+                }
+            },
             DaemonMsg::Desktop(msg) => match msg {
                 DesktopMsg::ToggleAutoSuspend => {
                     let mut cfg = self.shell_cfg.clone();
@@ -5583,6 +5691,22 @@ impl WibuUiDaemon {
                     self.settings_studio
                         .set_status("Auto Game Telemetry HUD diperbarui");
                     Self::save_config_task(cfg)
+                }
+                SettingsMsg::SetHudPreset(preset) => {
+                    if let Some((px, py)) = hud_preset_pos(&preset) {
+                        let mut cfg = self.shell_cfg.clone();
+                        cfg.hud_x = px;
+                        cfg.hud_y = py;
+                        self.apply_shell_config(cfg.clone());
+                        self.settings_studio
+                            .set_status(format!("Posisi Game HUD diubah ke {}", preset.to_ascii_uppercase()));
+                        return Task::batch([Self::save_config_task(cfg), self.reposition_hud_surface()]);
+                    }
+                    Task::none()
+                }
+                SettingsMsg::EnterHudMoveMode => {
+                    self.settings_studio.start_close();
+                    self.set_hud_edit_mode(true)
                 }
                 SettingsMsg::ManualCinemaToggle => {
                     let next = !self.modes.cinema_active;
@@ -6994,6 +7118,23 @@ impl WibuUiDaemon {
                 if let iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) = &ev {
                     self.shift_held = m.shift();
                 }
+                if self.hud_vis && self.hud_edit.edit_mode {
+                    match &ev {
+                        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position })
+                            if self.hud_edit.dragging =>
+                        {
+                            self.hud_edit.move_drag(*position);
+                            return Task::none();
+                        }
+                        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                            iced::mouse::Button::Left,
+                        )) if self.hud_edit.dragging => {
+                            self.hud_edit.end_drag();
+                            return Task::none();
+                        }
+                        _ => {}
+                    }
+                }
                 if self.desktop_vis && self.desktop_widgets.edit_mode {
                     match &ev {
                         iced::Event::Mouse(iced::mouse::Event::CursorMoved { position })
@@ -7018,6 +7159,19 @@ impl WibuUiDaemon {
                     ..
                 }) = ev
                 {
+                    if self.hud_vis && self.hud_edit.edit_mode {
+                        match key.as_ref() {
+                            keyboard::Key::Named(keyboard::key::Named::Escape)
+                            | keyboard::Key::Named(keyboard::key::Named::Enter) => {
+                                return self.set_hud_edit_mode(false);
+                            }
+                            keyboard::Key::Character("r") | keyboard::Key::Character("R") => {
+                                self.hud_edit.reset();
+                            }
+                            _ => {}
+                        }
+                        return Task::none();
+                    }
                     if self.desktop_vis && self.desktop_widgets.edit_mode {
                         match key.as_ref() {
                             keyboard::Key::Named(keyboard::key::Named::Escape) => {
@@ -8867,7 +9021,24 @@ impl WibuUiDaemon {
         } else if self.transition_id == Some(id) && self.transition_vis {
             self.transition_fx.view(&self.palette)
         } else if self.hud_id == Some(id) && self.hud_vis {
-            view_game_hud(&self.palette, &self.laptop, &self.extras, &self.modes)
+            if self.hud_edit.edit_mode {
+                view_game_hud_move(
+                    &self.palette,
+                    &self.laptop,
+                    &self.extras,
+                    &self.modes,
+                    &self.hud_edit,
+                )
+                .map(DaemonMsg::Hud)
+            } else {
+                view_game_hud(
+                    &self.palette,
+                    &self.laptop,
+                    &self.extras,
+                    &self.modes,
+                    self.hud_edit.x,
+                )
+            }
         } else if self.lyrics_hud_id == Some(id) && self.lyrics_hud_vis {
             view_lyrics_hud(
                 &self.palette,

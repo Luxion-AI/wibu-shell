@@ -50,6 +50,8 @@ pub enum SettingsMsg {
     ToggleAutoCinema,
     ToggleAutoGame,
     ToggleGameHudAuto,
+    SetHudPreset(String),
+    EnterHudMoveMode,
     ManualCinemaToggle,
     ManualGameToggle,
     ManualHudToggle,
@@ -607,10 +609,25 @@ impl SettingsStudioState {
         );
         let hud_auto = toggle_row(
             "Tampilkan Mini HUD saat Game",
-            "Kapsul suhu CPU/GPU/Watt click-through di pojok kanan atas",
+            "Kapsul suhu CPU/GPU/Watt click-through (default kanan-bawah)",
             cfg.game_hud_on_game,
             c,
             SettingsMsg::ToggleGameHudAuto,
+        );
+        let hud_pos_row = setting_row(
+            "Posisi Pill Game HUD",
+            "Pilih sudut cepat atau klik Geser untuk drag bebas di layar",
+            row![
+                choice_btn("TL", cfg.hud_x == 16 && cfg.hud_y == 66, c, SettingsMsg::SetHudPreset("tl".into())),
+                choice_btn("TC", cfg.hud_x == 740 && cfg.hud_y == 66, c, SettingsMsg::SetHudPreset("tc".into())),
+                choice_btn("TR", cfg.hud_x == 1464 && cfg.hud_y == 66, c, SettingsMsg::SetHudPreset("tr".into())),
+                choice_btn("BL", cfg.hud_x == 16 && cfg.hud_y == 1020, c, SettingsMsg::SetHudPreset("bl".into())),
+                choice_btn("BR", cfg.hud_x < 0 || (cfg.hud_x == 1464 && cfg.hud_y == 1020), c, SettingsMsg::SetHudPreset("br".into())),
+                choice_btn("Geser", false, c, SettingsMsg::EnterHudMoveMode),
+            ]
+            .spacing(4)
+            .into(),
+            c,
         );
 
         let manual_row = setting_row(
@@ -653,7 +670,7 @@ impl SettingsStudioState {
             c,
         );
 
-        column![status_card, auto_cin, auto_gam, hud_auto, manual_row, desktop_row]
+        column![status_card, auto_cin, auto_gam, hud_auto, hud_pos_row, manual_row, desktop_row]
             .spacing(7)
             .into()
     }

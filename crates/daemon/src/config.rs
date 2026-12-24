@@ -71,6 +71,16 @@ pub fn parse_toml_str(raw: &str) -> ShellConfig {
             "auto_cinema" => cfg.auto_cinema = parse_bool(val),
             "auto_game" => cfg.auto_game = parse_bool(val),
             "game_hud_on_game" => cfg.game_hud_on_game = parse_bool(val),
+            "hud_x" => {
+                if let Ok(x) = val.parse::<i32>() {
+                    cfg.hud_x = x.clamp(-1, 7680);
+                }
+            }
+            "hud_y" => {
+                if let Ok(y) = val.parse::<i32>() {
+                    cfg.hud_y = y.clamp(-1, 4320);
+                }
+            }
             "matugen_scheme" if !val.is_empty() => cfg.matugen_scheme = val.to_string(),
             "matugen_contrast" => {
                 if let Ok(c) = val.parse::<f32>() {
@@ -187,7 +197,9 @@ clip_auto_paste = {}\n\n\
 [modes]\n\
 auto_cinema = {}\n\
 auto_game = {}\n\
-game_hud_on_game = {}\n\n\
+game_hud_on_game = {}\n\
+hud_x = {}\n\
+hud_y = {}\n\n\
 [theme]\n\
 matugen_scheme = \"{}\"\n\
 matugen_contrast = {:.2}\n\
@@ -223,6 +235,8 @@ local_dir = \"{}\"\n",
         cfg.auto_cinema,
         cfg.auto_game,
         cfg.game_hud_on_game,
+        cfg.hud_x,
+        cfg.hud_y,
         cfg.matugen_scheme,
         cfg.matugen_contrast,
         cfg.rgb_sync_wallpaper,
@@ -279,6 +293,8 @@ mod tests {
             auto_cinema: false,
             auto_game: true,
             game_hud_on_game: true,
+            hud_x: 120,
+            hud_y: 960,
             matugen_scheme: "scheme-vibrant".into(),
             matugen_contrast: 0.35,
             rgb_sync_wallpaper: true,

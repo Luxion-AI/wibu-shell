@@ -563,6 +563,10 @@ pub struct UpdatesSnapshot {
     pub wibu_latest_sha: String,
 }
 
+const fn default_hud_coord() -> i32 {
+    -1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ShellConfig {
@@ -585,6 +589,10 @@ pub struct ShellConfig {
     pub auto_cinema: bool,
     pub auto_game: bool,
     pub game_hud_on_game: bool,
+    #[serde(default = "default_hud_coord")]
+    pub hud_x: i32,
+    #[serde(default = "default_hud_coord")]
+    pub hud_y: i32,
     pub matugen_scheme: String,
     pub matugen_contrast: f32,
     pub rgb_sync_wallpaper: bool,
@@ -620,6 +628,8 @@ impl Default for ShellConfig {
             auto_cinema: true,
             auto_game: true,
             game_hud_on_game: true,
+            hud_x: -1,
+            hud_y: -1,
             matugen_scheme: "scheme-tonal-spot".into(),
             matugen_contrast: 0.0,
             rgb_sync_wallpaper: false,
