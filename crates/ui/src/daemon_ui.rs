@@ -105,6 +105,8 @@ enum DaemonMsg {
     FrameTick(Instant),
     FallbackTick,
     DockGraceTick,
+    BarEdgeEnter,
+    BarEdgeExit,
     PocketCallTick,
     ClickOutside,
     DockClockTick(u64),
@@ -320,6 +322,9 @@ struct WibuUiDaemon {
     bar_y_spring: Spring1D,
     bar_closing: bool,
     bar_spring_ready: bool,
+    bar_auto_hidden: bool,
+    bar_peek_hover: bool,
+    bar_peek_leave_at: Option<Instant>,
     active_icon_cache: HashMap<String, ActiveAppIcon>,
     active_icon: ActiveAppIcon,
     album_art_key: Option<String>,
@@ -725,6 +730,9 @@ impl WibuUiDaemon {
                 bar_y_spring: Spring1D::new(if auto_bar { 1.0 } else { 0.0 }, 290.0, 25.0),
                 bar_closing: false,
                 bar_spring_ready: auto_bar,
+                bar_auto_hidden: false,
+                bar_peek_hover: false,
+                bar_peek_leave_at: None,
                 active_icon_cache: HashMap::new(),
                 active_icon: ActiveAppIcon::None,
                 album_art_key: None,
@@ -889,7 +897,9 @@ impl WibuUiDaemon {
                 );
             }
         }
-        if self.dock_vis && !self.dock.has_active_animation() && self.dock.has_pending_hide() {
+        if (self.dock_vis && !self.dock.has_active_animation() && self.dock.has_pending_hide())
+            || self.bar_has_pending_hide()
+        {
             subs.push(
                 iced::time::every(Duration::from_millis(200)).map(|_| DaemonMsg::DockGraceTick),
             );
@@ -932,7 +942,10 @@ impl WibuUiDaemon {
             );
         }
 
-        if self.bar_vis && self.shell_cfg.clock_seconds {
+        if self.bar_vis
+            && self.shell_cfg.clock_seconds
+            && (!self.bar_auto_hidden || self.bar_peek_hover || self.bar_y_spring.pos > 0.015)
+        {
             subs.push(iced::time::every(Duration::from_secs(1)).map(|_| DaemonMsg::ClockTick));
         }
         if self.shot_preview_vis && !self.shot_preview.has_active_animation() {
@@ -1612,6 +1625,9 @@ impl WibuUiDaemon {
     }
 
     fn shrink_bar_to_strip(&mut self) -> Task<DaemonMsg> {
+        if self.bar_auto_hidden && !self.bar_peek_hover {
+            self.bar_peek_leave_at = Some(Instant::now() + Duration::from_millis(350));
+        }
         close_overlay(&mut self.bar_popup_id)
     }
 
@@ -2745,12 +2761,149 @@ impl WibuUiDaemon {
         self.bar_popup_anim.close_instant();
         self.bar_closing = false;
         self.bar_spring_ready = false;
+        self.bar_peek_hover = false;
+        self.bar_peek_leave_at = None;
         self.bar_y_spring.snap(0.0);
         self.bar_margin_top = BAR_HIDDEN_TOP;
         Task::batch([
             close_overlay(&mut self.bar_popup_id),
             park_surface(self.bar_id, 0, Some((BAR_HIDDEN_TOP, 0, 0, 0)), true),
         ])
+    }
+
+    fn bar_has_pending_hide(&self) -> bool {
+        self.bar_auto_hidden
+            && !self.bar_peek_hover
+            && !self.bar_popup_anim.is_active()
+            && self.bar_peek_leave_at.is_some()
+    }
+
+    fn focused_wants_bar_hide(&self) -> bool {
+        self.niri
+            .windows
+            .iter()
+            .find(|w| w.is_focused)
+            .is_some_and(|w| w.should_auto_hide_bar())
+    }
+
+    /// Shrinks the hidden top bar into a 3px invisible top-edge hover sensor on `Layer::Overlay`
+    /// with `exclusive_zone = 0` so fullscreen games get 100% of the monitor without resizing on peek.
+    fn park_bar_edge_sensor(&mut self) -> Task<DaemonMsg> {
+        self.bar_closing = false;
+        self.bar_spring_ready = true;
+        self.bar_y_spring.snap(0.0);
+        self.bar_margin_top = 0;
+        Task::batch([
+            Task::done(DaemonMsg::LayerChange {
+                id: self.bar_id,
+                layer: Layer::Overlay,
+            }),
+            Task::done(DaemonMsg::ExclusiveZoneChange {
+                id: self.bar_id,
+                zone_size: 0,
+            }),
+            Task::done(DaemonMsg::MarginChange {
+                id: self.bar_id,
+                margin: (0, 0, 0, 0),
+            }),
+            Task::done(DaemonMsg::SetInputRegion {
+                id: self.bar_id,
+                callback: top_region(BAR_SZ.0 as i32, 3),
+            }),
+        ])
+    }
+
+    fn expand_bar_peek(&mut self) -> Task<DaemonMsg> {
+        self.bar_peek_hover = true;
+        self.bar_peek_leave_at = None;
+        self.bar_closing = false;
+        self.bar_spring_ready = true;
+        self.bar_y_spring.stiffness = 320.0;
+        self.bar_y_spring.damping = 28.0;
+        self.bar_y_spring.set_target(1.0);
+        self.bar_margin_top = 0;
+        Task::batch([
+            Task::done(DaemonMsg::LayerChange {
+                id: self.bar_id,
+                layer: Layer::Overlay,
+            }),
+            Task::done(DaemonMsg::SizeChange {
+                id: self.bar_id,
+                size: BAR_SZ,
+            }),
+            Task::done(DaemonMsg::ExclusiveZoneChange {
+                id: self.bar_id,
+                zone_size: 0,
+            }),
+            Task::done(DaemonMsg::MarginChange {
+                id: self.bar_id,
+                margin: (0, 0, 0, 0),
+            }),
+            Task::done(DaemonMsg::SetInputRegion {
+                id: self.bar_id,
+                callback: full_region(BAR_SZ.0 as i32, BAR_SZ.1 as i32),
+            }),
+        ])
+    }
+
+    /// Automatically hides the top bar (yielding `exclusive_zone = 0`) when a game or video
+    /// fills the screen — or when `bar_auto_hide` is enabled — and restores it seamlessly on exit.
+    fn sync_bar_mode(&mut self) -> Task<DaemonMsg> {
+        let want_auto_hide = self.shell_cfg.bar_auto_hide || self.focused_wants_bar_hide();
+        if want_auto_hide && !self.bar_auto_hidden {
+            if !self.bar_vis {
+                return Task::none();
+            }
+            self.bar_auto_hidden = true;
+            self.bar_peek_hover = false;
+            self.bar_peek_leave_at = None;
+            self.bar_popup_anim.close_instant();
+            self.bar_closing = true;
+            self.bar_spring_ready = true;
+            self.bar_y_spring.stiffness = 380.0;
+            self.bar_y_spring.damping = 38.0;
+            self.bar_y_spring.set_target(0.0);
+            self.bar_margin_top = 0;
+            return Task::batch([
+                close_overlay(&mut self.bar_popup_id),
+                Task::done(DaemonMsg::LayerChange {
+                    id: self.bar_id,
+                    layer: Layer::Overlay,
+                }),
+                Task::done(DaemonMsg::ExclusiveZoneChange {
+                    id: self.bar_id,
+                    zone_size: 0,
+                }),
+                Task::done(DaemonMsg::MarginChange {
+                    id: self.bar_id,
+                    margin: (0, 0, 0, 0),
+                }),
+            ]);
+        }
+        if !want_auto_hide && self.bar_auto_hidden {
+            self.bar_auto_hidden = false;
+            self.bar_peek_hover = false;
+            self.bar_peek_leave_at = None;
+            self.bar_closing = false;
+            self.bar_spring_ready = true;
+            self.bar_y_spring.stiffness = 290.0;
+            self.bar_y_spring.damping = 25.0;
+            self.bar_y_spring.set_target(1.0);
+            let top = self.bar_active_top();
+            self.bar_margin_top = top;
+            self.bar_vis = true;
+            self.refresh_active_icon();
+            return show_surface(
+                self.bar_id,
+                Layer::Top,
+                KeyboardInteractivity::None,
+                BAR_SZ,
+                52,
+                (top, 0, 0, 0),
+                true,
+            );
+        }
+        Task::none()
     }
 
     fn launch_app_async(id: String) -> Task<DaemonMsg> {
@@ -3039,7 +3192,11 @@ impl WibuUiDaemon {
             if self.bar_spring_ready {
                 let moving = self.bar_y_spring.step(dt);
                 if self.bar_closing && (!moving || self.bar_y_spring.pos <= 0.015) {
-                    tasks.push(self.hide_bar());
+                    if self.bar_auto_hidden {
+                        tasks.push(self.park_bar_edge_sensor());
+                    } else {
+                        tasks.push(self.hide_bar());
+                    }
                 }
             } else {
                 // Wait one painted frame so the surface is actually mapped before dropping in.
@@ -3809,6 +3966,20 @@ impl WibuUiDaemon {
                         Task::batch(tasks)
                     }
                     "bar" => {
+                        if self.bar_auto_hidden {
+                            if self.bar_peek_hover || (!self.bar_closing && self.bar_y_spring.pos > 0.5) {
+                                self.bar_peek_hover = false;
+                                self.bar_peek_leave_at = None;
+                                self.bar_closing = true;
+                                self.bar_spring_ready = true;
+                                self.bar_y_spring.stiffness = 380.0;
+                                self.bar_y_spring.damping = 38.0;
+                                self.bar_y_spring.set_target(0.0);
+                                self.bar_popup_anim.close_instant();
+                                return close_overlay(&mut self.bar_popup_id);
+                            }
+                            return self.expand_bar_peek();
+                        }
                         if self.bar_vis && !self.bar_closing {
                             self.bar_closing = true;
                             self.bar_spring_ready = true;
@@ -3974,10 +4145,38 @@ impl WibuUiDaemon {
                 }
             }
             DaemonMsg::DockGraceTick => {
+                let mut tasks = Vec::new();
                 if self.dock_vis && self.dock.has_pending_hide() {
                     let out = self.dock.step_animation(Instant::now());
                     if out.sank_to_hidden {
-                        return self.sync_dock_input_region(true);
+                        tasks.push(self.sync_dock_input_region(true));
+                    }
+                }
+                if self.bar_has_pending_hide()
+                    && let Some(t) = self.bar_peek_leave_at
+                    && Instant::now() >= t
+                {
+                    self.bar_peek_leave_at = None;
+                    self.bar_closing = true;
+                    self.bar_spring_ready = true;
+                    self.bar_y_spring.stiffness = 380.0;
+                    self.bar_y_spring.damping = 38.0;
+                    self.bar_y_spring.set_target(0.0);
+                }
+                Task::batch(tasks)
+            }
+            DaemonMsg::BarEdgeEnter => {
+                if self.bar_auto_hidden {
+                    self.expand_bar_peek()
+                } else {
+                    Task::none()
+                }
+            }
+            DaemonMsg::BarEdgeExit => {
+                if self.bar_auto_hidden {
+                    self.bar_peek_hover = false;
+                    if !self.bar_popup_anim.is_active() {
+                        self.bar_peek_leave_at = Some(Instant::now() + Duration::from_millis(450));
                     }
                 }
                 Task::none()
@@ -4105,6 +4304,7 @@ impl WibuUiDaemon {
                         self.redraw_pocket();
                     }
                 }
+                tasks.push(self.sync_bar_mode());
                 tasks.push(self.sync_desktop_widgets_surface());
                 Task::batch(tasks)
             }
@@ -5084,6 +5284,17 @@ impl WibuUiDaemon {
                     self.apply_shell_config(cfg.clone());
                     self.settings_studio.set_status("Auto-show Top Bar diperbarui");
                     Self::save_config_task(cfg)
+                }
+                SettingsMsg::ToggleBarAutoHide => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.bar_auto_hide = !cfg.bar_auto_hide;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio.set_status(if cfg.bar_auto_hide {
+                        "Auto-Hide Top Bar aktif"
+                    } else {
+                        "Auto-Hide hanya saat fullscreen game/video"
+                    });
+                    Task::batch([Self::save_config_task(cfg), self.sync_bar_mode()])
                 }
                 SettingsMsg::ToggleAutoDock => {
                     let mut cfg = self.shell_cfg.clone();
@@ -6199,6 +6410,8 @@ impl WibuUiDaemon {
             }
             DaemonMsg::NiriEvent => {
                 if !self.bar_vis
+                    && !self.bar_auto_hidden
+                    && !self.shell_cfg.bar_auto_hide
                     && !self.hub_vis
                     && !self.dock_vis
                     && !self.shell_cfg.desktop_widgets_enabled
@@ -6252,9 +6465,10 @@ impl WibuUiDaemon {
                         self.redraw_hub();
                     }
                 }
+                let bar_t = self.sync_bar_mode();
                 let dock_t = self.sync_dock_input_region(false);
                 let desk_t = self.sync_desktop_widgets_surface();
-                Task::batch([dock_t, desk_t])
+                Task::batch([bar_t, dock_t, desk_t])
             }
             DaemonMsg::DataLoaded(p, l, n) => {
                 self.palette = p;
@@ -6294,9 +6508,10 @@ impl WibuUiDaemon {
                 if self.osd_vis {
                     self.osd_cache.clear();
                 }
+                let bar_t = self.sync_bar_mode();
                 let dock_t = self.sync_dock_input_region(false);
                 let desk_t = self.sync_desktop_widgets_surface();
-                Task::batch([dock_t, desk_t])
+                Task::batch([bar_t, dock_t, desk_t])
             }
             DaemonMsg::AudioLoaded(a) => {
                 self.audio = a;
@@ -8783,11 +8998,27 @@ impl WibuUiDaemon {
                 },
                 DaemonMsg::Action,
             );
-            let dy = (1.0 - self.bar_y_spring.pos) * BAR_SLIDE_HIDDEN_Y;
-            if dy.abs() < 0.05 {
-                bar_el
+            if self.bar_auto_hidden {
+                if !self.bar_peek_hover && self.bar_y_spring.pos <= 0.015 {
+                    mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                        .on_enter(DaemonMsg::BarEdgeEnter)
+                        .into()
+                } else {
+                    let top_f = self.bar_active_top() as f32;
+                    let dy = top_f + (1.0 - self.bar_y_spring.pos) * BAR_SLIDE_HIDDEN_Y;
+                    let inner = float(bar_el).translate(move |_, _| Vector::new(0.0, dy));
+                    mouse_area(inner)
+                        .on_enter(DaemonMsg::BarEdgeEnter)
+                        .on_exit(DaemonMsg::BarEdgeExit)
+                        .into()
+                }
             } else {
-                float(bar_el).translate(move |_, _| Vector::new(0.0, dy)).into()
+                let dy = (1.0 - self.bar_y_spring.pos) * BAR_SLIDE_HIDDEN_Y;
+                if dy.abs() < 0.05 {
+                    bar_el
+                } else {
+                    float(bar_el).translate(move |_, _| Vector::new(0.0, dy)).into()
+                }
             }
         } else {
             Space::new().into()

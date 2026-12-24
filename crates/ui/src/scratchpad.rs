@@ -675,6 +675,8 @@ mod tests {
                 is_urgent: false,
                 is_fullscreen: false,
                 pid: None,
+                width: 960,
+                height: 1000,
             }],
             ..Default::default()
         };

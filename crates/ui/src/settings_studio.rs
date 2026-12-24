@@ -33,6 +33,7 @@ pub enum SettingsMsg {
     SetDepth(String),
     SetOsdMs(u64),
     ToggleAutoBar,
+    ToggleBarAutoHide,
     ToggleAutoDock,
     SetDockPosition(String),
     SetBarStyle(String),
@@ -413,6 +414,13 @@ impl SettingsStudioState {
             c,
             SettingsMsg::ToggleAutoBar,
         );
+        let bar_autohide_row = toggle_row(
+            "Auto-Hide Top Bar",
+            "Sembunyi di desktop & fullscreen game (muncul saat kursor ke tepi atas)",
+            cfg.bar_auto_hide,
+            c,
+            SettingsMsg::ToggleBarAutoHide,
+        );
         let dock_row = toggle_row(
             "Tampilkan Dock saat Boot",
             "Auto-hide Dock di tepi layar",
@@ -512,6 +520,7 @@ impl SettingsStudioState {
             depth_row,
             section_hdr("Top Bar & Dock", c),
             bar_row,
+            bar_autohide_row,
             bar_style_row,
             dock_row,
             dock_pos_row,

@@ -569,6 +569,8 @@ pub struct ShellConfig {
     pub depth_effect: String,
     pub osd_timeout_ms: u64,
     pub auto_show_bar: bool,
+    #[serde(default)]
+    pub bar_auto_hide: bool,
     pub auto_show_dock: bool,
     pub dock_position: String,
     pub bar_style: String,
@@ -603,6 +605,7 @@ impl Default for ShellConfig {
             depth_effect: "2.5d".into(),
             osd_timeout_ms: 1600,
             auto_show_bar: true,
+            bar_auto_hide: false,
             auto_show_dock: true,
             dock_position: "left".into(),
             bar_style: "float".into(),
@@ -654,6 +657,38 @@ pub struct NiriWindowInfo {
     pub is_fullscreen: bool,
     #[serde(default)]
     pub pid: Option<u32>,
+    #[serde(default)]
+    pub width: i32,
+    #[serde(default)]
+    pub height: i32,
+}
+
+impl NiriWindowInfo {
+    /// True when the window is true fullscreen OR a non-floating game window covering
+    /// the workspace (e.g. borderless `1920x1024` under a 52px top bar).
+    pub fn should_auto_hide_bar(&self) -> bool {
+        if self.is_fullscreen {
+            return true;
+        }
+        if self.is_floating || self.width < 1200 || self.height < 700 {
+            return false;
+        }
+        let app = self.app_id.as_deref().unwrap_or("").to_ascii_lowercase();
+        let title = self.title.as_deref().unwrap_or("").to_ascii_lowercase();
+        app.starts_with("steam_app_")
+            || app.contains("gamescope")
+            || app.contains("minecraft")
+            || app.contains("prism")
+            || app.contains("lutris")
+            || app.contains("heroic")
+            || app.contains("retroarch")
+            || app.contains("osu")
+            || app.contains("genshin")
+            || app.contains("wuthering")
+            || app.ends_with(".exe")
+            || (app == "wine" || app.starts_with("wine-"))
+            || title.contains("minecraft")
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -956,5 +991,51 @@ mod tests {
         let jw = serde_json::to_string(&wh).expect("serialize wallhaven");
         let rw: Response = serde_json::from_str(&jw).expect("deserialize wallhaven");
         assert!(matches!(rw, Response::Wallhaven(w) if w.query == "anime"));
+    }
+
+    #[test]
+    fn bar_autohide_matches_fullscreen_and_borderless_games_only() {
+        let borderless_game = NiriWindowInfo {
+            app_id: Some("steam_app_default".into()),
+            title: Some("SilverPalace".into()),
+            width: 1920,
+            height: 1024,
+            ..Default::default()
+        };
+        assert!(borderless_game.should_auto_hide_bar());
+
+        let steam_splash = NiriWindowInfo {
+            app_id: Some("steam_app_default".into()),
+            is_floating: true,
+            width: 160,
+            height: 20,
+            ..Default::default()
+        };
+        assert!(!steam_splash.should_auto_hide_bar());
+
+        let launcher_tiled = NiriWindowInfo {
+            app_id: Some("heroic".into()),
+            width: 936,
+            height: 992,
+            ..Default::default()
+        };
+        assert!(!launcher_tiled.should_auto_hide_bar());
+
+        let firefox_max = NiriWindowInfo {
+            app_id: Some("firefox".into()),
+            width: 1920,
+            height: 1024,
+            ..Default::default()
+        };
+        assert!(!firefox_max.should_auto_hide_bar());
+
+        let firefox_fs = NiriWindowInfo {
+            app_id: Some("firefox".into()),
+            is_fullscreen: true,
+            width: 1920,
+            height: 1080,
+            ..Default::default()
+        };
+        assert!(firefox_fs.should_auto_hide_bar());
     }
 }

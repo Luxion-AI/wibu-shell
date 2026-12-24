@@ -46,6 +46,7 @@ pub fn parse_toml_str(raw: &str) -> ShellConfig {
                 }
             }
             "auto_show_bar" => cfg.auto_show_bar = parse_bool(val),
+            "bar_auto_hide" => cfg.bar_auto_hide = parse_bool(val),
             "auto_show_dock" => cfg.auto_show_dock = parse_bool(val),
             "dock_position" if !val.is_empty() => {
                 let p = val.to_ascii_lowercase();
@@ -169,6 +170,7 @@ pub fn render_toml(cfg: &ShellConfig, repo_url: &str, repo_dir: &str) -> String 
 depth_effect = \"{}\"\n\
 osd_timeout_ms = {}\n\
 auto_show_bar = {}\n\
+bar_auto_hide = {}\n\
 auto_show_dock = {}\n\
 dock_position = \"{}\"\n\
 bar_style = \"{}\"\n\
@@ -206,6 +208,7 @@ local_dir = \"{}\"\n",
         cfg.depth_effect,
         cfg.osd_timeout_ms,
         cfg.auto_show_bar,
+        cfg.bar_auto_hide,
         cfg.auto_show_dock,
         cfg.dock_position,
         cfg.bar_style,
@@ -261,6 +264,7 @@ mod tests {
             depth_effect: "minimal".into(),
             osd_timeout_ms: 2200,
             auto_show_bar: true,
+            bar_auto_hide: true,
             auto_show_dock: false,
             dock_position: "right".into(),
             bar_style: "capsule".into(),

@@ -482,13 +482,14 @@ fn parse_window(v: &Value) -> Option<NiriWindowInfo> {
         .get("layout")
         .and_then(|l| l.get("window_size"))
         .and_then(|a| a.as_array());
-    let is_fullscreen = win_sz
+    let (width, height) = win_sz
         .and_then(|arr| {
-            let w = arr.first()?.as_i64()?;
-            let h = arr.get(1)?.as_i64()?;
-            Some(is_standard_fullscreen_size(w, h))
+            let w = arr.first()?.as_i64()? as i32;
+            let h = arr.get(1)?.as_i64()? as i32;
+            Some((w, h))
         })
-        .unwrap_or(false);
+        .unwrap_or((0, 0));
+    let is_fullscreen = width > 0 && height > 0 && is_standard_fullscreen_size(i64::from(width), i64::from(height));
 
     Some(NiriWindowInfo {
         id: v.get("id")?.as_u64()?,
@@ -500,6 +501,8 @@ fn parse_window(v: &Value) -> Option<NiriWindowInfo> {
         is_urgent: v.get("is_urgent").and_then(|x| x.as_bool()).unwrap_or(false),
         is_fullscreen,
         pid: v.get("pid").and_then(|x| x.as_u64()).map(|p| p as u32),
+        width,
+        height,
     })
 }
 
