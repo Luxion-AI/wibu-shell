@@ -2,6 +2,7 @@
 //! Bluetooth (`bluetoothctl` discovery scan, pair+trust+connect, disconnect & unpair),
 //! Night Light (`wlsunset`), Caffeine (`systemd-inhibit`), and Airplane mode (`rfkill`).
 
+use crate::display_gamma::GammaHandle;
 use anyhow::{Result, anyhow};
 use std::collections::{HashMap, HashSet};
 use std::process::{Child, Command, Stdio};
@@ -9,7 +10,7 @@ use std::time::{Duration, Instant};
 use wibu_proto::{BtDevice, SystemControlSnapshot, WifiNetwork};
 
 pub struct SysControlStore {
-    wlsunset_child: Option<Child>,
+    pub night_light_enabled: bool,
     pub night_light_temp: u16,
     caffeine_child: Option<Child>,
     bt_scan_child: Option<Child>,
@@ -20,7 +21,7 @@ pub struct SysControlStore {
 impl Default for SysControlStore {
     fn default() -> Self {
         Self {
-            wlsunset_child: None,
+            night_light_enabled: false,
             night_light_temp: 4200,
             caffeine_child: None,
             bt_scan_child: None,
@@ -32,13 +33,7 @@ impl Default for SysControlStore {
 
 impl SysControlStore {
     fn is_night_light_alive(&mut self) -> bool {
-        if let Some(ch) = self.wlsunset_child.as_mut() {
-            match ch.try_wait() {
-                Ok(None) => return true,
-                _ => self.wlsunset_child = None,
-            }
-        }
-        crate::util::is_proc_running("wlsunset")
+        self.night_light_enabled
     }
 
     fn is_caffeine_alive(&mut self) -> bool {
@@ -493,27 +488,16 @@ pub fn night_light_set(
     store: &mut SysControlStore,
     enabled: bool,
     temp_k: u16,
+    gamma: &GammaHandle,
 ) -> Result<SystemControlSnapshot> {
     let clamped = temp_k.clamp(2500, 6500);
     store.night_light_temp = clamped;
-    if let Some(mut ch) = store.wlsunset_child.take() {
-        let _ = ch.kill();
-        let _ = ch.wait();
-    }
+    // Stop any stray external wlsunset so our native CRTC gamma controller stays conflict-free
     let _ = Command::new("pkill").args(["-x", "wlsunset"]).status();
 
-    if enabled && clamped < 6500 {
-        let low = clamped.to_string();
-        let high = (clamped + 100).min(6500).to_string();
-        let child = Command::new("wlsunset")
-            .args(["-t", &low, "-T", &high])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| anyhow!("failed spawning wlsunset: {e}"))?;
-        store.wlsunset_child = Some(child);
-    }
+    let active = enabled && clamped < 6500;
+    store.night_light_enabled = active;
+    gamma.set_global_night_light(active.then_some(u32::from(clamped)));
     Ok(gather_sys_control(store))
 }
 

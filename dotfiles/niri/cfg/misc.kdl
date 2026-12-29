@@ -11,8 +11,8 @@
     }
 
     cursor {
-        xcursor-theme "capitaine-cursors"
-        xcursor-size 24
+        xcursor-theme "Hatsune-Miku-Pixel"
+        xcursor-size 32
     }
 
     blur {

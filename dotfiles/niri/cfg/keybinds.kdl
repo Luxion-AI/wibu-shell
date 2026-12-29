@@ -28,7 +28,10 @@ binds {
     Mod+Alt+Q                           hotkey-overlay-title="Wibu Pad 2.5D Handheld EQ" { spawn "wibu-ctl" "ui" "eqpad"; }
     Mod+Alt+Space                       hotkey-overlay-title="Wibu App Launcher" { spawn "wibu-ctl" "ui" "launcher"; }
     Mod+V                               hotkey-overlay-title="Wibu Clipboard Studio" { spawn "wibu-ctl" "ui" "clipboard"; }
-    Mod+Shift+W                         hotkey-overlay-title="Wibu Wallpaper Selector" { spawn "wibu-ctl" "wallpaper"; }
+    Mod+Shift+W                         hotkey-overlay-title="Wibu Wallpaper Stage Carousel" { spawn "wibu-ctl" "ui" "wall-strip"; }
+    Mod+Ctrl+W                          hotkey-overlay-title="Wibu Random Wallpaper (144Hz Shader)" { spawn "wibu-ctl" "wallpaper" "random"; }
+    Mod+Alt+Right                       hotkey-overlay-title="Wibu Next Wallpaper (144Hz Shader)" { spawn "wibu-ctl" "wallpaper" "next"; }
+    Mod+Alt+Left                        hotkey-overlay-title="Wibu Prev Wallpaper (144Hz Shader)" { spawn "wibu-ctl" "wallpaper" "prev"; }
     Mod+Shift+L                         hotkey-overlay-title="Wibu Lock Screen" { spawn "wibu-ctl" "lock"; }
     Mod+P                               hotkey-overlay-title="Wibu Region Screenshot" { spawn "wibu-ctl" "screenshot"; }
     Mod+Shift+T                         hotkey-overlay-title="Wibu Screenshot OCR (Copy Text)" { spawn "wibu-ctl" "screenshot" "--ocr"; }
@@ -40,7 +43,31 @@ binds {
     Mod+Shift+Escape                    hotkey-overlay-title="Wibu System Monitor & Task Manager" { spawn "wibu-ctl" "ui" "monitor"; }
     Mod+Alt+W                           hotkey-overlay-title="Wibu Welcome Tour" { spawn "wibu-ctl" "ui" "welcome"; }
     Mod+X                               hotkey-overlay-title="Wibu Radial Quick-Wheel" { spawn "wibu-ctl" "ui" "wheel"; }
+    Mod+Shift+X                         hotkey-overlay-title="Wibu Radial Theme Wheel" { spawn "wibu-ctl" "ui" "theme-wheel"; }
+    Mod+Alt+Y                           hotkey-overlay-title="Wibu Scenes Wheel (Coding / Gaming / Chill)" { spawn "wibu-ctl" "ui" "scenes-wheel"; }
     Mod+Alt+S                           hotkey-overlay-title="Wibu Stash Deck (Scratchpads)" { spawn "wibu-ctl" "ui" "stash"; }
+
+    // ─── Wibu Settings, Display, Panel & Alat Tambahan ───
+    Mod+I                               hotkey-overlay-title="Wibu Settings Studio" { spawn "wibu-ctl" "ui" "settings"; }
+    Mod+Shift+D                         hotkey-overlay-title="Wibu Visual Display Studio" { spawn "wibu-ctl" "ui" "display"; }
+    Mod+Alt+Slash                       hotkey-overlay-title="Wibu Keybind Visual Map" { spawn "wibu-ctl" "ui" "keybinds" "visual"; }
+    Mod+N                               hotkey-overlay-title="Wibu Notifikasi & DND" { spawn "wibu-ctl" "ui" "bar-notifications"; }
+    Mod+Alt+H                           hotkey-overlay-title="Wibu Performance HUD (Toggle)" { spawn "wibu-ctl" "ui" "hud"; }
+    Mod+Ctrl+E                          hotkey-overlay-title="Wibu Desktop Widgets (Toggle)" { spawn "wibu-ctl" "ui" "desktop"; }
+    Mod+Alt+G                           hotkey-overlay-title="Wibu Theme & Unit Switcher" { spawn "wibu-ctl" "ui" "wallpapers" "themes"; }
+    Mod+Alt+U                           hotkey-overlay-title="Wibu Updates Popup" { spawn "wibu-ctl" "ui" "bar-updates"; }
+    Mod+Alt+M                           hotkey-overlay-title="Wibu Media Popup" { spawn "wibu-ctl" "ui" "bar-media"; }
+    Mod+Alt+K                           hotkey-overlay-title="Wibu Kalender Popup" { spawn "wibu-ctl" "ui" "bar-calendar"; }
+    Mod+Alt+I                           hotkey-overlay-title="Wibu Resources Popup" { spawn "wibu-ctl" "ui" "bar-resources"; }
+    Mod+Shift+G                         hotkey-overlay-title="Wibu Privacy Popup" { spawn "wibu-ctl" "ui" "bar-privacy"; }
+    Mod+Alt+T                           hotkey-overlay-title="Wibu Dock Timer & Pomodoro" { spawn "wibu-ctl" "ui" "dock-timer"; }
+    Mod+Alt+O                           hotkey-overlay-title="Wibu Quick Files" { spawn "wibu-ctl" "ui" "dock-files"; }
+    Mod+Alt+V                           hotkey-overlay-title="Wibu Dock Shelf" { spawn "wibu-ctl" "ui" "dock-shelf"; }
+    Mod+Ctrl+A                          hotkey-overlay-title="Wibu Control Hub: Audio" { spawn "wibu-ctl" "ui" "panel" "audio"; }
+    Mod+Ctrl+N                          hotkey-overlay-title="Wibu Control Hub: Network" { spawn "wibu-ctl" "ui" "panel" "net"; }
+    Mod+Ctrl+S                          hotkey-overlay-title="Wibu Control Hub: Power, Fan & Cap" { spawn "wibu-ctl" "ui" "panel" "power"; }
+    Mod+Shift+S                         hotkey-overlay-title="Wibu Screenshot Annotate" { spawn "wibu-ctl" "screenshot" "--annotate"; }
+    Mod+Shift+A                         hotkey-overlay-title="Wibu Screenshot Lens" { spawn "wibu-ctl" "screenshot" "--lens"; }
 
     // ─── Media, Volume & Brightness (Native Wibu OSD) ───
     XF86AudioRaiseVolume                allow-when-locked=true { spawn "wibu-ctl" "osd" "volume-up"; }
@@ -54,13 +81,30 @@ binds {
 
     XF86MonBrightnessUp                 allow-when-locked=true { spawn "wibu-ctl" "osd" "brightness-up"; }
     XF86MonBrightnessDown               allow-when-locked=true { spawn "wibu-ctl" "osd" "brightness-down"; }
+    Shift+XF86MonBrightnessUp           allow-when-locked=true hotkey-overlay-title="Brightness Layar Eksternal Naik (+10%)" { spawn "wibu-ctl" "display" "brightness" "external" "+10"; }
+    Shift+XF86MonBrightnessDown         allow-when-locked=true hotkey-overlay-title="Brightness Layar Eksternal Turun (-10%)" { spawn "wibu-ctl" "display" "brightness" "external" "-10"; }
+    Mod+Alt+Equal                       hotkey-overlay-title="Brightness Layar Eksternal Naik (+10%)" { spawn "wibu-ctl" "display" "brightness" "external" "+10"; }
+    Mod+Alt+Minus                       hotkey-overlay-title="Brightness Layar Eksternal Turun (-10%)" { spawn "wibu-ctl" "display" "brightness" "external" "-10"; }
+
+    // ─── Hardware Fn Keys (Colorful Evol P15 23 / Clevo) ───
+    XF86TouchpadToggle                  allow-when-locked=true hotkey-overlay-title="Toggle Touchpad (Fn+F1)" { spawn "/home/luxion/.local/bin/niri-touchpad-toggle.sh"; }
+    XF86DisplayOff                      hotkey-overlay-title="Matikan Layar (Fn+F2)" { power-off-monitors; }
+    XF86Display                         hotkey-overlay-title="Visual Display Studio (Fn+F7)" { spawn "wibu-ctl" "ui" "display"; }
+    XF86KbdLightOnOff                   allow-when-locked=true hotkey-overlay-title="Toggle Lampu Keyboard (Fn+*)" { spawn "/home/luxion/.local/bin/wibu-kbd-step.sh" "toggle"; }
+    XF86KbdBrightnessDown               allow-when-locked=true hotkey-overlay-title="Lampu Keyboard Turun (Fn+-)" { spawn "/home/luxion/.local/bin/wibu-kbd-step.sh" "down"; }
+    XF86KbdBrightnessUp                 allow-when-locked=true hotkey-overlay-title="Lampu Keyboard Naik (Fn++)" { spawn "/home/luxion/.local/bin/wibu-kbd-step.sh" "up"; }
+
+    // Companion Windows-style Fn shortcuts (Clevo keys not emitted separately by tuxedo_keyboard)
+    Mod+Alt+1                           hotkey-overlay-title="Fan Max / Auto (Mode Tetap)" { spawn "/home/luxion/.local/bin/wibu-hw-cycle.sh" "fan-toggle"; }
+    Mod+Alt+3                           hotkey-overlay-title="Ganti Profil Daya (Bal/Perf/Saver)" { spawn "/home/luxion/.local/bin/wibu-hw-cycle.sh" "mode-cycle"; }
+    Mod+Alt+4                           allow-when-locked=true hotkey-overlay-title="Mute / Unmute Mikrofon" { spawn "wibu-ctl" "osd" "mic-mute"; }
+    Mod+Alt+0                           hotkey-overlay-title="Toggle Webcam ON/OFF" { spawn "/home/luxion/.local/bin/wibu-hw-cycle.sh" "webcam-toggle"; }
 
     // ─── Window, Fokus & Overview ───
     Mod+Q                               { close-window; }
     Mod+O                               repeat=false { toggle-overview; }
 
     Mod+Left                            { focus-column-left; }
-    Mod+H                               { focus-column-left; }
     Mod+Right                           { focus-column-right; }
     Mod+L                               { focus-column-right; }
     Mod+Up                              { focus-window-up; }

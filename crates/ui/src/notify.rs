@@ -49,6 +49,7 @@ const MED_FONT: iced::Font = iced::Font {
 pub enum NotifyMsg {
     DismissToast(u32),
     HoverToast(u32, bool),
+    InvokeAction { id: u32, action_key: String },
 }
 
 struct ActiveToast {
@@ -241,9 +242,9 @@ impl NotifyUiState {
         for (slot, t) in self.toasts.iter().enumerate() {
             let id = t.item.id;
             let (plate_top, plate_bot, diamond_col) = match t.item.urgency {
-                2 => (mix_col(c.pink, Color::WHITE, 0.22), c.coral, c.coral),
+                2 => (mix_col(c.pink, c.ring_white, 0.22), c.coral, c.coral),
                 0 => (
-                    mix_col(c.accent_alt, Color::WHITE, 0.18),
+                    mix_col(c.accent_alt, c.ring_white, 0.18),
                     c.accent_alt,
                     c.accent_alt,
                 ),
@@ -403,7 +404,51 @@ impl NotifyUiState {
             .width(Length::Fill);
 
             if !body.is_empty() {
-                text_col = text_col.push(text(body).size(11.2).font(MED_FONT).color(c.ink_sub));
+                text_col = text_col.push(
+                    text(body)
+                        .size(11.0)
+                        .font(MED_FONT)
+                        .color(c.ink_sub)
+                        .wrapping(text::Wrapping::None),
+                );
+            }
+
+            if !t.item.actions.is_empty() {
+                let mut act_row = row![].spacing(5).align_y(Alignment::Center);
+                for act in t.item.actions.iter().take(3) {
+                    let act_key = act.id.clone();
+                    let label = act.label.clone();
+                    act_row = act_row.push(
+                        button(
+                            text(label)
+                                .font(BOLD_FONT)
+                                .size(9.4)
+                                .color(c.on_accent),
+                        )
+                        .padding([2, 8])
+                        .on_press(NotifyMsg::InvokeAction {
+                            id,
+                            action_key: act_key,
+                        })
+                        .style(move |_, st| {
+                            let hov = matches!(st, button::Status::Hovered);
+                            button::Style {
+                                background: Some(Background::Color(if hov {
+                                    mix_col(c.accent_mint, c.ring_white, 0.16)
+                                } else {
+                                    c.accent_mint
+                                })),
+                                border: Border {
+                                    color: c.line,
+                                    width: 1.2,
+                                    radius: 7.0.into(),
+                                },
+                                ..Default::default()
+                            }
+                        }),
+                    );
+                }
+                text_col = text_col.push(act_row);
             }
 
             let right_body = container(text_col)

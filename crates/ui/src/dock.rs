@@ -622,6 +622,14 @@ impl DockState {
         }
     }
 
+    /// Graceful session-login greeting: springs dock out briefly, then tucks back unless hovered/pinned.
+    pub fn start_boot_peek(&mut self) {
+        self.start_reveal();
+        if !self.pinned {
+            self.leave_at = Some(Instant::now() + Duration::from_millis(1400));
+        }
+    }
+
     pub fn start_hide(&mut self) {
         if self.pinned || self.popup_anim.is_active() {
             return;
@@ -907,7 +915,7 @@ impl DockState {
         let Some(hk) = self.hovered_key.as_deref() else {
             return 0.0;
         };
-        let n_tools = 6usize;
+        let n_tools = 7usize;
         let shown_apps = self.items.len().min(SIDE_MAX_APPS);
         let step = SIDE_SLOT_H + 2.0; // 48px per tile
         let div_h = 10.0;

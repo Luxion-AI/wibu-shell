@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Wibu-Sekai
+Description=SekaiPop Dark Enamel animated boot & shutdown splash synced with Wibu-Shell
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/wibu-sekai
+ScriptFile=/usr/share/plymouth/themes/wibu-sekai/wibu-sekai.script

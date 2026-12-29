@@ -8,6 +8,7 @@ license.workspace = true
 wibu-proto = { path = "../proto" }
 iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "canvas", "image", "wayland", "tokio", "thread-pool"] }
 iced_sessionlock = { version = "0.19", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 libc = "0.2"
 serde_json = "1.0"
 tokio = { version = "1.45", features = ["rt-multi-thread", "time"] }

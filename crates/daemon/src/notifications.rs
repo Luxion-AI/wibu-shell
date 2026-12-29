@@ -1,18 +1,52 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tokio::sync::RwLock;
-use wibu_proto::{NotificationItem, NotificationSnapshot, Request, ui_socket_path};
+use wibu_proto::{NotificationAction, NotificationItem, NotificationSnapshot, Request, ui_socket_path};
 use zbus::fdo::RequestNameFlags;
 use zbus::names::WellKnownName;
 use zbus::object_server::SignalEmitter;
 use zbus::OwnedVariant;
 
 const MAX_NOTIFS: usize = 60;
+static DBUS_CONN: OnceLock<zbus::Connection> = OnceLock::new();
+
+/// Parses D-Bus `actions` flat pairs (`[key0, label0, key1, label1, ...]`).
+pub fn parse_actions(raw: &[String]) -> Vec<NotificationAction> {
+    let mut out = Vec::new();
+    for pair in raw.as_chunks::<2>().0 {
+        let id = pair[0].trim();
+        let label = pair[1].trim();
+        if !id.is_empty() && !label.is_empty() {
+            out.push(NotificationAction {
+                id: id.to_string(),
+                label: label.to_string(),
+            });
+        }
+    }
+    out
+}
+
+/// Emits `org.freedesktop.Notifications.ActionInvoked(id, action_key)` to sending apps.
+pub async fn emit_action_invoked(id: u32, action_key: &str) -> bool {
+    let Some(conn) = DBUS_CONN.get() else {
+        return false;
+    };
+    let Ok(iface_ref) = conn
+        .object_server()
+        .interface::<_, FdoNotifications>("/org/freedesktop/Notifications")
+        .await
+    else {
+        return false;
+    };
+    FdoNotifications::action_invoked(iface_ref.signal_emitter(), id, action_key)
+        .await
+        .is_ok()
+}
 
 #[derive(Debug, Default)]
 pub struct NotifyStore {
@@ -107,6 +141,30 @@ impl NotifyStore {
         urgency: u8,
         expire_ms: i32,
     ) -> u32 {
+        self.push_with_actions(
+            replaces_id,
+            app_name,
+            app_icon,
+            summary,
+            body,
+            urgency,
+            expire_ms,
+            Vec::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_with_actions(
+        &mut self,
+        replaces_id: u32,
+        app_name: String,
+        app_icon: String,
+        summary: String,
+        body: String,
+        urgency: u8,
+        expire_ms: i32,
+        actions: Vec<NotificationAction>,
+    ) -> u32 {
         let id = if replaces_id > 0 {
             self.items.retain(|n| n.id != replaces_id);
             replaces_id
@@ -128,6 +186,7 @@ impl NotifyStore {
             timestamp: now_epoch(),
             expire_ms,
             read: false,
+            actions,
         };
         self.items.insert(0, item);
         if self.items.len() > MAX_NOTIFS {
@@ -201,7 +260,7 @@ impl FdoNotifications {
         app_icon: String,
         summary: String,
         body: String,
-        _actions: Vec<String>,
+        actions: Vec<String>,
         hints: HashMap<String, OwnedVariant>,
         expire_timeout: i32,
     ) -> u32 {
@@ -209,9 +268,10 @@ impl FdoNotifications {
             .get("urgency")
             .and_then(|v| u8::try_from(v).ok())
             .unwrap_or(1);
+        let parsed_actions = parse_actions(&actions);
         let (id, show_toast) = {
             let mut st = self.store.write().await;
-            let id = st.push(
+            let id = st.push_with_actions(
                 replaces_id,
                 app_name,
                 app_icon,
@@ -219,12 +279,14 @@ impl FdoNotifications {
                 body,
                 urgency,
                 expire_timeout,
+                parsed_actions,
             );
             (id, !st.dnd || urgency >= 2)
         };
         if show_toast {
             tokio::spawn(trigger_ui_notify());
         }
+        crate::events::emit("notify");
         id
     }
 
@@ -237,6 +299,7 @@ impl FdoNotifications {
         if removed {
             let _ = Self::notification_closed(&emitter, id, 3).await;
             tokio::spawn(trigger_ui_notify());
+            crate::events::emit("notify");
         }
     }
 
@@ -246,6 +309,13 @@ impl FdoNotifications {
         id: u32,
         reason: u32,
     ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn action_invoked(
+        emitter: &SignalEmitter<'_>,
+        id: u32,
+        action_key: &str,
+    ) -> zbus::Result<()>;
 }
 
 /// Serves `org.freedesktop.Notifications` on Session D-Bus.
@@ -254,6 +324,7 @@ pub async fn run_dbus_service(store: Arc<RwLock<NotifyStore>>) {
     let Ok(conn) = zbus::Connection::session().await else {
         return;
     };
+    let _ = DBUS_CONN.set(conn.clone());
     let iface = FdoNotifications { store };
     if conn
         .object_server()
@@ -297,5 +368,24 @@ mod tests {
         assert_eq!(st.items[1].body, "Done");
         assert!(st.dismiss(id1));
         assert_eq!(st.items.len(), 1);
+    }
+
+    #[test]
+    fn parses_notification_actions_pairs() {
+        let raw = vec![
+            "ok".into(),
+            "Open".into(),
+            "later".into(),
+            "Snooze".into(),
+            "".into(),
+            "Skip".into(),
+            "dangling".into(),
+        ];
+        let parsed = parse_actions(&raw);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, "ok");
+        assert_eq!(parsed[0].label, "Open");
+        assert_eq!(parsed[1].id, "later");
+        assert_eq!(parsed[1].label, "Snooze");
     }
 }

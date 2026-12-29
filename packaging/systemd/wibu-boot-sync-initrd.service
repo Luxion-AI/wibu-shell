@@ -1,0 +1,12 @@
+[Unit]
+Description=Wibu-Shell Debounced Initramfs Boot Theme Sync
+After=local-fs.target
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/usr/local/bin/wibu-sync-boot --initrd-debounced --debounce-secs 4
+
+[Install]
+WantedBy=multi-user.target

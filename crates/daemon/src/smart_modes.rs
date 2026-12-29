@@ -49,20 +49,6 @@ pub fn classify_window(win: &NiriWindowInfo) -> (bool, bool, String) {
     let app = win.app_id.as_deref().unwrap_or("").to_ascii_lowercase();
     let title = win.title.as_deref().unwrap_or("").to_ascii_lowercase();
 
-    let is_game = app.starts_with("steam_app_")
-        || app.contains("gamescope")
-        || app.contains("minecraft")
-        || app.contains("prism")
-        || app.contains("lutris")
-        || app.contains("heroic")
-        || app.contains("retroarch")
-        || app.contains("osu")
-        || app.contains("genshin")
-        || app.contains("wuthering")
-        || app.ends_with(".exe")
-        || (app == "wine" || app.starts_with("wine-"))
-        || title.contains("minecraft");
-
     let is_media_app = app.contains("firefox")
         || app.contains("chromium")
         || app.contains("brave")
@@ -71,6 +57,22 @@ pub fn classify_window(win: &NiriWindowInfo) -> (bool, bool, String) {
         || app.contains("vlc")
         || app.contains("celluloid")
         || app.contains("haruna");
+
+    let is_game = !is_media_app
+        && (app.starts_with("steam_app_")
+            || app.contains("gamescope")
+            || app.contains("minecraft")
+            || app.contains("prism")
+            || app.contains("lutris")
+            || app.contains("retroarch")
+            || app.contains("osu")
+            || app.contains("genshin")
+            || app.contains("wuthering")
+            || app.contains("silverpalace")
+            || app.ends_with(".exe")
+            || (app == "wine" || app.starts_with("wine-"))
+            || title.contains("minecraft")
+            || title.contains("silver palace"));
 
     let is_cinema = !is_game && win.is_fullscreen && is_media_app;
     let label = win

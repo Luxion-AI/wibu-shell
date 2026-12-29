@@ -6,7 +6,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::RwLock;
 use tokio::time::{Duration, sleep};
-use wibu_proto::{NiriOutputInfo, NiriOutputMode, NiriSnapshot, NiriWindowInfo, NiriWorkspaceInfo};
+use wibu_proto::{
+    DisplayOutputSpec, NiriOutputInfo, NiriOutputMode, NiriSnapshot, NiriWindowInfo,
+    NiriWorkspaceInfo,
+};
 
 fn detect_niri_socket() -> Option<PathBuf> {
     if let Some(env_sock) = std::env::var_os("NIRI_SOCKET") {
@@ -293,6 +296,20 @@ pub fn parse_outputs_json(raw: &str) -> Result<Vec<NiriOutputInfo>, String> {
             .and_then(|s| s.as_str())
             .unwrap_or("Normal")
             .to_string();
+        let (physical_w_mm, physical_h_mm) = v
+            .get("physical_size")
+            .and_then(|a| a.as_array())
+            .map(|arr| {
+                let pw = arr.first().and_then(|n| n.as_u64()).unwrap_or(0) as u32;
+                let ph = arr.get(1).and_then(|n| n.as_u64()).unwrap_or(0) as u32;
+                (pw, ph)
+            })
+            .unwrap_or((0, 0));
+        let serial = v
+            .get("serial")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
 
         out.push(NiriOutputInfo {
             name,
@@ -309,6 +326,11 @@ pub fn parse_outputs_json(raw: &str) -> Result<Vec<NiriOutputInfo>, String> {
             logical_w,
             logical_h,
             transform,
+            physical_w_mm,
+            physical_h_mm,
+            serial,
+            brightness: 100,
+            temp_k: 6500,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -422,29 +444,119 @@ pub fn apply_output(
 
     let updated = query_outputs()?;
     if persist {
-        let cfg_dir = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+        persist_display_kdl(&updated)?;
+    }
+    Ok(updated)
+}
+
+pub fn persist_display_kdl(outputs: &[NiriOutputInfo]) -> Result<(), String> {
+    let cfg_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+        });
+    let path = cfg_dir.join("niri/cfg/display.kdl");
+    let backup = std::fs::read_to_string(&path).ok();
+    let kdl = render_display_kdl(outputs);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&path, &kdl).map_err(|e| format!("write display.kdl: {e}"))?;
+    let valid = Command::new("niri")
+        .arg("validate")
+        .status()
+        .map(|st| st.success())
+        .unwrap_or(false);
+    if !valid {
+        if let Some(old) = backup {
+            let _ = std::fs::write(&path, old);
+        }
+        return Err("Validasi niri gagal — display.kdl dikembalikan ke semula".into());
+    }
+    Ok(())
+}
+
+/// Applies an entire multi-monitor layout safely:
+/// 1. Guarantees at least one display stays enabled (never leaves user with black screens!).
+/// 2. Enables and configures all active displays BEFORE disabling turned-off displays.
+/// 3. Triggers Niri's smooth screen transition & optionally validates/saves `display.kdl`.
+pub fn apply_outputs_batch(
+    specs: &[DisplayOutputSpec],
+    persist: bool,
+) -> Result<Vec<NiriOutputInfo>, String> {
+    if specs.is_empty() {
+        return query_outputs();
+    }
+    let mut safe_specs = specs.to_vec();
+    if !safe_specs.iter().any(|s| s.enabled) {
+        if let Some(edp) = safe_specs
+            .iter_mut()
+            .find(|s| s.name.starts_with("eDP") || s.name.starts_with("LVDS"))
+        {
+            edp.enabled = true;
+        } else if let Some(first) = safe_specs.first_mut() {
+            first.enabled = true;
+        }
+    }
+
+    // Trigger smooth Niri transition right before geometry swap
+    let _ = Command::new("niri")
+        .args(["msg", "action", "do-screen-transition", "--delay-ms", "220"])
+        .status();
+
+    let run_niri = |args: &[&str]| -> Result<(), String> {
+        let out = Command::new("niri")
+            .args(args)
+            .output()
+            .map_err(|e| format!("running niri msg output: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                "niri msg output failed".into()
+            } else {
+                err
             });
-        let path = cfg_dir.join("niri/cfg/display.kdl");
-        let backup = std::fs::read_to_string(&path).ok();
-        let kdl = render_display_kdl(&updated);
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
         }
-        std::fs::write(&path, &kdl).map_err(|e| format!("write display.kdl: {e}"))?;
-        let valid = Command::new("niri")
-            .arg("validate")
-            .status()
-            .map(|st| st.success())
-            .unwrap_or(false);
-        if !valid {
-            if let Some(old) = backup {
-                let _ = std::fs::write(&path, old);
+        Ok(())
+    };
+
+    // Phase 1: Turn ON and configure all enabled monitors first
+    for s in safe_specs.iter().filter(|s| s.enabled) {
+        run_niri(&["msg", "output", &s.name, "on"])?;
+        if let Some(m) = s.mode.as_deref()
+            && !m.trim().is_empty()
+        {
+            run_niri(&["msg", "output", &s.name, "mode", m])?;
+        }
+        let sc_s = format!("{:.2}", s.scale.clamp(0.5, 4.0));
+        run_niri(&["msg", "output", &s.name, "scale", &sc_s])?;
+        let xs = s.x.to_string();
+        let ys = s.y.to_string();
+        run_niri(&["msg", "output", &s.name, "position", "set", &xs, &ys])?;
+        let tr = transform_kdl_name(&s.transform);
+        run_niri(&["msg", "output", &s.name, "transform", tr])?;
+        match s.vrr.to_ascii_lowercase().as_str() {
+            "on" => {
+                let _ = run_niri(&["msg", "output", &s.name, "vrr", "on"]);
             }
-            return Err("Validasi niri gagal — display.kdl dikembalikan ke semula".into());
+            "on-demand" => {
+                let _ = run_niri(&["msg", "output", &s.name, "vrr", "on", "--on-demand"]);
+            }
+            "off" => {
+                let _ = run_niri(&["msg", "output", &s.name, "vrr", "off"]);
+            }
+            _ => {}
         }
+    }
+
+    // Phase 2: Turn OFF disabled monitors safely after active ones are live
+    for s in safe_specs.iter().filter(|s| !s.enabled) {
+        run_niri(&["msg", "output", &s.name, "off"])?;
+    }
+
+    let updated = query_outputs()?;
+    if persist {
+        persist_display_kdl(&updated)?;
     }
     Ok(updated)
 }

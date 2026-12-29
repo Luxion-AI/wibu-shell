@@ -102,6 +102,7 @@ pub enum HubHit {
     PowerMode(String),
     FanMode(String),
     SetCharge(u8, u8),
+    SetRapl(u8, u8),
     KbdRgb(u8, u8, u8, u8),
     SetKbdBrightness(u8),
     ToggleFnLock,
@@ -143,6 +144,8 @@ enum DragTarget {
     Volume,
     MicVolume,
     KbdBrightness,
+    RaplPl1(u8), // stores current PL2 so invariant PL1 <= PL2 holds while dragging
+    RaplPl2(u8), // stores current PL1 so invariant PL2 >= PL1 holds while dragging
     StreamVol(u32),
 }
 
@@ -407,15 +410,45 @@ impl HubPhoneState {
 
     pub fn begin_click(&mut self, data: HubData<'_>, fx: f32, fy: f32) -> HubHit {
         let hit = self.hit_test(data, fx, fy);
+        let (cur_pl1, cur_pl2) = Self::rapl_pair(data.laptop);
         self.drag_target = match hit {
             HubHit::SetBrightness(_) => Some(DragTarget::Brightness),
             HubHit::SetVolume(_) => Some(DragTarget::Volume),
             HubHit::SetMicVolume(_) => Some(DragTarget::MicVolume),
             HubHit::SetKbdBrightness(_) => Some(DragTarget::KbdBrightness),
+            HubHit::SetRapl(_, _)
+                if self.tab == HubTab::Power && (552.0..=762.0).contains(&fx) =>
+            {
+                if (360.0..=402.0).contains(&fy) {
+                    Some(DragTarget::RaplPl1(cur_pl2))
+                } else if (418.0..=460.0).contains(&fy) {
+                    Some(DragTarget::RaplPl2(cur_pl1))
+                } else {
+                    None
+                }
+            }
             HubHit::SetStreamVolume(id, _) => Some(DragTarget::StreamVol(id)),
             _ => None,
         };
         hit
+    }
+
+    fn rapl_pair(lp: &LaptopStatus) -> (u8, u8) {
+        let pl1 = if lp.rapl.pl1_w > 0 {
+            lp.rapl.pl1_w.clamp(15, 65) as u8
+        } else {
+            45
+        };
+        let pl2 = if lp.rapl.pl2_w > 0 {
+            lp.rapl.pl2_w.clamp(i64::from(pl1), 115) as u8
+        } else {
+            65u8.max(pl1)
+        };
+        (pl1, pl2)
+    }
+
+    pub fn is_dragging_rapl(&self) -> bool {
+        matches!(self.drag_target, Some(DragTarget::RaplPl1(_) | DragTarget::RaplPl2(_)))
     }
 
     pub fn handle_drag(&self, fx: f32) -> HubHit {
@@ -425,7 +458,7 @@ impl HubPhoneState {
         match tgt {
             DragTarget::Brightness => {
                 let frac = ((fx - 526.0) / 262.0).clamp(0.0, 1.0);
-                HubHit::SetBrightness((5.0 + frac * 95.0).round() as u8)
+                HubHit::SetBrightness((1.0 + frac * 99.0).round() as u8)
             }
             DragTarget::Volume => {
                 let frac = ((fx - 548.0) / 240.0).clamp(0.0, 1.0);
@@ -441,8 +474,18 @@ impl HubPhoneState {
                 HubHit::SetMicVolume((frac * 100.0).round() as u8)
             }
             DragTarget::KbdBrightness => {
-                let frac = ((fx - 526.0) / 262.0).clamp(0.0, 1.0);
+                let frac = ((fx - 534.0) / 254.0).clamp(0.0, 1.0);
                 HubHit::SetKbdBrightness((frac * 255.0).round() as u8)
+            }
+            DragTarget::RaplPl1(cur_pl2) => {
+                let frac = ((fx - 554.0) / 206.0).clamp(0.0, 1.0);
+                let pl1 = (15.0 + frac * 50.0).round() as u8;
+                HubHit::SetRapl(pl1, cur_pl2.max(pl1))
+            }
+            DragTarget::RaplPl2(cur_pl1) => {
+                let frac = ((fx - 554.0) / 206.0).clamp(0.0, 1.0);
+                let pl2 = (15.0 + frac * 100.0).round() as u8;
+                HubHit::SetRapl(cur_pl1, pl2.max(cur_pl1))
             }
             DragTarget::StreamVol(id) => {
                 let frac = ((fx - 452.0) / 258.0).clamp(0.0, 1.0);
@@ -562,7 +605,7 @@ impl HubPhoneState {
             // Brightness slider (y: 94..166)
             if (94.0..=166.0).contains(&fy) && (518.0..=796.0).contains(&fx) {
                 let frac = ((fx - 526.0) / 262.0).clamp(0.0, 1.0);
-                return HubHit::SetBrightness((5.0 + frac * 95.0).round() as u8);
+                return HubHit::SetBrightness((1.0 + frac * 99.0).round() as u8);
             }
             // Volume slider (y: 178..250)
             if (178.0..=250.0).contains(&fy) {
@@ -820,7 +863,7 @@ impl HubPhoneState {
                 }
             }
             if (320.0..=376.0).contains(&fy) {
-                let pairs = [(40, 80), (60, 90), (50, 100)];
+                let pairs = [(70, 80), (60, 90), (50, 100)];
                 let col = ((fx - 58.0) / 123.0) as usize;
                 if let Some(&(s, e)) = pairs.get(col) {
                     return HubHit::SetCharge(s, e);
@@ -840,9 +883,9 @@ impl HubPhoneState {
             }
         }
 
-        // Center Column: Keyboard RGB Studio + Shortcuts
+        // Center Column: Keyboard RGB Studio + Flexible CPU Power Cap (RAPL) + Shortcuts
         if (432.0..=804.0).contains(&fx) {
-            if (128.0..=192.0).contains(&fy) {
+            if (116.0..=162.0).contains(&fy) {
                 let col = ((fx - 432.0) / 94.0) as usize;
                 return match col {
                     0 => HubHit::KbdRgb(kbd_br, pr, pg, pb),
@@ -852,7 +895,7 @@ impl HubPhoneState {
                     _ => HubHit::None,
                 };
             }
-            if (202.0..=266.0).contains(&fy) {
+            if (170.0..=216.0).contains(&fy) {
                 let col = ((fx - 432.0) / 94.0) as usize;
                 return match col {
                     0 => HubHit::KbdRgb(kbd_br, 255, 196, 70),
@@ -862,17 +905,55 @@ impl HubPhoneState {
                     _ => HubHit::None,
                 };
             }
-            if (284.0..=356.0).contains(&fy) && (518.0..=796.0).contains(&fx) {
-                let frac = ((fx - 526.0) / 262.0).clamp(0.0, 1.0);
+            if (224.0..=274.0).contains(&fy) && (526.0..=796.0).contains(&fx) {
+                let frac = ((fx - 534.0) / 254.0).clamp(0.0, 1.0);
                 return HubHit::SetKbdBrightness((frac * 255.0).round() as u8);
             }
-            if (440.0..=512.0).contains(&fy) {
+            if (310.0..=348.0).contains(&fy) {
+                let presets = [(20u8, 30u8), (35, 50), (45, 65), (55, 80), (65, 115)];
+                let col = ((fx - 432.0) / 75.0) as usize;
+                if let Some(&(pl1, pl2)) = presets.get(col) {
+                    return HubHit::SetRapl(pl1, pl2);
+                }
+            }
+            let (cur_pl1, cur_pl2) = Self::rapl_pair(data.laptop);
+            if (360.0..=402.0).contains(&fy) {
+                if (518.0..=548.0).contains(&fx) {
+                    let next = cur_pl1.saturating_sub(1).max(15);
+                    return HubHit::SetRapl(next, cur_pl2.max(next));
+                }
+                if (552.0..=762.0).contains(&fx) {
+                    let frac = ((fx - 554.0) / 206.0).clamp(0.0, 1.0);
+                    let next = (15.0 + frac * 50.0).round() as u8;
+                    return HubHit::SetRapl(next, cur_pl2.max(next));
+                }
+                if (764.0..=798.0).contains(&fx) {
+                    let next = (cur_pl1 + 1).min(65);
+                    return HubHit::SetRapl(next, cur_pl2.max(next));
+                }
+            }
+            if (418.0..=460.0).contains(&fy) {
+                if (518.0..=548.0).contains(&fx) {
+                    let next = cur_pl2.saturating_sub(1).max(cur_pl1);
+                    return HubHit::SetRapl(cur_pl1, next);
+                }
+                if (552.0..=762.0).contains(&fx) {
+                    let frac = ((fx - 554.0) / 206.0).clamp(0.0, 1.0);
+                    let next = ((15.0 + frac * 100.0).round() as u8).max(cur_pl1).min(115);
+                    return HubHit::SetRapl(cur_pl1, next);
+                }
+                if (764.0..=798.0).contains(&fx) {
+                    let next = (cur_pl2 + 1).min(115);
+                    return HubHit::SetRapl(cur_pl1, next);
+                }
+            }
+            if (502.0..=546.0).contains(&fy) {
                 if fx < 618.0 {
                     return HubHit::OpenPowerMenu;
                 }
                 return HubHit::OpenMcTablet;
             }
-            if (524.0..=594.0).contains(&fy) {
+            if (554.0..=598.0).contains(&fy) {
                 if fx < 618.0 {
                     return HubHit::RunCommand("lock");
                 }
@@ -1069,7 +1150,7 @@ impl HubPhoneState {
         for (i, (id, lbl, acc)) in [
             ("performance", "Perf", c.coral),
             ("balanced", "Balanced", c.accent_mint),
-            ("battery", "Battery", c.green),
+            ("battery", "Saver", c.green),
         ]
         .iter()
         .enumerate()
@@ -1485,11 +1566,16 @@ impl HubPhoneState {
         let (pr, pg, pb) = hex_rgb(&data.palette.primary);
 
         // Left Column: Power Profile, Fan Curve, Charge Guard, Hardware Toggles
-        self.draw_section_hdr(pm, 60.0, 94.0, "POWER PROFILE", c.accent_mint, c);
+        let pwr_hdr = if lp.tccd_available && !lp.active_profile_name.is_empty() {
+            format!("TCCD · {}", trim_chars(&lp.active_profile_name, 22))
+        } else {
+            "POWER PROFILE".to_string()
+        };
+        self.draw_section_hdr(pm, 60.0, 94.0, &pwr_hdr, c.accent_mint, c);
         for (i, (id, lbl, acc)) in [
             ("performance", "Perf", c.coral),
             ("balanced", "Balanced", c.accent_mint),
-            ("battery", "Battery", c.green),
+            ("battery", "Saver", c.green),
         ]
         .iter()
         .enumerate()
@@ -1500,7 +1586,7 @@ impl HubPhoneState {
             self.draw_pill(pm, x, 118.0, 114.0, 58.0, lbl, active, hov, *acc, c);
         }
 
-        self.draw_section_hdr(pm, 60.0, 196.0, "FAN CURVE", c.accent_alt, c);
+        self.draw_section_hdr(pm, 60.0, 196.0, "FAN CURVE (TCC)", c.accent_alt, c);
         for (i, (id, lbl)) in [
             ("silent", "Silent"),
             ("quiet", "Quiet"),
@@ -1517,7 +1603,7 @@ impl HubPhoneState {
         }
 
         self.draw_section_hdr(pm, 60.0, 296.0, "BATTERY CHARGE GUARD", c.green, c);
-        for (i, (s, e, lbl)) in [(40u8, 80u8, "40-80%"), (60, 90, "60-90%"), (50, 100, "50-100%")]
+        for (i, (s, e, lbl)) in [(70u8, 80u8, "70-80%"), (60, 90, "60-90%"), (50, 100, "50-100%")]
             .iter()
             .enumerate()
         {
@@ -1532,39 +1618,86 @@ impl HubPhoneState {
         self.draw_pill(pm, 58.0, 524.0, 174.0, 68.0, "Theme Sync", false, self.hover_hit == HubHit::ThemeSync, c.yellow, c);
         self.draw_pill(pm, 244.0, 524.0, 174.0, 68.0, "Toggle Dock", false, self.hover_hit == HubHit::ToggleDock, c.accent_alt, c);
 
-        // Center Column: Keyboard RGB Studio + Shortcuts
-        self.draw_section_hdr(pm, 434.0, 98.0, "KEYBOARD RGB STUDIO", c.lavender, c);
+        // Center Column: Keyboard RGB Studio + Flexible CPU Power Cap (RAPL) + Shortcuts
+        self.draw_section_hdr(pm, 434.0, 94.0, "KEYBOARD RGB STUDIO", c.lavender, c);
+        let rgb_is = |r: u8, g: u8, b: u8| {
+            lp.keyboard.brightness > 0
+                && lp.keyboard.red == i64::from(r)
+                && lp.keyboard.green == i64::from(g)
+                && lp.keyboard.blue == i64::from(b)
+        };
         let swatches_r1 = [
-            ("Match", Color::from_rgba8(pr, pg, pb, 255), lp.keyboard.brightness > 0 && lp.keyboard.red == i64::from(pr)),
-            ("Cyan", Color::from_rgba8(60, 220, 210, 255), lp.keyboard.brightness > 0 && lp.keyboard.red == 60),
-            ("Violet", Color::from_rgba8(150, 80, 245, 255), lp.keyboard.brightness > 0 && lp.keyboard.red == 150),
-            ("Crimson", Color::from_rgba8(240, 56, 92, 255), lp.keyboard.brightness > 0 && lp.keyboard.red == 240),
+            ("Match", Color::from_rgba8(pr, pg, pb, 255), rgb_is(pr, pg, pb)),
+            ("Cyan", Color::from_rgba8(60, 220, 210, 255), rgb_is(60, 220, 210)),
+            ("Violet", Color::from_rgba8(150, 80, 245, 255), rgb_is(150, 80, 245)),
+            ("Crimson", Color::from_rgba8(240, 56, 92, 255), rgb_is(240, 56, 92)),
         ];
         for (i, (lbl, col, act)) in swatches_r1.iter().enumerate() {
             let x = 432.0 + (i as f32) * 94.0;
-            self.draw_pill(pm, x, 128.0, 86.0, 62.0, lbl, *act, false, *col, c);
+            self.draw_pill(pm, x, 116.0, 86.0, 46.0, lbl, *act, false, *col, c);
         }
         let swatches_r2 = [
-            ("Amber", Color::from_rgba8(255, 196, 70, 255), lp.keyboard.brightness > 0 && lp.keyboard.red == 255),
-            ("Mint", Color::from_rgba8(100, 235, 170, 255), lp.keyboard.brightness > 0 && lp.keyboard.red == 100),
-            ("White", Color::from_rgba8(245, 248, 255, 255), lp.keyboard.brightness > 0 && lp.keyboard.red == 245),
+            ("Amber", Color::from_rgba8(255, 196, 70, 255), rgb_is(255, 196, 70)),
+            ("Mint", Color::from_rgba8(100, 235, 170, 255), rgb_is(100, 235, 170)),
+            ("White", Color::from_rgba8(245, 248, 255, 255), rgb_is(245, 248, 255)),
             ("Off", c.surface_divider, lp.keyboard.brightness == 0),
         ];
         for (i, (lbl, col, act)) in swatches_r2.iter().enumerate() {
             let x = 432.0 + (i as f32) * 94.0;
-            self.draw_pill(pm, x, 202.0, 86.0, 62.0, lbl, *act, false, *col, c);
+            self.draw_pill(pm, x, 170.0, 86.0, 46.0, lbl, *act, false, *col, c);
         }
 
         let kbd_pct = ((lp.keyboard.brightness.clamp(0, 255) as f32 / 255.0) * 100.0).round() as u8;
-        draw_sekai_card(pm, 432.0, 284.0, 372.0, 72.0, 22.0, c);
-        draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &format!("KBD {kbd_pct}%"), 444.0, 311.0, 86.0, 22.0, 12.8, 17.0, true, Align::Left, c.ink_text);
-        draw_slanted_gauge(pm, 534.0, 308.0, 254.0, 24.0, kbd_pct as f32 / 100.0, c.lavender, c);
+        draw_sekai_card(pm, 432.0, 224.0, 372.0, 50.0, 18.0, c);
+        draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &format!("KBD {kbd_pct}%"), 444.0, 240.0, 86.0, 22.0, 12.6, 17.0, true, Align::Left, c.ink_text);
+        draw_slanted_gauge(pm, 534.0, 237.0, 254.0, 24.0, kbd_pct as f32 / 100.0, c.lavender, c);
 
-        self.draw_section_hdr(pm, 434.0, 412.0, "QUICK PANELS", c.yellow, c);
-        self.draw_pill(pm, 432.0, 440.0, 181.0, 68.0, "Power Deck", false, self.hover_hit == HubHit::OpenPowerMenu, c.coral, c);
-        self.draw_pill(pm, 623.0, 440.0, 181.0, 68.0, "MC Tablet", false, self.hover_hit == HubHit::OpenMcTablet, c.accent_mint, c);
-        self.draw_pill(pm, 432.0, 524.0, 181.0, 68.0, "Lock Screen", false, self.hover_hit == HubHit::RunCommand("lock"), c.accent_alt, c);
-        self.draw_pill(pm, 623.0, 524.0, 181.0, 68.0, "Sys Monitor", false, self.hover_hit == HubHit::RunCommand("monitor"), c.green, c);
+        let (cur_pl1, cur_pl2) = Self::rapl_pair(lp);
+        let rapl_hdr = if !lp.rapl.available {
+            "CPU POWER CAP (N/A)".to_string()
+        } else if lp.rapl.writable {
+            format!("CPU CAP · {cur_pl1}/{cur_pl2}W (SLIDE / ±1W)")
+        } else {
+            format!("CPU CAP · {cur_pl1}/{cur_pl2}W (LOCKED)")
+        };
+        self.draw_section_hdr(pm, 434.0, 288.0, &rapl_hdr, c.coral, c);
+        for (i, (pl1, pl2, lbl, acc)) in [
+            (20u8, 30u8, "20/30", c.accent_alt),
+            (35, 50, "35/50", c.green),
+            (45, 65, "45/65", c.accent_mint),
+            (55, 80, "55/80", c.yellow),
+            (65, 115, "65/115", c.coral),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = 432.0 + (i as f32) * 75.0;
+            let active = lp.rapl.available
+                && lp.rapl.pl1_w == i64::from(*pl1)
+                && lp.rapl.pl2_w == i64::from(*pl2);
+            let hov = self.hover_hit == HubHit::SetRapl(*pl1, *pl2);
+            self.draw_pill(pm, x, 310.0, 69.0, 38.0, lbl, active, hov, *acc, c);
+        }
+
+        // PL1 (Sustained 15..65W)
+        draw_sekai_card(pm, 432.0, 356.0, 372.0, 50.0, 18.0, c);
+        draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &format!("PL1 {cur_pl1}W"), 444.0, 372.0, 74.0, 20.0, 12.2, 16.0, true, Align::Left, c.ink_text);
+        self.draw_pill(pm, 520.0, 366.0, 28.0, 30.0, "−", false, false, c.accent_mint, c);
+        draw_slanted_gauge(pm, 554.0, 369.0, 206.0, 24.0, ((cur_pl1 as f32) - 15.0) / 50.0, c.accent_mint, c);
+        self.draw_pill(pm, 766.0, 366.0, 28.0, 30.0, "+", false, false, c.accent_mint, c);
+
+        // PL2 (Boost 15..115W, clamped >= PL1)
+        draw_sekai_card(pm, 432.0, 414.0, 372.0, 50.0, 18.0, c);
+        draw_text_into(&mut self.font_system, &mut self.swash_cache, pm, &format!("PL2 {cur_pl2}W"), 444.0, 430.0, 74.0, 20.0, 12.2, 16.0, true, Align::Left, c.ink_text);
+        self.draw_pill(pm, 520.0, 424.0, 28.0, 30.0, "−", false, false, c.coral, c);
+        draw_slanted_gauge(pm, 554.0, 427.0, 206.0, 24.0, ((cur_pl2 as f32) - 15.0) / 100.0, c.coral, c);
+        self.draw_pill(pm, 766.0, 424.0, 28.0, 30.0, "+", false, false, c.coral, c);
+
+        self.draw_section_hdr(pm, 434.0, 480.0, "QUICK PANELS", c.yellow, c);
+        self.draw_pill(pm, 432.0, 502.0, 181.0, 44.0, "Power Deck", false, self.hover_hit == HubHit::OpenPowerMenu, c.coral, c);
+        self.draw_pill(pm, 623.0, 502.0, 181.0, 44.0, "MC Tablet", false, self.hover_hit == HubHit::OpenMcTablet, c.accent_mint, c);
+        self.draw_pill(pm, 432.0, 554.0, 181.0, 44.0, "Lock Screen", false, self.hover_hit == HubHit::RunCommand("lock"), c.accent_alt, c);
+        self.draw_pill(pm, 623.0, 554.0, 181.0, 44.0, "Sys Monitor", false, self.hover_hit == HubHit::RunCommand("monitor"), c.green, c);
 
         // Right Column: Live Armoury Hardware Telemetry
         draw_sekai_card(pm, 818.0, 94.0, 356.0, 514.0, 24.0, c);
@@ -1578,6 +1711,8 @@ impl HubPhoneState {
         };
         let cpu_sub = if tel.cpu_fan >= 0 {
             format!("Fan: {}%  ·  Max {:.1} GHz", tel.cpu_fan, lp.cpu_max_ghz)
+        } else if !lp.active_profile_name.is_empty() {
+            format!("{} · Max {:.1} GHz", trim_chars(&lp.active_profile_name, 16), lp.cpu_max_ghz)
         } else {
             format!("Profile: {}  ·  Max {:.1} GHz", lp.mode, lp.cpu_max_ghz)
         };
@@ -1603,6 +1738,8 @@ impl HubPhoneState {
             format!("Fan: {}%  ·  TDP {}W", tel.gpu_fan, tel.gpu_max_w)
         } else if tel.gpu_fan >= 0 {
             format!("Fan: {}%", tel.gpu_fan)
+        } else if !lp.odm_profile.is_empty() {
+            format!("ODM: {}  ·  Fan: {}", lp.odm_profile, lp.fan_mode)
         } else {
             format!("Fan Mode: {}", lp.fan_mode)
         };
@@ -1628,13 +1765,18 @@ impl HubPhoneState {
             c.accent_alt,
             c,
         );
+        let bat_sub = if lp.tccd_available && !lp.tccd_version.is_empty() {
+            format!("Guard {}-{}%  ·  TCC v{}", lp.battery.charge_start, lp.battery.charge_end, lp.tccd_version)
+        } else {
+            format!("Guard {}-{}%  ·  Profile {}", lp.battery.charge_start, lp.battery.charge_end, lp.mode)
+        };
         self.draw_telemetry_block(
             pm,
             834.0,
             490.0,
             "BATTERY",
             &format!("{}%  ·  {}", lp.power_supply.battery_capacity, if lp.power_supply.ac_online { "AC Charging" } else { "Discharging" }),
-            &format!("Guard {}-{}%  ·  Profile {}", lp.battery.charge_start, lp.battery.charge_end, lp.mode),
+            &bat_sub,
             lp.power_supply.battery_capacity.clamp(0, 100) as f32 / 100.0,
             c.green,
             c,
@@ -1747,7 +1889,9 @@ impl HubPhoneState {
         };
         draw_sekai_pill(pm, x, y, w, h, 16.0, active, hovered, accent_use, c);
         let tc = if active { c.on_accent_text } else { c.ink_text };
-        let font_sz = if label.len() >= 8 && w <= 104.0 {
+        let font_sz = if w <= 76.0 {
+            11.4
+        } else if label.len() >= 8 && w <= 104.0 {
             12.4
         } else {
             14.2
@@ -1925,5 +2069,18 @@ mod tests {
         hub.set_tab(HubTab::Power, d);
         assert_eq!(hub.hit_test(d, 110.0, 145.0), HubHit::PowerMode("performance".into()));
         assert_eq!(hub.hit_test(d, 300.0, 470.0), HubHit::ToggleWebcam);
+        // Flexible RAPL presets, steppers, and draggable gauge invariants
+        assert_eq!(hub.hit_test(d, 460.0, 328.0), HubHit::SetRapl(20, 30));
+        assert_eq!(hub.hit_test(d, 760.0, 328.0), HubHit::SetRapl(65, 115));
+        assert_eq!(hub.hit_test(d, 534.0, 381.0), HubHit::SetRapl(44, 65));
+        assert_eq!(hub.hit_test(d, 780.0, 381.0), HubHit::SetRapl(46, 65));
+        assert_eq!(hub.hit_test(d, 534.0, 439.0), HubHit::SetRapl(45, 64));
+        assert_eq!(hub.hit_test(d, 780.0, 439.0), HubHit::SetRapl(45, 66));
+        let _ = hub.begin_click(d, 657.0, 381.0);
+        assert!(hub.is_dragging_rapl());
+        assert_eq!(hub.handle_drag(554.0), HubHit::SetRapl(15, 65));
+        assert_eq!(hub.handle_drag(760.0), HubHit::SetRapl(65, 65));
+        hub.end_drag();
+        assert!(!hub.is_dragging_rapl());
     }
 }

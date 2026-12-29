@@ -14,16 +14,15 @@ pub fn ease_out_back(t: f32, overshoot: f32) -> f32 {
     1.0 + (overshoot + 1.0) * x * x * x + overshoot * x * x
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+const POPUP_OPEN_STIFFNESS: f32 = 460.0;
+const POPUP_OPEN_DAMPING: f32 = 33.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopupPhase<T: Copy + Eq> {
     Closed,
-    Opening { active: T, started: Instant },
+    Opening { active: T },
     Open { active: T },
-    Closing {
-        active: T,
-        started: Instant,
-        next: Option<T>,
-    },
+    Closing { active: T, next: Option<T> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,17 +34,20 @@ pub struct PopupTickResult<T: Copy + Eq> {
 
 /// Smooth open -> open -> close (and switch-to-next) transition controller for popups.
 ///
-/// Motion is driven by a `Spring1D`: mid-flight toggles (open→close→open, or
+/// Motion is driven by a real `Spring1D`: mid-flight toggles (open→close→open, or
 /// switching between popups) preserve velocity & momentum instead of snapping
 /// back from an opposite-endpoint timer clock.
 #[derive(Debug, Clone)]
 pub struct PopupAnim<T: Copy + Eq> {
     pub phase: PopupPhase<T>,
     pub progress: f32,
+    pub spring: Spring1D,
     pub open_secs: f32,
     pub close_secs: f32,
     pub switch_close_secs: f32,
     pub overshoot: f32,
+    pub reduced_motion: bool,
+    last_tick: Option<Instant>,
 }
 
 impl<T: Copy + Eq> PopupAnim<T> {
@@ -53,18 +55,65 @@ impl<T: Copy + Eq> PopupAnim<T> {
         Self {
             phase: PopupPhase::Closed,
             progress: 0.0,
+            spring: Spring1D::new(0.0, POPUP_OPEN_STIFFNESS, POPUP_OPEN_DAMPING),
             open_secs,
             close_secs,
             switch_close_secs,
             overshoot,
+            reduced_motion: false,
+            last_tick: None,
         }
+    }
+
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.reduced_motion = reduced;
+        if reduced {
+            match self.phase {
+                PopupPhase::Opening { active } => {
+                    self.phase = PopupPhase::Open { active };
+                    self.spring.snap(1.0);
+                    self.progress = 1.0;
+                    self.last_tick = None;
+                }
+                PopupPhase::Closing { next: Some(target), .. } => {
+                    self.phase = PopupPhase::Open { active: target };
+                    self.spring.snap(1.0);
+                    self.progress = 1.0;
+                    self.last_tick = None;
+                }
+                PopupPhase::Closing { next: None, .. } => {
+                    self.close_instant();
+                }
+                PopupPhase::Closed | PopupPhase::Open { .. } => {}
+            }
+        }
+    }
+
+    fn apply_open_spring(&mut self) {
+        let omega = 7.2 / self.open_secs.clamp(0.08, 1.2);
+        let zeta = if self.overshoot <= 0.5 { 0.95 } else { 0.77 };
+        self.spring.stiffness = omega * omega;
+        self.spring.damping = 2.0 * zeta * omega;
+        self.spring.set_target(1.0);
+    }
+
+    fn apply_close_spring(&mut self, switching: bool) {
+        let (dur, numer) = if switching {
+            (self.switch_close_secs.clamp(0.05, 0.8), 6.8)
+        } else {
+            (self.close_secs.clamp(0.06, 0.9), 6.8)
+        };
+        let omega = numer / dur;
+        self.spring.stiffness = omega * omega;
+        self.spring.damping = 2.0 * 0.98 * omega;
+        self.spring.set_target(0.0);
     }
 
     /// Popup currently being drawn (still `Some` while animating closed).
     pub fn visible(&self) -> Option<T> {
         match self.phase {
             PopupPhase::Closed => None,
-            PopupPhase::Opening { active, .. }
+            PopupPhase::Opening { active }
             | PopupPhase::Open { active }
             | PopupPhase::Closing { active, .. } => Some(active),
         }
@@ -74,7 +123,7 @@ impl<T: Copy + Eq> PopupAnim<T> {
     pub fn highlighted(&self) -> Option<T> {
         match self.phase {
             PopupPhase::Closed => None,
-            PopupPhase::Opening { active, .. } | PopupPhase::Open { active } => Some(active),
+            PopupPhase::Opening { active } | PopupPhase::Open { active } => Some(active),
             PopupPhase::Closing { next, .. } => next,
         }
     }
@@ -102,49 +151,82 @@ impl<T: Copy + Eq> PopupAnim<T> {
     pub fn toggle(&mut self, target: T, now: Instant) -> Option<T> {
         match self.phase {
             PopupPhase::Closed => {
-                self.phase = PopupPhase::Opening {
-                    active: target,
-                    started: now,
-                };
-                self.progress = 0.0;
+                if self.reduced_motion {
+                    self.phase = PopupPhase::Open { active: target };
+                    self.spring.snap(1.0);
+                    self.progress = 1.0;
+                    self.last_tick = None;
+                } else {
+                    self.phase = PopupPhase::Opening { active: target };
+                    self.spring.snap(0.0);
+                    self.progress = 0.0;
+                    self.apply_open_spring();
+                    self.last_tick = Some(now);
+                }
                 Some(target)
             }
-            PopupPhase::Opening { active, .. } | PopupPhase::Open { active } => {
+            PopupPhase::Opening { active } | PopupPhase::Open { active } => {
                 if active == target {
-                    self.phase = PopupPhase::Closing {
-                        active,
-                        started: now,
-                        next: None,
-                    };
+                    if self.reduced_motion {
+                        self.close_instant();
+                    } else {
+                        self.phase = PopupPhase::Closing { active, next: None };
+                        self.apply_close_spring(false);
+                        self.last_tick.get_or_insert(now);
+                    }
+                    None
+                } else if self.reduced_motion {
+                    self.phase = PopupPhase::Open { active: target };
+                    self.spring.snap(1.0);
+                    self.progress = 1.0;
+                    self.last_tick = None;
+                    Some(target)
                 } else {
                     self.phase = PopupPhase::Closing {
                         active,
-                        started: now,
                         next: Some(target),
                     };
+                    self.apply_close_spring(true);
+                    self.last_tick.get_or_insert(now);
+                    None
                 }
-                None
             }
-            PopupPhase::Closing { active, next, .. } => {
+            PopupPhase::Closing { active, next } => {
                 if active == target && next.is_none() {
-                    self.phase = PopupPhase::Opening {
-                        active: target,
-                        started: now,
-                    };
+                    if self.reduced_motion {
+                        self.phase = PopupPhase::Open { active: target };
+                        self.spring.snap(1.0);
+                        self.progress = 1.0;
+                        self.last_tick = None;
+                    } else {
+                        // Preserve velocity so rapid close→open bounces seamlessly!
+                        self.phase = PopupPhase::Opening { active: target };
+                        self.apply_open_spring();
+                        self.last_tick.get_or_insert(now);
+                    }
                     Some(target)
                 } else if next == Some(target) {
-                    self.phase = PopupPhase::Closing {
-                        active,
-                        started: now,
-                        next: None,
-                    };
+                    if self.reduced_motion {
+                        self.close_instant();
+                    } else {
+                        self.phase = PopupPhase::Closing { active, next: None };
+                        self.apply_close_spring(false);
+                        self.last_tick.get_or_insert(now);
+                    }
                     None
+                } else if self.reduced_motion {
+                    self.phase = PopupPhase::Open { active: target };
+                    self.spring.snap(1.0);
+                    self.progress = 1.0;
+                    self.last_tick = None;
+                    Some(target)
                 } else {
                     self.phase = PopupPhase::Closing {
                         active,
-                        started: now,
                         next: Some(target),
                     };
+                    self.apply_close_spring(true);
+                    self.last_tick.get_or_insert(now);
                     None
                 }
             }
@@ -155,67 +237,122 @@ impl<T: Copy + Eq> PopupAnim<T> {
     pub fn close(&mut self, now: Instant) -> bool {
         match self.phase {
             PopupPhase::Closed => false,
-            PopupPhase::Opening { active, .. } | PopupPhase::Open { active } => {
-                self.phase = PopupPhase::Closing {
-                    active,
-                    started: now,
-                    next: None,
-                };
-                true
+            PopupPhase::Opening { active } | PopupPhase::Open { active } => {
+                if self.reduced_motion {
+                    self.close_instant();
+                    false
+                } else {
+                    self.phase = PopupPhase::Closing { active, next: None };
+                    self.apply_close_spring(false);
+                    self.last_tick.get_or_insert(now);
+                    true
+                }
             }
-            PopupPhase::Closing {
-                active, started, ..
-            } => {
-                self.phase = PopupPhase::Closing {
-                    active,
-                    started,
-                    next: None,
-                };
-                true
+            PopupPhase::Closing { active, .. } => {
+                if self.reduced_motion {
+                    self.close_instant();
+                    false
+                } else {
+                    self.phase = PopupPhase::Closing { active, next: None };
+                    self.apply_close_spring(false);
+                    self.last_tick.get_or_insert(now);
+                    true
+                }
             }
         }
     }
 
     pub fn close_instant(&mut self) {
         self.phase = PopupPhase::Closed;
+        self.spring.snap(0.0);
         self.progress = 0.0;
+        self.last_tick = None;
     }
 
     /// Anchors the open spring clock right when the Wayland surface maps (`WindowOpened`)
     /// so zero opening frames are dropped during swapchain creation.
     pub fn reset_open_clock(&mut self, now: Instant) {
-        if let PopupPhase::Opening { active, .. } = self.phase {
-            self.phase = PopupPhase::Opening {
-                active,
-                started: now,
-            };
-            self.progress = 0.0;
+        if matches!(self.phase, PopupPhase::Opening { .. }) {
+            if self.reduced_motion {
+                if let PopupPhase::Opening { active } = self.phase {
+                    self.phase = PopupPhase::Open { active };
+                    self.spring.snap(1.0);
+                    self.progress = 1.0;
+                    self.last_tick = None;
+                }
+            } else {
+                self.spring.snap(0.0);
+                self.progress = 0.0;
+                self.apply_open_spring();
+                self.last_tick = Some(now);
+            }
         }
     }
 
+    fn step_spring_elapsed(&mut self, total_dt: f32) -> bool {
+        let mut rem = total_dt.clamp(0.0, 0.5);
+        if rem <= 0.0 {
+            return true;
+        }
+        while rem > 0.0 {
+            let chunk = rem.min(0.04);
+            let _ = self.spring.step(chunk);
+            rem -= chunk;
+            let omega = self.spring.stiffness.sqrt().max(1.0);
+            if (self.spring.pos - self.spring.target).abs() < 0.01
+                && (self.spring.vel.abs() / omega) < 0.015
+            {
+                self.spring.snap(self.spring.target);
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn tick(&mut self, now: Instant) -> PopupTickResult<T> {
+        let elapsed = self
+            .last_tick
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+            .unwrap_or(0.016);
+        self.last_tick = Some(now);
+
         match self.phase {
-            PopupPhase::Closed => PopupTickResult {
-                just_opened: None,
-                just_closed: false,
-                still_animating: false,
-            },
-            PopupPhase::Open { .. } => {
-                self.progress = 1.0;
+            PopupPhase::Closed => {
+                self.last_tick = None;
                 PopupTickResult {
                     just_opened: None,
                     just_closed: false,
                     still_animating: false,
                 }
             }
-            PopupPhase::Opening { active, started } => {
-                let raw = (now.saturating_duration_since(started).as_secs_f32()
-                    / self.open_secs.max(0.01))
-                .clamp(0.0, 1.0);
-                self.progress = ease_out_back(raw, self.overshoot);
-                if raw >= 1.0 {
+            PopupPhase::Open { .. } => {
+                self.spring.snap(1.0);
+                self.progress = 1.0;
+                self.last_tick = None;
+                PopupTickResult {
+                    just_opened: None,
+                    just_closed: false,
+                    still_animating: false,
+                }
+            }
+            PopupPhase::Opening { active } => {
+                if self.reduced_motion {
+                    self.phase = PopupPhase::Open { active };
+                    self.spring.snap(1.0);
+                    self.progress = 1.0;
+                    self.last_tick = None;
+                    return PopupTickResult {
+                        just_opened: None,
+                        just_closed: false,
+                        still_animating: false,
+                    };
+                }
+                let moving = self.step_spring_elapsed(elapsed);
+                self.progress = self.spring.pos;
+                if !moving {
                     self.phase = PopupPhase::Open { active };
                     self.progress = 1.0;
+                    self.last_tick = None;
                     PopupTickResult {
                         just_opened: None,
                         just_closed: false,
@@ -229,26 +366,35 @@ impl<T: Copy + Eq> PopupAnim<T> {
                     }
                 }
             }
-            PopupPhase::Closing {
-                started,
-                next,
-                ..
-            } => {
-                let dur = if next.is_some() {
-                    self.switch_close_secs
-                } else {
-                    self.close_secs
+            PopupPhase::Closing { next, .. } => {
+                if self.reduced_motion {
+                    return if let Some(target) = next {
+                        self.phase = PopupPhase::Open { active: target };
+                        self.spring.snap(1.0);
+                        self.progress = 1.0;
+                        self.last_tick = None;
+                        PopupTickResult {
+                            just_opened: Some(target),
+                            just_closed: false,
+                            still_animating: false,
+                        }
+                    } else {
+                        self.close_instant();
+                        PopupTickResult {
+                            just_opened: None,
+                            just_closed: true,
+                            still_animating: false,
+                        }
+                    };
                 }
-                .max(0.01);
-                let raw = (now.saturating_duration_since(started).as_secs_f32() / dur).clamp(0.0, 1.0);
-                self.progress = 1.0 - ease_in_cubic(raw);
-                if raw >= 1.0 {
+                let moving = self.step_spring_elapsed(elapsed);
+                self.progress = self.spring.pos;
+                if !moving {
                     if let Some(target) = next {
-                        self.phase = PopupPhase::Opening {
-                            active: target,
-                            started: now,
-                        };
+                        self.phase = PopupPhase::Opening { active: target };
+                        self.spring.snap(0.0);
                         self.progress = 0.0;
+                        self.apply_open_spring();
                         PopupTickResult {
                             just_opened: Some(target),
                             just_closed: false,
@@ -256,7 +402,9 @@ impl<T: Copy + Eq> PopupAnim<T> {
                         }
                     } else {
                         self.phase = PopupPhase::Closed;
+                        self.spring.snap(0.0);
                         self.progress = 0.0;
+                        self.last_tick = None;
                         PopupTickResult {
                             just_opened: None,
                             just_closed: true,
@@ -441,6 +589,53 @@ mod tests {
         let cl = anim.tick(t2 + Duration::from_millis(260));
         assert!(cl.just_closed);
         assert_eq!(anim.visible(), None);
+    }
+
+    #[test]
+    fn popup_anim_spring_preserves_velocity_on_rapid_reversal() {
+        let t0 = Instant::now();
+        let mut anim = PopupAnim::new(0.32, 0.22, 0.14, 1.02);
+        assert_eq!(anim.toggle(1u8, t0), Some(1));
+        for i in 1..=3 {
+            anim.tick(t0 + Duration::from_millis(i * 12));
+        }
+        let vel_open = anim.spring.vel;
+        let pos_open = anim.spring.pos;
+        assert!(vel_open > 1.0, "opening spring should carry upward velocity");
+
+        // Rapid toggle to close: velocity stays positive while target flips to 0.0.
+        let t_rev = t0 + Duration::from_millis(36);
+        assert_eq!(anim.toggle(1u8, t_rev), None);
+        assert_eq!(anim.spring.vel, vel_open);
+        anim.tick(t_rev + Duration::from_millis(8));
+        assert!(anim.spring.pos > pos_open, "inertia drifts forward before braking");
+
+        // Rapid re-open mid-close preserves current momentum cleanly.
+        let vel_mid_close = anim.spring.vel;
+        assert_eq!(anim.toggle(1u8, t_rev + Duration::from_millis(12)), Some(1));
+        assert_eq!(anim.spring.vel, vel_mid_close);
+        assert_eq!(anim.phase, PopupPhase::Opening { active: 1 });
+    }
+
+    #[test]
+    fn reduced_motion_snaps_instantly() {
+        let t0 = Instant::now();
+        let mut anim = PopupAnim::new(0.32, 0.22, 0.14, 1.02);
+        anim.set_reduced_motion(true);
+        assert_eq!(anim.toggle(1u8, t0), Some(1));
+        assert_eq!(anim.phase, PopupPhase::Open { active: 1 });
+        assert_eq!(anim.progress, 1.0);
+        assert!(!anim.is_animating());
+
+        // Switching snaps immediately without closing phase.
+        assert_eq!(anim.toggle(2u8, t0 + Duration::from_millis(10)), Some(2));
+        assert_eq!(anim.phase, PopupPhase::Open { active: 2 });
+        assert_eq!(anim.progress, 1.0);
+
+        // Closing snaps directly to Closed.
+        assert!(!anim.close(t0 + Duration::from_millis(20)));
+        assert_eq!(anim.phase, PopupPhase::Closed);
+        assert_eq!(anim.progress, 0.0);
     }
 
     #[test]

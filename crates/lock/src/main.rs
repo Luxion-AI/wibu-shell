@@ -131,6 +131,9 @@ struct LockApp {
     failure: Option<String>,
     last_typed_at: Option<Instant>,
     shake_started: Option<Instant>,
+    enter_started: Instant,
+    unlock_started: Option<Instant>,
+    power_out: Option<(String, Instant, bool)>,
     sparkle_t: f32,
     confirm_power: Option<(PowerConfirm, Instant)>,
 }
@@ -145,7 +148,7 @@ impl LockApp {
             .flatten()
             .unwrap_or(cfg_lock_style);
         let wallpaper = detect_wallpaper_path().map(image::Handle::from_path);
-        let avatar = detect_avatar_path().map(image::Handle::from_path);
+        let avatar = detect_avatar_path().and_then(|p| load_circular_avatar(&p));
         let clock = now_clock_strings();
         let locked_since = clock.hhmm.clone();
         let weather = load_weather_cache();
@@ -183,6 +186,9 @@ impl LockApp {
             failure: None,
             last_typed_at: None,
             shake_started: None,
+            enter_started: Instant::now(),
+            unlock_started: None,
+            power_out: None,
             sparkle_t: 0.0,
             confirm_power: None,
         };
@@ -256,7 +262,10 @@ impl LockApp {
     }
 
     fn has_fast_anim(&self) -> bool {
-        if self.checking {
+        if self.checking || self.unlock_started.is_some() || self.power_out.is_some() {
+            return true;
+        }
+        if self.enter_started.elapsed() < Duration::from_millis(460) {
             return true;
         }
         if let Some(t) = self.shake_started
@@ -270,6 +279,25 @@ impl LockApp {
             return true;
         }
         false
+    }
+
+    fn enter_progress(&self) -> f32 {
+        let t = (self.enter_started.elapsed().as_secs_f32() / 0.38).clamp(0.0, 1.0);
+        let inv = 1.0 - t;
+        1.0 - inv * inv * inv
+    }
+
+    fn unlock_progress(&self) -> f32 {
+        let Some(t0) = self.unlock_started else {
+            return 0.0;
+        };
+        (t0.elapsed().as_secs_f32() / 0.28).clamp(0.0, 1.0)
+    }
+
+    fn power_out_progress(&self) -> Option<(&str, f32)> {
+        let (arg, t0, _) = self.power_out.as_ref()?;
+        let t = (t0.elapsed().as_secs_f32() / 0.32).clamp(0.0, 1.0);
+        Some((arg.as_str(), t))
     }
 
     fn shake_offset_x(&self) -> f32 {
@@ -399,6 +427,22 @@ impl LockApp {
                 {
                     self.shake_started = None;
                 }
+                if let Some(t0) = self.unlock_started
+                    && t0.elapsed() >= Duration::from_millis(280)
+                {
+                    return Task::done(Message::UnLock);
+                }
+                if let Some((arg, t0, fired)) = &mut self.power_out {
+                    let elapsed = t0.elapsed();
+                    if !*fired && elapsed >= Duration::from_millis(320) {
+                        *fired = true;
+                        let _ = Command::new("systemctl").arg(arg.as_str()).spawn();
+                    }
+                    if arg == "suspend" && elapsed >= Duration::from_millis(1200) {
+                        self.power_out = None;
+                        self.enter_started = Instant::now();
+                    }
+                }
                 Task::none()
             }
             Message::MediaPoll => {
@@ -443,11 +487,12 @@ impl LockApp {
             }
             Message::FprintMatched => {
                 self.fprint_busy = false;
-                if self.checking {
+                if self.checking || self.unlock_started.is_some() {
                     Task::none()
                 } else {
                     self.checking = true;
-                    Task::done(Message::UnLock)
+                    self.unlock_started = Some(Instant::now());
+                    Task::none()
                 }
             }
             Message::Submit => {
@@ -476,7 +521,10 @@ impl LockApp {
             Message::AuthResult(res) => {
                 self.checking = false;
                 match res {
-                    Ok(()) => Task::done(Message::UnLock),
+                    Ok(()) => {
+                        self.unlock_started = Some(Instant::now());
+                        Task::none()
+                    }
                     Err(err) => {
                         self.failure = Some(err);
                         self.shake_started = Some(Instant::now());
@@ -491,7 +539,7 @@ impl LockApp {
             }
             Message::PowerSleep => {
                 self.confirm_power = None;
-                let _ = Command::new("systemctl").arg("suspend").spawn();
+                self.power_out = Some(("suspend".into(), Instant::now(), false));
                 Task::none()
             }
             Message::PowerClick(kind) => {
@@ -504,7 +552,7 @@ impl LockApp {
                         PowerConfirm::Reboot => "reboot",
                         PowerConfirm::Poweroff => "poweroff",
                     };
-                    let _ = Command::new("systemctl").arg(arg).spawn();
+                    self.power_out = Some((arg.into(), Instant::now(), false));
                 } else {
                     self.confirm_power = Some((kind, Instant::now()));
                 }
@@ -551,10 +599,13 @@ impl LockApp {
                 .into()
         };
 
-        // 2. Scrim + soft drifting 4-pointed sparkles canvas
+        // 2. Scrim + soft drifting 4-pointed sparkles canvas (adapts cleanly to dark/darker/light/mono!)
         let scrim_canvas: Element<'_, Message> = Canvas::new(LockAtmosphere {
             primary: c.accent_mint,
             tertiary: c.accent_alt,
+            surface: c.surface,
+            is_dark: self.palette.is_dark,
+            is_mono: self.palette.theme_preset.eq_ignore_ascii_case("mono"),
             phase: self.sparkle_t,
         })
         .width(Length::Fill)
@@ -565,21 +616,20 @@ impl LockApp {
         let avatar_inner: Element<'_, Message> = if let Some(handle) = &self.avatar {
             container(
                 image(handle.clone())
-                    .width(50)
-                    .height(50)
+                    .width(52)
+                    .height(52)
                     .content_fit(ContentFit::Cover),
             )
-            .width(54)
-            .height(54)
+            .width(56)
+            .height(56)
             .align_x(Alignment::Center)
             .align_y(Alignment::Center)
-            .clip(true)
             .style(move |_| container::Style {
                 background: Some(Background::Color(c.chip_fill)),
                 border: Border {
                     color: c.ring_white,
                     width: 2.2,
-                    radius: 27.0.into(),
+                    radius: 28.0.into(),
                 },
                 ..Default::default()
             })
@@ -591,8 +641,8 @@ impl LockApp {
                     .size(28)
                     .color(c.accent_mint),
             )
-            .width(54)
-            .height(54)
+            .width(56)
+            .height(56)
             .align_x(Alignment::Center)
             .align_y(Alignment::Center)
             .style(move |_| container::Style {
@@ -600,7 +650,7 @@ impl LockApp {
                 border: Border {
                     color: c.ring_white,
                     width: 2.2,
-                    radius: 27.0.into(),
+                    radius: 28.0.into(),
                 },
                 ..Default::default()
             })
@@ -614,7 +664,7 @@ impl LockApp {
                 border: Border {
                     color: c.line,
                     width: 1.4,
-                    radius: 29.0.into(),
+                    radius: 30.0.into(),
                 },
                 shadow: Shadow {
                     color: c.line_shadow,
@@ -646,20 +696,66 @@ impl LockApp {
             ..Default::default()
         });
 
+        let preset_tag = container(
+            text(self.palette.theme_preset.to_ascii_uppercase())
+                .font(BOLD_FONT)
+                .size(9.5)
+                .color(c.on_accent),
+        )
+        .padding([3, 8])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color {
+                a: 0.24,
+                ..c.ring_white
+            })),
+            border: Border {
+                color: Color {
+                    a: 0.52,
+                    ..c.on_accent
+                },
+                width: 1.0,
+                radius: 9.0.into(),
+            },
+            ..Default::default()
+        });
+
+        let crest_stamp = container(diamond_badge(15.0, c.accent_mint, c.line))
+            .width(34)
+            .height(34)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.chip_fill)),
+                border: Border {
+                    color: c.ring_white,
+                    width: 1.6,
+                    radius: 11.0.into(),
+                },
+                shadow: Shadow {
+                    color: c.line_shadow,
+                    offset: Vector::new(0.0, 2.0),
+                    blur_radius: 0.0,
+                },
+                ..Default::default()
+            });
+
         let user_tab = sekai_plate(
             container(
                 row![
-                    Space::new().width(Length::Fill),
-                    column![
-                        text(&self.username)
-                            .font(BOLD_FONT)
-                            .size(23)
-                            .color(c.on_accent),
-                        session_tag,
-                    ]
-                    .align_x(Alignment::End)
-                    .spacing(4),
                     avatar_badge,
+                    column![
+                        text(truncate_chars(&self.username, 16))
+                            .font(BOLD_FONT)
+                            .size(22)
+                            .color(c.on_accent),
+                        row![session_tag, preset_tag]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                    ]
+                    .align_x(Alignment::Start)
+                    .spacing(5)
+                    .width(Length::Fill),
+                    crest_stamp,
                 ]
                 .align_y(Alignment::Center)
                 .spacing(12),
@@ -1437,7 +1533,30 @@ impl LockApp {
             .padding([40, 56])
         };
 
-        stack![backdrop, scrim_canvas, foreground]
+        let enter_k = self.enter_progress();
+        let unlock_k = self.unlock_progress();
+        let fg_dy = (1.0 - enter_k) * 26.0 - unlock_k * unlock_k * 34.0;
+        let animated_foreground: Element<'_, Message> = if fg_dy.abs() > 0.15 {
+            float(foreground)
+                .translate(move |_, _| Vector::new(0.0, fg_dy))
+                .into()
+        } else {
+            foreground.into()
+        };
+
+        let power_out_overlay = self.power_out_progress().map(|(arg, t)| (arg.to_string(), t));
+        let transition_canvas: Element<'_, Message> = Canvas::new(LockTransitionOverlay {
+            enter_k,
+            unlock_k,
+            power_out: power_out_overlay,
+            c,
+            bg: hex_color(&self.palette.bg),
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+
+        stack![backdrop, scrim_canvas, animated_foreground, transition_canvas]
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
@@ -2332,6 +2451,9 @@ impl canvas::Program<Message> for OutlinedClockCanvas {
 struct LockAtmosphere {
     primary: Color,
     tertiary: Color,
+    surface: Color,
+    is_dark: bool,
+    is_mono: bool,
     phase: f32,
 }
 
@@ -2346,13 +2468,22 @@ impl canvas::Program<Message> for LockAtmosphere {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        // Vertical readability scrim
-        let scrim = canvas::Gradient::Linear(
-            canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, bounds.height))
-                .add_stop(0.0, Color::from_rgba(0.04, 0.05, 0.09, 0.48))
-                .add_stop(0.45, Color::from_rgba(0.04, 0.05, 0.09, 0.18))
-                .add_stop(1.0, Color::from_rgba(0.03, 0.04, 0.08, 0.68)),
-        );
+        // Vertical readability scrim adapted for both Dark/Darker and Light themes
+        let scrim = if self.is_dark {
+            canvas::Gradient::Linear(
+                canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, bounds.height))
+                    .add_stop(0.0, Color::from_rgba(0.04, 0.05, 0.09, 0.48))
+                    .add_stop(0.45, Color::from_rgba(0.04, 0.05, 0.09, 0.18))
+                    .add_stop(1.0, Color::from_rgba(0.03, 0.04, 0.08, 0.68)),
+            )
+        } else {
+            canvas::Gradient::Linear(
+                canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, bounds.height))
+                    .add_stop(0.0, Color { a: 0.36, ..self.surface })
+                    .add_stop(0.45, Color { a: 0.10, ..self.surface })
+                    .add_stop(1.0, Color { a: 0.46, ..self.surface }),
+            )
+        };
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), scrim);
 
         // Subtle 4-pointed sparkles
@@ -2371,7 +2502,9 @@ impl canvas::Program<Message> for LockAtmosphere {
             let r = rad * (0.65 + 0.35 * pulse);
             let cx = bounds.width * fx;
             let cy = bounds.height * fy;
-            let base = if i % 3 == 0 {
+            let base = if self.is_mono {
+                Color::from_rgb8(230, 230, 230)
+            } else if i % 3 == 0 {
                 mix_color(self.primary, Color::WHITE, 0.45)
             } else if i % 3 == 1 {
                 mix_color(self.tertiary, Color::WHITE, 0.55)
@@ -2397,6 +2530,135 @@ impl canvas::Program<Message> for LockAtmosphere {
                     .with_width(0.8)
                     .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.35 * pulse)),
             );
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+struct LockTransitionOverlay {
+    enter_k: f32,
+    unlock_k: f32,
+    power_out: Option<(String, f32)>,
+    c: LockPalette,
+    bg: Color,
+}
+
+impl canvas::Program<Message> for LockTransitionOverlay {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let w = bounds.width;
+        let h = bounds.height;
+        let cx = w * 0.5;
+        let cy = h * 0.5;
+        let diag = (w * w + h * h).sqrt() * 0.58;
+
+        // 1. Entrance enamel sheen + subtle Sekai iris open
+        if self.enter_k < 0.995 {
+            let inv = (1.0 - self.enter_k).clamp(0.0, 1.0);
+            frame.fill_rectangle(
+                Point::ORIGIN,
+                bounds.size(),
+                Color {
+                    a: inv * 0.72,
+                    ..self.bg
+                },
+            );
+            let r = (self.enter_k * diag * 1.15).max(8.0);
+            frame.stroke(
+                &Path::circle(Point::new(cx, cy), r),
+                Stroke::default()
+                    .with_color(Color {
+                        a: inv * 0.85,
+                        ..self.c.ring_white
+                    })
+                    .with_width(8.0 * inv + 1.5),
+            );
+        }
+
+        // 2. Unlock expanding SekaiPop Iris reveal
+        if self.unlock_k > 0.001 {
+            let k = self.unlock_k.clamp(0.0, 1.0);
+            let r = (k * diag * 1.25).max(8.0);
+            let env = (1.0 - k * 0.85).clamp(0.0, 1.0);
+            let circle = Path::circle(Point::new(cx, cy), r);
+            frame.fill(
+                &circle,
+                Color {
+                    a: env * 0.24,
+                    ..self.c.accent_mint
+                },
+            );
+            frame.stroke(
+                &circle,
+                Stroke::default()
+                    .with_color(Color {
+                        a: env,
+                        ..self.c.ring_white
+                    })
+                    .with_width(14.0 * env + 2.0),
+            );
+            if r > 32.0 {
+                frame.stroke(
+                    &Path::circle(Point::new(cx, cy), r - 24.0),
+                    Stroke::default()
+                        .with_color(Color {
+                            a: env * 0.85,
+                            ..self.c.accent_cyan
+                        })
+                        .with_width(6.0 * env + 1.5),
+                );
+            }
+        }
+
+        // 3. Power-out dark-enamel curtain (hands off pixel-matched into Plymouth!)
+        if let Some((arg, raw_t)) = &self.power_out {
+            let k = (raw_t * raw_t * (3.0 - 2.0 * raw_t)).clamp(0.0, 1.0);
+            frame.fill_rectangle(
+                Point::ORIGIN,
+                bounds.size(),
+                Color { a: k, ..self.bg },
+            );
+            if k > 0.2 {
+                let d_alpha = ((k - 0.2) / 0.8).clamp(0.0, 1.0);
+                let dm = |r: f32| {
+                    Path::new(|b| {
+                        b.move_to(Point::new(cx, cy - 28.0 - r));
+                        b.line_to(Point::new(cx + r, cy - 28.0));
+                        b.line_to(Point::new(cx, cy - 28.0 + r));
+                        b.line_to(Point::new(cx - r, cy - 28.0));
+                        b.close();
+                    })
+                };
+                frame.fill(&dm(38.0), Color { a: d_alpha, ..self.c.line });
+                frame.fill(&dm(33.0), Color { a: d_alpha, ..self.c.ring_white });
+                frame.fill(&dm(26.0), Color { a: d_alpha, ..self.c.accent_mint });
+                frame.fill(&dm(10.0), Color { a: d_alpha, ..self.c.chip_fill });
+                let lbl = match arg.as_str() {
+                    "reboot" => "Restarting…",
+                    "poweroff" => "Shutting down…",
+                    _ => "Entering sleep…",
+                };
+                frame.fill_text(canvas::Text {
+                    content: lbl.to_string(),
+                    position: Point::new(cx, cy + 44.0),
+                    color: Color { a: d_alpha, ..self.c.ink },
+                    size: 19.0.into(),
+                    font: BOLD_FONT,
+                    align_x: iced::alignment::Horizontal::Center.into(),
+                    align_y: iced::alignment::Vertical::Center,
+                    ..Default::default()
+                });
+            }
         }
 
         vec![frame.into_geometry()]
@@ -2664,6 +2926,45 @@ fn detect_avatar_path() -> Option<PathBuf> {
     None
 }
 
+/// Center-crops, resizes cleanly to 120×120, and applies a smooth anti-aliased circular
+/// alpha mask so Iced 0.14 renders a true circular avatar (never square corners!).
+fn load_circular_avatar(path: &std::path::Path) -> Option<image::Handle> {
+    let dyn_img = ::image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let (w, h) = (dyn_img.width(), dyn_img.height());
+    let side = w.min(h).max(1);
+    let x0 = (w.saturating_sub(side)) / 2;
+    let y0 = (h.saturating_sub(side)) / 2;
+    let cropped = dyn_img.crop_imm(x0, y0, side, side);
+    let sz: u32 = 120;
+    let mut rgba = cropped
+        .resize_exact(sz, sz, ::image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+
+    let c = (sz as f32 - 1.0) * 0.5;
+    let r = (sz as f32) * 0.5 - 0.8;
+    let feather = 1.6_f32;
+    for (x, y, px) in rgba.enumerate_pixels_mut() {
+        let dx = x as f32 - c;
+        let dy = y as f32 - c;
+        let dist = (dx * dx + dy * dy).sqrt();
+        let mask = if dist <= r - feather {
+            1.0
+        } else if dist >= r {
+            0.0
+        } else {
+            let t = (r - dist) / feather;
+            t * t * (3.0 - 2.0 * t)
+        };
+        px.0[3] = ((px.0[3] as f32) * mask).round().clamp(0.0, 255.0) as u8;
+    }
+    Some(image::Handle::from_rgba(sz, sz, rgba.into_raw()))
+}
+
 fn load_weather_cache() -> Option<WeatherBadge> {
     let home = std::env::var("HOME").ok()?;
     let path = PathBuf::from(home).join(".cache/wibu-shell/weather.json");
@@ -2914,6 +3215,9 @@ mod tests {
             failure: Some("Wrong password".into()),
             last_typed_at: None,
             shake_started: None,
+            enter_started: Instant::now() - Duration::from_secs(2),
+            unlock_started: None,
+            power_out: None,
             sparkle_t: 0.0,
             confirm_power: None,
         };

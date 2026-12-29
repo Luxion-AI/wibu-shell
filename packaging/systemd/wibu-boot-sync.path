@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch Wibu-Shell theme.json and auto-sync Plymouth & Limine
+
+[Path]
+PathChanged=/var/lib/wibu-shell/sddm-sync/theme.json
+Unit=wibu-boot-sync-fast.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,794 @@
+#!/usr/bin/env python3
+"""
+wibu-sync-boot — Hardened SekaiPop boot & bootloader theme syncer.
+
+Modes:
+  (default)             Render Plymouth v2 assets + Limine + rebuild initramfs immediately.
+  --fast                Render Plymouth v2 assets + Limine only (~0.4s, zero mkinitcpio).
+  --initrd-debounced    Wait for theme.json to stay quiet (default 12s), then rebuild initramfs
+                        ONLY if the theme/palette signature changed since the last initramfs build.
+  --preview <DIR>       Render Plymouth v2 assets + composite preview PNG into <DIR> (non-root safe).
+  --no-mkinitcpio       Legacy alias for --fast.
+  --no-limine           Skip Limine ESP update.
+"""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+SYNC_DIR = Path("/var/lib/wibu-shell/sddm-sync")
+BOOT_FAST_TAG = Path("/var/lib/wibu-shell/boot-fast.tag")
+BOOT_SYNCED_TAG = Path("/var/lib/wibu-shell/boot-synced.tag")
+BOOT_SYNCED_SIG = Path("/var/lib/wibu-shell/boot-synced.sig")
+LOCK_FILE = Path("/run/wibu-boot-sync.lock")
+PLYMOUTH_DIR = Path("/usr/share/plymouth/themes/wibu-sekai")
+LIMINE_CONF = Path("/boot/limine.conf")
+LIMINE_WALL = Path("/boot/limine-wallpaper.png")
+FONT_CANDIDATES = [
+    "/usr/share/sddm/themes/wibu-sekai/fonts/GoogleSansFlex.ttf",
+    "/usr/local/share/fonts/wibu-google-sans-flex/GoogleSansFlex.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+]
+
+HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+SLUG_RE = re.compile(r"^[a-zA-Z0-9_-]{1,28}$")
+ALLOWED_WALL_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+
+DEFAULT_THEME = {
+    "bg": "#11141b",
+    "deep": "#181d26",
+    "surface": "#222934",
+    "surfaceTile": "#2a3342",
+    "line": "#485261",
+    "lineShadow": "#0c0f15",
+    "ringWhite": "#f7f8fa",
+    "chipFill": "#2f3743",
+    "accentMint": "#c8dbf0",
+    "accentCyan": "#7eb6f7",
+    "accentAlt": "#b8d0eb",
+    "ink": "#ebf2f8",
+    "inkSub": "#b2bcc6",
+    "onAccent": "#242b35",
+    "coral": "#f46c8a",
+    "yellow": "#ffe066",
+    "green": "#98e2c0",
+    "pink": "#ff92c0",
+    "lavender": "#b8a0e8",
+    "themePreset": "titanium",
+    "themeMode": "dark",
+    "wallpaperFile": "",
+}
+
+
+def safe_hex(val, fallback: str) -> str:
+    if isinstance(val, str) and HEX_RE.match(val.strip()):
+        return val.strip().lower()
+    return fallback
+
+
+def safe_slug(val, fallback: str) -> str:
+    if isinstance(val, str) and SLUG_RE.match(val.strip()):
+        return val.strip().lower()
+    return fallback
+
+
+def safe_wallpaper_path(name) -> Path | None:
+    if not isinstance(name, str) or not name.strip():
+        return None
+    clean = name.strip()
+    if Path(clean).name != clean:
+        return None
+    if Path(clean).suffix.lower() not in ALLOWED_WALL_EXTS:
+        return None
+    try:
+        base = SYNC_DIR.resolve(strict=True)
+        cand = SYNC_DIR / clean
+        if cand.is_symlink() or not cand.is_file():
+            return None
+        resolved = cand.resolve(strict=True)
+        if resolved.parent != base:
+            return None
+        return resolved
+    except OSError:
+        return None
+
+
+def hex_rgba(h: str, a: int = 255) -> tuple[int, int, int, int]:
+    s = safe_hex(h, "#808080").lstrip("#")
+    return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16), a)
+
+
+def mix_rgba(c1, c2, t: float, a: int | None = None):
+    k = max(0.0, min(1.0, t))
+    r = int(round(c1[0] + (c2[0] - c1[0]) * k))
+    g = int(round(c1[1] + (c2[1] - c1[1]) * k))
+    b = int(round(c1[2] + (c2[2] - c1[2]) * k))
+    al = a if a is not None else int(round(c1[3] + (c2[3] - c1[3]) * k))
+    return (r, g, b, al)
+
+
+def load_font(size: int, weight: int = 800):
+    for p in FONT_CANDIDATES:
+        if os.path.isfile(p):
+            try:
+                f = ImageFont.truetype(p, size)
+                try:
+                    f.set_variation_by_axes([18, 100, weight, 0, 50, 0])
+                except Exception:
+                    pass
+                return f
+            except OSError:
+                pass
+    return ImageFont.load_default()
+
+
+def load_theme() -> dict:
+    theme = dict(DEFAULT_THEME)
+    tj = SYNC_DIR / "theme.json"
+    if tj.is_file() and not tj.is_symlink():
+        try:
+            data = json.loads(tj.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                for key, fb in DEFAULT_THEME.items():
+                    if key in ("themePreset", "themeMode"):
+                        theme[key] = safe_slug(data.get(key), fb)
+                    elif key == "wallpaperFile":
+                        wp = safe_wallpaper_path(data.get(key))
+                        theme[key] = wp.name if wp else ""
+                    else:
+                        theme[key] = safe_hex(data.get(key), fb)
+        except Exception as exc:
+            print(f"[wibu-sync-boot] warning: failed reading {tj}: {exc}", file=sys.stderr)
+    return theme
+
+
+def theme_signature(theme: dict) -> str:
+    payload = "|".join(
+        [
+            theme["themePreset"],
+            theme["themeMode"],
+            theme["bg"],
+            theme["surface"],
+            theme["line"],
+            theme["accentMint"],
+            theme["accentCyan"],
+        ]
+    )
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:10]
+    return f"{theme['themePreset']}:{theme['themeMode']}:{digest}"
+
+
+def theme_tag(theme: dict) -> str:
+    return f"{theme['themePreset']}:{theme['themeMode']}"
+
+
+def write_tag_atomic(path: Path, text: str):
+    if not path.parent.exists():
+        return
+    try:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(text + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def diamond_pts(cx: float, cy: float, r: float):
+    return [(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)]
+
+
+def render_plymouth_assets(theme: dict, out_dir: Path):
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bg = hex_rgba(theme["bg"])
+    surface = hex_rgba(theme["surface"])
+    line = hex_rgba(theme["line"])
+    shadow = hex_rgba(theme["lineShadow"], 225)
+    ring_w = hex_rgba(theme["ringWhite"])
+    chip = hex_rgba(theme["chipFill"])
+    mint = hex_rgba(theme["accentMint"])
+    cyan = hex_rgba(theme["accentCyan"])
+    alt = hex_rgba(theme["accentAlt"])
+    ink = hex_rgba(theme["ink"])
+    on_acc = hex_rgba(theme["onAccent"])
+
+    preset_label = theme["themePreset"].upper()
+    mode_label = theme["themeMode"].upper()
+    ss = 3
+
+    # 1. Crest (3-layer SekaiPop Diamond Crest + inner glossy facet, 128x128)
+    sz = 128
+    im = Image.new("RGBA", (sz * ss, sz * ss), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    cx = cy = (sz * ss) / 2.0
+    dr.polygon(diamond_pts(cx + 3.2 * ss, cy + 5.8 * ss, 48 * ss), fill=shadow)
+    dr.polygon(diamond_pts(cx, cy, 48 * ss), fill=line)
+    dr.polygon(diamond_pts(cx, cy, 42 * ss), fill=ring_w)
+
+    core = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    cdr = ImageDraw.Draw(core)
+    top_y = int(cy - 34 * ss)
+    bot_y = int(cy + 34 * ss)
+    for y in range(top_y, bot_y + 1):
+        t = (y - top_y) / max(1, bot_y - top_y)
+        cdr.line([(0, y), (im.size[0], y)], fill=mix_rgba(mint, cyan, t, 255))
+    # Slanted glossy reflection band across diamond core
+    gloss = [
+        (cx - 22 * ss, cy - 30 * ss),
+        (cx - 2 * ss, cy - 30 * ss),
+        (cx - 18 * ss, cy + 30 * ss),
+        (cx - 32 * ss, cy + 30 * ss),
+    ]
+    gloss_layer = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    ImageDraw.Draw(gloss_layer).polygon(gloss, fill=ring_w[:3] + (88,))
+    core = Image.alpha_composite(core, gloss_layer)
+
+    mask = Image.new("L", im.size, 0)
+    ImageDraw.Draw(mask).polygon(diamond_pts(cx, cy, 34 * ss), fill=255)
+    im.paste(core, (0, 0), mask)
+    dr = ImageDraw.Draw(im)
+    dr.polygon(diamond_pts(cx, cy, 14.5 * ss), fill=line)
+    dr.polygon(diamond_pts(cx, cy, 11.5 * ss), fill=chip)
+    dr.polygon(diamond_pts(cx, cy, 5.2 * ss), fill=ring_w)
+    im.resize((sz, sz), Image.Resampling.LANCZOS).save(out_dir / "crest.png")
+
+    # 2a. Inner Rotating Halo (counter-clockwise arcs, 168x168)
+    hsz = 168
+    him = Image.new("RGBA", (hsz * ss, hsz * ss), (0, 0, 0, 0))
+    hdr = ImageDraw.Draw(him)
+    pad = int((hsz * 0.5 - 66) * ss)
+    bbox = [pad, pad, hsz * ss - pad, hsz * ss - pad]
+    hdr.arc(bbox, start=10, end=95, fill=mint[:3] + (225,), width=int(3.6 * ss))
+    hdr.arc(bbox, start=190, end=275, fill=cyan[:3] + (225,), width=int(3.6 * ss))
+    hdr.arc(bbox, start=112, end=136, fill=ring_w[:3] + (165,), width=int(1.8 * ss))
+    hdr.arc(bbox, start=292, end=316, fill=ring_w[:3] + (165,), width=int(1.8 * ss))
+    him.resize((hsz, hsz), Image.Resampling.LANCZOS).save(out_dir / "halo.png")
+
+    # 2b. Outer Gyro Dial Ring (clockwise segmented ticks + 4 cardinal diamonds, 224x224)
+    osz = 224
+    oim = Image.new("RGBA", (osz * ss, osz * ss), (0, 0, 0, 0))
+    odr = ImageDraw.Draw(oim)
+    oc = (osz * ss) / 2.0
+    opad = int((osz * 0.5 - 94) * ss)
+    obbox = [opad, opad, osz * ss - opad, osz * ss - opad]
+    for start_deg in range(0, 360, 45):
+        col = mint[:3] + (130,) if (start_deg % 90 == 0) else line[:3] + (190,)
+        odr.arc(obbox, start=start_deg + 8, end=start_deg + 32, fill=col, width=int(2.2 * ss))
+    for k in range(4):
+        ang = math.radians(k * 90)
+        dx = oc + math.cos(ang) * 94 * ss
+        dy = oc + math.sin(ang) * 94 * ss
+        odr.polygon(diamond_pts(dx, dy, 4.4 * ss), fill=cyan if k % 2 == 0 else mint)
+        odr.polygon(diamond_pts(dx, dy, 2.0 * ss), fill=ring_w)
+    oim.resize((osz, osz), Image.Resampling.LANCZOS).save(out_dir / "halo_outer.png")
+
+    # 3. 4-point Sekai Sparkle (28x28)
+    ssz = 28
+    sim = Image.new("RGBA", (ssz * ss, ssz * ss), (0, 0, 0, 0))
+    sdr = ImageDraw.Draw(sim)
+    scx = scy = (ssz * ss) / 2.0
+    r = 12 * ss
+    pts = []
+    for k in range(32):
+        ang = (k / 32.0) * math.tau
+        ca, sa = math.cos(ang), math.sin(ang)
+        px = scx + (abs(ca) ** 2.4) * (1 if ca >= 0 else -1) * r
+        py = scy + (abs(sa) ** 2.4) * (1 if sa >= 0 else -1) * r
+        pts.append((px, py))
+    sdr.polygon(pts, fill=mix_rgba(mint, ring_w, 0.55, 245))
+    sim.resize((ssz, ssz), Image.Resampling.LANCZOS).save(out_dir / "sparkle.png")
+
+    # 3b. Mini Orbiting Diamond Particle (16x16)
+    dsz = 16
+    dim = Image.new("RGBA", (dsz * ss, dsz * ss), (0, 0, 0, 0))
+    ddr = ImageDraw.Draw(dim)
+    dc = (dsz * ss) / 2.0
+    ddr.polygon(diamond_pts(dc, dc, 6.2 * ss), fill=line)
+    ddr.polygon(diamond_pts(dc, dc, 4.4 * ss), fill=alt)
+    ddr.polygon(diamond_pts(dc, dc, 1.8 * ss), fill=ring_w)
+    dim.resize((dsz, dsz), Image.Resampling.LANCZOS).save(out_dir / "orb.png")
+
+    # 4. Corner Arcade Framing Brackets (64x64 each)
+    csz = 64
+    for cname, fx, fy in [
+        ("corner_tl.png", False, False),
+        ("corner_tr.png", True, False),
+        ("corner_bl.png", False, True),
+        ("corner_br.png", True, True),
+    ]:
+        cim = Image.new("RGBA", (csz * ss, csz * ss), (0, 0, 0, 0))
+        cdr = ImageDraw.Draw(cim)
+        p0 = 10 * ss
+        plen = 34 * ss
+        lw = int(2.6 * ss)
+        cdr.line([(p0, p0 + plen), (p0, p0), (p0 + plen, p0)], fill=mint[:3] + (155,), width=lw)
+        cdr.line(
+            [(p0 + 7 * ss, p0 + 18 * ss), (p0 + 7 * ss, p0 + 7 * ss), (p0 + 18 * ss, p0 + 7 * ss)],
+            fill=ring_w[:3] + (120,),
+            width=int(1.6 * ss),
+        )
+        cdr.polygon(diamond_pts(p0, p0, 3.6 * ss), fill=cyan[:3] + (210,))
+        if fx:
+            cim = cim.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        if fy:
+            cim = cim.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        cim.resize((csz, csz), Image.Resampling.LANCZOS).save(out_dir / cname)
+
+    # 5. Sleeker Slanted Parallelogram Gauge Segments (seg_off.png & seg_on.png, 22x16)
+    gw, gh = 22, 16
+    for name, fill_col, rim_col in [
+        ("seg_off.png", chip[:3] + (225,), line[:3] + (220,)),
+        ("seg_on.png", mix_rgba(mint, cyan, 0.45, 255), ring_w),
+    ]:
+        gim = Image.new("RGBA", (gw * ss, gh * ss), (0, 0, 0, 0))
+        gdr = ImageDraw.Draw(gim)
+        skew = 4.2 * ss
+        outer = [
+            (skew + 1.5 * ss, 1.5 * ss),
+            (gw * ss - 1.5 * ss, 1.5 * ss),
+            (gw * ss - skew - 1.5 * ss, gh * ss - 1.5 * ss),
+            (1.5 * ss, gh * ss - 1.5 * ss),
+        ]
+        inner = [
+            (skew + 3.0 * ss, 3.0 * ss),
+            (gw * ss - 3.0 * ss, 3.0 * ss),
+            (gw * ss - skew - 3.0 * ss, gh * ss - 3.0 * ss),
+            (3.0 * ss, gh * ss - 3.0 * ss),
+        ]
+        gdr.polygon(outer, fill=rim_col)
+        gdr.polygon(inner, fill=fill_col)
+        gim.resize((gw, gh), Image.Resampling.LANCZOS).save(out_dir / name)
+
+    # 6. Full-Frame Atmospheric Hexagonal Halftone Dot-Field Overlay (1280x720 centered)
+    hw, hh = 1280, 720
+    ht = Image.new("RGBA", (hw, hh), (0, 0, 0, 0))
+    htdr = ImageDraw.Draw(ht)
+    step = 28
+    row_h = int(step * 0.866)
+    r_idx = 0
+    for y in range(14, hh - 10, row_h):
+        x0 = 14 if (r_idx % 2 == 0) else 14 + step // 2
+        for x in range(x0, hw - 10, step):
+            dx = (x - hw * 0.5) / (hw * 0.5)
+            dy = (y - hh * 0.5) / (hh * 0.5)
+            dist2 = dx * dx + dy * dy
+            fall = max(0.0, 1.0 - dist2 * 0.88)
+            if fall > 0.08:
+                a = int(34 * fall)
+                r_dot = 1.3 + 0.9 * fall
+                htdr.ellipse([x - r_dot, y - r_dot, x + r_dot, y + r_dot], fill=mint[:3] + (a,))
+        r_idx += 1
+    ht.save(out_dir / "halftone.png")
+
+    # 7. Mode-aware 3-layer Dark Enamel Badge Pills with diagonal glossy sheen & preset tag (412x70)
+    bw, bh = 412, 68
+    font_main = load_font(19 * ss, weight=800)
+    font_sub = load_font(10 * ss, weight=700)
+    font_chip = load_font(9 * ss, weight=800)
+    badges = [
+        ("badge_boot.png", "Starting Wibu-Shell", f"CACHYOS · {preset_label} {mode_label}"),
+        ("badge_shutdown.png", "Shutting down", f"POWERING OFF · {preset_label}"),
+        ("badge_reboot.png", "Restarting", f"REBOOTING · {preset_label}"),
+        ("badge_updates.png", "Applying updates", "DO NOT TURN OFF DEVICE"),
+    ]
+    for fname, title, sub in badges:
+        bim = Image.new("RGBA", (bw * ss, (bh + 8) * ss), (0, 0, 0, 0))
+        bdr = ImageDraw.Draw(bim)
+        # Hard shadow
+        bdr.rounded_rectangle(
+            [4 * ss, 8 * ss, (bw - 4) * ss, (bh + 4) * ss],
+            radius=20 * ss,
+            fill=shadow,
+        )
+        # Outer dark ink rim
+        bdr.rounded_rectangle(
+            [4 * ss, 2 * ss, (bw - 4) * ss, (bh - 2) * ss],
+            radius=20 * ss,
+            fill=line,
+        )
+        # Inner body + white ring
+        body = Image.new("RGBA", bim.size, (0, 0, 0, 0))
+        bdr_in = ImageDraw.Draw(body)
+        bdr_in.rounded_rectangle(
+            [6.5 * ss, 4.5 * ss, (bw - 6.5) * ss, (bh - 4.5) * ss],
+            radius=18 * ss,
+            fill=surface[:3] + (248,),
+        )
+        # Subtle diagonal glossy bands inside card
+        sheen = Image.new("RGBA", bim.size, (0, 0, 0, 0))
+        sdr = ImageDraw.Draw(sheen)
+        sdr.polygon(
+            [(72 * ss, 4 * ss), (104 * ss, 4 * ss), (80 * ss, bh * ss), (48 * ss, bh * ss)],
+            fill=mint[:3] + (20,),
+        )
+        sdr.polygon(
+            [(114 * ss, 4 * ss), (126 * ss, 4 * ss), (102 * ss, bh * ss), (90 * ss, bh * ss)],
+            fill=ring_w[:3] + (16,),
+        )
+        body = Image.alpha_composite(body, sheen)
+        bmask = Image.new("L", bim.size, 0)
+        ImageDraw.Draw(bmask).rounded_rectangle(
+            [6.5 * ss, 4.5 * ss, (bw - 6.5) * ss, (bh - 4.5) * ss],
+            radius=18 * ss,
+            fill=255,
+        )
+        bim.paste(body, (0, 0), bmask)
+        bdr = ImageDraw.Draw(bim)
+        bdr.rounded_rectangle(
+            [6.5 * ss, 4.5 * ss, (bw - 6.5) * ss, (bh - 4.5) * ss],
+            radius=18 * ss,
+            outline=ring_w,
+            width=int(2.2 * ss),
+        )
+
+        # Left accent diamond emblem inside pill
+        bdr.polygon(diamond_pts(32 * ss, (bh * 0.5) * ss, 11 * ss), fill=mint)
+        bdr.polygon(diamond_pts(32 * ss, (bh * 0.5) * ss, 6 * ss), fill=on_acc)
+        bdr.polygon(diamond_pts(32 * ss, (bh * 0.5) * ss, 2.5 * ss), fill=ring_w)
+
+        # Right mini preset badge chip
+        chip_w = max(58, len(preset_label) * 7 + 16) * ss
+        cx0 = (bw - 18) * ss - chip_w
+        cy0 = 21 * ss
+        bdr.rounded_rectangle(
+            [cx0, cy0, cx0 + chip_w, cy0 + 24 * ss],
+            radius=9 * ss,
+            fill=mint,
+            outline=line,
+            width=int(1.4 * ss),
+        )
+        bdr.text(
+            (cx0 + chip_w / 2, cy0 + 12 * ss),
+            preset_label,
+            font=font_chip,
+            fill=on_acc,
+            anchor="mm",
+        )
+
+        # Title & Sub centered nicely in the clear middle zone
+        tx = (54 + (bw - 24) - chip_w / ss) * 0.5 * ss
+        bdr.text((tx, 24 * ss), title, font=font_main, fill=ink, anchor="mm")
+        bdr.text((tx, 46 * ss), sub, font=font_sub, fill=mint, anchor="mm")
+        bim.resize((bw, bh + 8), Image.Resampling.LANCZOS).save(out_dir / fname)
+
+    # 8. Password fallback entry & bullet (for encrypted disks)
+    eim = Image.new("RGBA", (320 * ss, 46 * ss), (0, 0, 0, 0))
+    edr = ImageDraw.Draw(eim)
+    edr.rounded_rectangle([2 * ss, 2 * ss, 318 * ss, 44 * ss], radius=15 * ss, fill=line)
+    edr.rounded_rectangle(
+        [4 * ss, 4 * ss, 316 * ss, 42 * ss],
+        radius=13 * ss,
+        fill=chip,
+        outline=ring_w,
+        width=int(1.8 * ss),
+    )
+    eim.resize((320, 46), Image.Resampling.LANCZOS).save(out_dir / "entry.png")
+
+    bl = Image.new("RGBA", (12 * ss, 12 * ss), (0, 0, 0, 0))
+    ImageDraw.Draw(bl).polygon(diamond_pts(6 * ss, 6 * ss, 5 * ss), fill=mint)
+    bl.resize((12, 12), Image.Resampling.LANCZOS).save(out_dir / "bullet.png")
+
+    # 9. Update BG RGB constants in wibu-sekai.script
+    script_path = out_dir / "wibu-sekai.script"
+    if script_path.is_file():
+        src = script_path.read_text(encoding="utf-8")
+        r_f, g_f, b_f = bg[0] / 255.0, bg[1] / 255.0, bg[2] / 255.0
+        replacement = (
+            f"# WIBU_BG_START\n"
+            f"bg_r = {r_f:.4f};\n"
+            f"bg_g = {g_f:.4f};\n"
+            f"bg_b = {b_f:.4f};\n"
+            f"# WIBU_BG_END"
+        )
+        updated = re.sub(
+            r"# WIBU_BG_START.*?# WIBU_BG_END",
+            replacement,
+            src,
+            flags=re.DOTALL,
+        )
+        if updated != src:
+            script_path.write_text(updated, encoding="utf-8")
+
+
+def render_composite_preview(theme: dict, asset_dir: Path, out_path: Path):
+    """Renders a 1920x1080 mock frame of the Plymouth boot screen for fast visual QA."""
+    w, h = 1920, 1080
+    bg = hex_rgba(theme["bg"])
+    canvas = Image.new("RGBA", (w, h), bg)
+    # Soft bottom vignette gradient
+    grad = Image.new("RGBA", (1, h), (0, 0, 0, 0))
+    for y in range(h):
+        t = y / max(1, h - 1)
+        bot = (int(bg[0] * 0.78), int(bg[1] * 0.78), int(bg[2] * 0.85), 255)
+        grad.putpixel((0, y), mix_rgba(bg, bot, t, 255))
+    canvas.paste(grad.resize((w, h)), (0, 0))
+
+    cx, cy = w // 2, h // 2
+
+    def paste_center(fname: str, x: int, y: int, alpha: float = 1.0):
+        p = asset_dir / fname
+        if not p.is_file():
+            return
+        sp = Image.open(p).convert("RGBA")
+        if alpha < 0.999:
+            r, g, b, a = sp.split()
+            a = a.point(lambda px: int(px * alpha))
+            sp = Image.merge("RGBA", (r, g, b, a))
+        canvas.alpha_composite(sp, (x - sp.width // 2, y - sp.height // 2))
+
+    paste_center("halftone.png", cx, cy, 0.90)
+    paste_center("halo_outer.png", cx, cy - 34, 0.92)
+    paste_center("halo.png", cx, cy - 34, 0.95)
+    paste_center("crest.png", cx, cy - 34, 1.0)
+    for dx, dy in [(-108, -96), (112, -82), (96, 30), (-94, 24)]:
+        paste_center("sparkle.png", cx + dx, cy + dy, 0.88)
+    for dx, dy in [(-144, -22), (148, -18), (-124, -124), (126, 62), (0, -158), (-68, 48)]:
+        paste_center("orb.png", cx + dx, cy + dy, 0.75)
+
+    # Corner arcade brackets
+    margin = 34
+    for fname, px, py in [
+        ("corner_tl.png", margin + 32, margin + 32),
+        ("corner_tr.png", w - margin - 32, margin + 32),
+        ("corner_bl.png", margin + 32, h - margin - 32),
+        ("corner_br.png", w - margin - 32, h - margin - 32),
+    ]:
+        paste_center(fname, px, py, 0.92)
+
+    paste_center("badge_boot.png", cx, cy + 124, 1.0)
+
+    # 16-segment gauge at 62% progress
+    num_segs = 16
+    seg_step = 20
+    seg_w = 22
+    gauge_w = (num_segs - 1) * seg_step + seg_w
+    gx0 = cx - gauge_w // 2
+    gy = cy + 186
+    for i in range(num_segs):
+        paste_center("seg_off.png", gx0 + i * seg_step + seg_w // 2, gy + 8, 0.9)
+        if i < 10:
+            paste_center("seg_on.png", gx0 + i * seg_step + seg_w // 2, gy + 8, 1.0)
+
+    canvas.convert("RGB").save(out_path)
+
+
+def sync_limine(theme: dict):
+    if not LIMINE_CONF.is_file():
+        print("[wibu-sync-boot] /boot/limine.conf not found, skipping Limine sync")
+        return
+
+    bg = hex_rgba(theme["bg"])
+    mint = hex_rgba(theme["accentMint"])
+    cyan = hex_rgba(theme["accentCyan"])
+    tw, th = 1920, 1080
+    wall_src = safe_wallpaper_path(theme.get("wallpaperFile", ""))
+
+    if wall_src is not None:
+        try:
+            with Image.open(wall_src) as raw:
+                im = raw.convert("RGB")
+                scale = max(tw / im.width, th / im.height)
+                im = im.resize(
+                    (int(round(im.width * scale)), int(round(im.height * scale))),
+                    Image.Resampling.LANCZOS,
+                )
+                left = (im.width - tw) // 2
+                top = (im.height - th) // 2
+                im = im.crop((left, top, left + tw, top + th))
+                im = im.filter(ImageFilter.GaussianBlur(radius=16))
+                veil = Image.new("RGB", (tw, th), bg[:3])
+                blended = Image.blend(im, veil, 0.64).convert("RGBA")
+
+                # Add subtle top accent rule + soft halftone vignette frame
+                ov = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+                odr = ImageDraw.Draw(ov)
+                for x in range(0, tw, 4):
+                    t = x / max(1, tw - 1)
+                    odr.line([(x, 0), (x + 4, 0)], fill=mix_rgba(mint, cyan, t, 235), width=6)
+                odr.rectangle([28, 28, tw - 28, th - 28], outline=mint[:3] + (42,), width=2)
+                step = 36
+                for y in range(28, th - 28, step):
+                    for x in range(28, tw - 28, step):
+                        dx = (x - tw * 0.5) / (tw * 0.5)
+                        dy = (y - th * 0.5) / (th * 0.5)
+                        edge = min(1.0, max(0.0, (dx * dx + dy * dy) - 0.35))
+                        if edge > 0.05:
+                            odr.ellipse([x - 1, y - 1, x + 1, y + 1], fill=mint[:3] + (int(28 * edge),))
+                Image.alpha_composite(blended, ov).convert("RGB").save(LIMINE_WALL, optimize=True)
+        except Exception as exc:
+            print(f"[wibu-sync-boot] warning: limine wallpaper generation failed: {exc}", file=sys.stderr)
+
+    def strip_hash(h: str) -> str:
+        return safe_hex(h, "#808080").lstrip("#")[:6].lower()
+
+    p_bg = strip_hash(theme["bg"])
+    p_fg = strip_hash(theme["ink"])
+    p_line = strip_hash(theme["line"])
+    p_coral = strip_hash(theme["coral"])
+    p_green = strip_hash(theme["green"])
+    p_yellow = strip_hash(theme["yellow"])
+    p_cyan = strip_hash(theme["accentCyan"])
+    p_lav = strip_hash(theme["lavender"])
+    p_mint = strip_hash(theme["accentMint"])
+    p_white = strip_hash(theme["ringWhite"])
+
+    pal = f"{p_bg};{p_coral};{p_green};{p_yellow};{p_cyan};{p_lav};{p_mint};{p_fg}"
+    pal_b = f"{p_line};{p_coral};{p_green};{p_yellow};{p_mint};{p_lav};{p_mint};{p_white}"
+
+    style_lines = [
+        "# WIBU-SHELL-LIMINE-START",
+        "timeout: 3",
+        f"interface_branding: Wibu-Shell · {theme['themePreset'].upper()} {theme['themeMode'].upper()}",
+        "interface_branding_colour: 6",
+        f"term_background: 90{p_bg}",
+        f"term_foreground: {p_fg}",
+        f"term_background_bright: {p_line}",
+        f"term_foreground_bright: {p_white}",
+        f"term_palette: {pal}",
+        f"term_palette_bright: {pal_b}",
+    ]
+    if LIMINE_WALL.is_file():
+        style_lines.append("wallpaper: boot():/limine-wallpaper.png")
+        style_lines.append("wallpaper_style: stretched")
+        style_lines.append(f"backdrop: {p_bg}")
+    style_lines.append("# WIBU-SHELL-LIMINE-END")
+    style_block = "\n".join(style_lines) + "\n"
+
+    orig = LIMINE_CONF.read_text(encoding="utf-8")
+    cleaned = re.sub(
+        r"# WIBU-SHELL-LIMINE-START.*?# WIBU-SHELL-LIMINE-END\n?",
+        "",
+        orig,
+        flags=re.DOTALL,
+    )
+    managed_keys = {
+        "timeout",
+        "interface_branding",
+        "interface_branding_colour",
+        "term_background",
+        "term_foreground",
+        "term_background_bright",
+        "term_foreground_bright",
+        "term_palette",
+        "term_palette_bright",
+        "wallpaper",
+        "wallpaper_style",
+        "backdrop",
+    }
+    out_lines = []
+    in_entries = False
+    for line in cleaned.splitlines():
+        if line.startswith("/"):
+            in_entries = True
+        if not in_entries:
+            key = line.split(":", 1)[0].strip().lower()
+            if key in managed_keys:
+                continue
+        out_lines.append(line)
+
+    while out_lines and out_lines[0].strip() == "":
+        out_lines.pop(0)
+
+    final_text = style_block + "\n" + "\n".join(out_lines) + "\n"
+    tmp = LIMINE_CONF.with_suffix(".conf.tmp")
+    tmp.write_text(final_text, encoding="utf-8")
+    os.replace(tmp, LIMINE_CONF)
+    print(f"[wibu-sync-boot] updated {LIMINE_CONF} cleanly")
+
+
+def rebuild_initramfs():
+    limine_mk = shutil.which("limine-mkinitcpio")
+    if limine_mk:
+        print("[wibu-sync-boot] rebuilding initramfs via limine-mkinitcpio...")
+        return subprocess.run([limine_mk], check=False).returncode
+    print("[wibu-sync-boot] rebuilding initramfs via mkinitcpio -P...")
+    return subprocess.run(["mkinitcpio", "-P"], check=False).returncode
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Sync Wibu-Shell palette to Plymouth and Limine")
+    parser.add_argument("--fast", action="store_true", help="Update Plymouth rootfs + Limine only (~0.4s)")
+    parser.add_argument("--no-mkinitcpio", action="store_true", help="Alias for --fast")
+    parser.add_argument("--no-limine", action="store_true", help="Skip Limine styling")
+    parser.add_argument(
+        "--initrd-debounced",
+        action="store_true",
+        help="Wait for theme.json to settle, then rebuild initramfs only if signature changed",
+    )
+    parser.add_argument("--debounce-secs", type=int, default=12, help="Quiet period for --initrd-debounced")
+    parser.add_argument("--preview", type=str, default="", help="Render assets + composite preview into DIR")
+    args = parser.parse_args()
+
+    if args.preview:
+        out = Path(args.preview)
+        theme = load_theme()
+        render_plymouth_assets(theme, out)
+        render_composite_preview(theme, out, out / "plymouth-preview.png")
+        print(f"[wibu-sync-boot] preview written to {out / 'plymouth-preview.png'}")
+        return
+
+    fast_only = args.fast or args.no_mkinitcpio
+
+    if args.initrd_debounced:
+        tj = SYNC_DIR / "theme.json"
+        if not tj.is_file():
+            return
+        debounce = max(1, args.debounce_secs)
+        # Wait until theme.json stays untouched for `debounce` seconds (never kills mid-build!)
+        while True:
+            try:
+                age = time.time() - tj.stat().st_mtime
+            except OSError:
+                return
+            if age >= debounce:
+                break
+            time.sleep(min(3.0, max(0.5, debounce - age)))
+
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOCK_FILE, "w", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+
+        if args.initrd_debounced:
+            for _ in range(3):
+                theme = load_theme()
+                sig = theme_signature(theme)
+                tag = theme_tag(theme)
+                prev = BOOT_SYNCED_SIG.read_text(encoding="utf-8").strip() if BOOT_SYNCED_SIG.is_file() else ""
+                if prev == sig:
+                    write_tag_atomic(BOOT_SYNCED_TAG, tag)
+                    print(f"[wibu-sync-boot] initramfs already synced for {sig}")
+                    return
+                render_plymouth_assets(theme, PLYMOUTH_DIR)
+                if not args.no_limine:
+                    sync_limine(theme)
+                rc = rebuild_initramfs()
+                if rc != 0:
+                    sys.exit(rc)
+                if not args.no_limine:
+                    sync_limine(theme)
+                write_tag_atomic(BOOT_FAST_TAG, tag)
+                write_tag_atomic(BOOT_SYNCED_TAG, tag)
+                write_tag_atomic(BOOT_SYNCED_SIG, sig)
+                print(f"[wibu-sync-boot] auto initramfs sync complete ({sig})")
+                # Re-check once in case the user picked another theme while mkinitcpio ran
+                if theme_signature(load_theme()) == sig:
+                    return
+            return
+
+        theme = load_theme()
+        sig = theme_signature(theme)
+        tag = theme_tag(theme)
+
+        render_plymouth_assets(theme, PLYMOUTH_DIR)
+        print(
+            f"[wibu-sync-boot] rendered Plymouth v2 assets in {PLYMOUTH_DIR} "
+            f"({theme['themePreset']}/{theme['themeMode']})"
+        )
+        if not args.no_limine:
+            sync_limine(theme)
+        write_tag_atomic(BOOT_FAST_TAG, tag)
+
+        if not fast_only:
+            rc = rebuild_initramfs()
+            if rc != 0:
+                sys.exit(rc)
+            if not args.no_limine:
+                sync_limine(theme)
+            write_tag_atomic(BOOT_SYNCED_TAG, tag)
+            write_tag_atomic(BOOT_SYNCED_SIG, sig)
+        print("[wibu-sync-boot] complete")
+
+
+if __name__ == "__main__":
+    main()

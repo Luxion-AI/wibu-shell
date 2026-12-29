@@ -242,7 +242,15 @@ pub fn gather_privacy_sync() -> PrivacySnapshot {
 pub async fn run_privacy_loop(store: Arc<RwLock<PrivacySnapshot>>) {
     loop {
         if let Ok(snap) = tokio::task::spawn_blocking(gather_privacy_sync).await {
-            *store.write().await = snap;
+            let changed = {
+                let mut g = store.write().await;
+                let diff = *g != snap;
+                *g = snap;
+                diff
+            };
+            if changed {
+                crate::events::emit("privacy");
+            }
         }
         tokio::time::sleep(Duration::from_secs(3)).await;
     }

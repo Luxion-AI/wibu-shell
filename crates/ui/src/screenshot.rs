@@ -1353,6 +1353,9 @@ fn copy_text_to_clipboard(text: &str) {
 }
 
 fn send_toast(summary: &str, body: &str) {
+    let _ = crate::ipc::rpc(&Request::PlaySfx {
+        event: "shutter".into(),
+    });
     let _ = crate::ipc::rpc(&Request::NotifySend {
         app_name: "Wibu Screenshot".into(),
         summary: summary.into(),

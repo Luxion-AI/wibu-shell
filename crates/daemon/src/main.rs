@@ -3,13 +3,19 @@ mod apps;
 mod audio;
 mod clipboard;
 mod config;
+mod display_gamma;
+mod display_profiles;
+mod events;
 mod hardware;
+mod idle;
 mod lyrics;
 mod net;
 mod niri;
 mod notifications;
 mod polkit;
 mod privacy;
+mod scenes;
+mod sfx;
 mod smart_modes;
 mod sysmon;
 mod theming;
@@ -50,6 +56,7 @@ struct DaemonCtx {
     sysmon: Arc<Mutex<SysMonStore>>,
     config: Arc<RwLock<ShellConfig>>,
     modes: Arc<RwLock<SmartModeStore>>,
+    gamma: display_gamma::GammaHandle,
     started: Instant,
 }
 
@@ -63,6 +70,7 @@ async fn main() -> Result<()> {
     let _ = std::fs::remove_file(&sock_path);
     let listener = UnixListener::bind(&sock_path)?;
 
+    let gamma = display_gamma::GammaHandle::spawn(display_profiles::initial_gamma_targets());
     let ctx = DaemonCtx {
         niri: Arc::new(RwLock::new(NiriSnapshot::default())),
         notifs: Arc::new(RwLock::new(NotifyStore::load())),
@@ -78,10 +86,31 @@ async fn main() -> Result<()> {
         sysmon: Arc::new(Mutex::new(SysMonStore::default())),
         config: Arc::new(RwLock::new(config::load_config())),
         modes: Arc::new(RwLock::new(SmartModeStore::default())),
+        gamma: gamma.clone(),
         started: Instant::now(),
     };
+    events::init();
+    tokio::spawn(events::run_events_server());
+    tokio::spawn(async {
+        let _ = tokio::task::spawn_blocking(sfx::prewarm_pack).await;
+    });
+    idle::spawn_idle_watcher(
+        gamma.clone(),
+        ctx.config.clone(),
+        ctx.modes.clone(),
+        tokio::runtime::Handle::current(),
+    );
     tokio::spawn(niri::run_event_loop(ctx.niri.clone()));
     tokio::spawn(hardware::run_power_key_inhibitor());
+    tokio::spawn(hardware::run_sleep_lock_watcher());
+    tokio::spawn(hardware::run_rapl_sync_loop());
+    tokio::spawn(theming::run_wallpaper_sync_watcher(ctx.config.clone()));
+    tokio::spawn(display_profiles::run_display_hotplug_watcher(
+        ctx.notifs.clone(),
+    ));
+    tokio::spawn(async {
+        let _ = tokio::task::spawn_blocking(theming::sync_apps).await;
+    });
     tokio::spawn(notifications::run_dbus_service(ctx.notifs.clone()));
     tokio::spawn(polkit::run_polkit_agent(ctx.polkit.clone()));
     tokio::spawn(tray::run_tray_watcher(ctx.tray.clone()));
@@ -106,6 +135,8 @@ async fn main() -> Result<()> {
     tokio::spawn(alerts::run_alerts_loop(
         ctx.config.clone(),
         ctx.notifs.clone(),
+        ctx.gamma.clone(),
+        ctx.sysctl.clone(),
     ));
 
     loop {
@@ -177,6 +208,151 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
             Ok(Err(message)) => Response::Error { message },
             Err(e) => Response::Error { message: e.to_string() },
         },
+        Request::DisplayState => {
+            match tokio::task::spawn_blocking(|| {
+                let outs = niri::query_outputs()?;
+                Ok::<_, String>(display_profiles::build_snapshot(outs))
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::DisplayState(snap),
+                Ok(Err(message)) => Response::Error { message },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::DisplayApplyBatch {
+            outputs,
+            persist,
+            save_profile_name,
+        } => {
+            match tokio::task::spawn_blocking(move || {
+                let updated = niri::apply_outputs_batch(&outputs, persist)?;
+                if let Some(ref prof_name) = save_profile_name {
+                    let name_opt = if prof_name.trim().is_empty() {
+                        None
+                    } else {
+                        Some(prof_name.as_str())
+                    };
+                    let _ = display_profiles::upsert_profile_from_outputs(name_opt, &updated);
+                } else if persist {
+                    let _ = display_profiles::upsert_profile_from_outputs(None, &updated);
+                }
+                Ok::<_, String>(display_profiles::build_snapshot(updated))
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::DisplayState(snap),
+                Ok(Err(message)) => Response::Error { message },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::DisplayDeleteProfile { id } => {
+            match tokio::task::spawn_blocking(move || {
+                let _ = display_profiles::delete_profile(&id);
+                let outs = niri::query_outputs()?;
+                Ok::<_, String>(display_profiles::build_snapshot(outs))
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::DisplayState(snap),
+                Ok(Err(message)) => Response::Error { message },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::DisplaySetHotplug {
+            auto_hotplug,
+            auto_open_on_new,
+        } => {
+            match tokio::task::spawn_blocking(move || {
+                let _ = display_profiles::set_hotplug_prefs(auto_hotplug, auto_open_on_new);
+                let outs = niri::query_outputs()?;
+                Ok::<_, String>(display_profiles::build_snapshot(outs))
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::DisplayState(snap),
+                Ok(Err(message)) => Response::Error { message },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::DisplaySetColor {
+            name,
+            brightness,
+            delta_brightness,
+            temp_k,
+        } => {
+            let outs = match tokio::task::spawn_blocking(niri::query_outputs).await {
+                Ok(Ok(o)) => o,
+                Ok(Err(message)) => return Response::Error { message },
+                Err(e) => return Response::Error { message: e.to_string() },
+            };
+            let target_name = if name.eq_ignore_ascii_case("external")
+                || name.eq_ignore_ascii_case("ext")
+                || name.eq_ignore_ascii_case("secondary")
+            {
+                outs.iter()
+                    .find(|o| o.enabled && !display_profiles::is_internal_output(&o.name))
+                    .or_else(|| {
+                        outs.iter()
+                            .find(|o| !display_profiles::is_internal_output(&o.name))
+                    })
+                    .map(|o| o.name.clone())
+            } else {
+                outs.iter()
+                    .find(|o| o.name.eq_ignore_ascii_case(&name))
+                    .map(|o| o.name.clone())
+            };
+            let Some(target) = target_name else {
+                return Response::Error {
+                    message: format!("Monitor '{name}' tidak ditemukan / belum terhubung"),
+                };
+            };
+
+            let is_internal = display_profiles::is_internal_output(&target);
+            let cur = display_profiles::get_output_color(&target);
+            let min_b: i16 = if is_internal { 5 } else { 15 };
+            let next_b = if let Some(b) = brightness {
+                i16::from(b).clamp(min_b, 100) as u8
+            } else if let Some(delta) = delta_brightness {
+                (i16::from(cur.brightness) + delta).clamp(min_b, 100) as u8
+            } else {
+                cur.brightness
+            };
+            let next_t = temp_k.unwrap_or(cur.temp_k).clamp(2700, 6500);
+
+            if is_internal {
+                if brightness.is_some() || delta_brightness.is_some() {
+                    let _ = hardware::set_brightness(next_b).await;
+                }
+                // Internal panel uses LED backlight for brightness; LUT only handles Kelvin warmth
+                ctx.gamma.set_output_lut(&target, 100, next_t);
+            } else {
+                ctx.gamma.set_output_lut(&target, next_b, next_t);
+            }
+            let target_save = target.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = display_profiles::save_output_color(&target_save, next_b, next_t);
+            })
+            .await;
+
+            match tokio::task::spawn_blocking(|| {
+                let refreshed = niri::query_outputs()?;
+                Ok::<_, String>(display_profiles::build_snapshot(refreshed))
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::DisplayState(snap),
+                Ok(Err(message)) => Response::Error { message },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::PlaySfx { event } => {
+            let enabled = ctx.config.read().await.ui_sfx_enabled;
+            sfx::play(&event, enabled);
+            Response::Ok {
+                message: "sfx".into(),
+            }
+        }
         Request::NiriApplyOutput {
             name,
             mode,
@@ -252,6 +428,12 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
             Ok(s) => Response::LaptopStatus(s),
             Err(e) => Response::Error { message: e.to_string() },
         },
+        Request::LaptopSetPowerLimit { pl1_w, pl2_w } => {
+            match hardware::set_power_limit(pl1_w, pl2_w).await {
+                Ok(s) => Response::LaptopStatus(s),
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
         Request::LaptopSetBrightness { percent } => match hardware::set_brightness(percent).await {
             Ok(s) => Response::LaptopStatus(s),
             Err(e) => Response::Error { message: e.to_string() },
@@ -477,11 +659,17 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
                 Err(e) => Response::Error { message: e.to_string() },
             }
         }
-        Request::WallpaperApply { path } => {
+        Request::WallpaperApply { path, output } => {
             let cfg = ctx.config.read().await.clone();
             let rgb_sync = cfg.rgb_sync_wallpaper;
-            match tokio::task::spawn_blocking(move || theming::apply_wallpaper(&path, &cfg)).await {
+            let sfx_on = cfg.ui_sfx_enabled;
+            match tokio::task::spawn_blocking(move || {
+                theming::apply_wallpaper(&path, output.as_deref(), &cfg)
+            })
+            .await
+            {
                 Ok(Ok(p)) => {
+                    sfx::play("wallpaper", sfx_on);
                     if rgb_sync {
                         let (r, g, b) = theming::parse_primary_rgb(&p);
                         let _ = hardware::set_kbd(70, r, g, b).await;
@@ -492,17 +680,69 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
                 Err(e) => Response::Error { message: e.to_string() },
             }
         }
-        Request::WallpaperRandom => {
+        Request::WallpaperRandom { output } => {
             let cfg = ctx.config.read().await.clone();
             let rgb_sync = cfg.rgb_sync_wallpaper;
-            match tokio::task::spawn_blocking(move || theming::apply_random_wallpaper(&cfg)).await {
+            let sfx_on = cfg.ui_sfx_enabled;
+            match tokio::task::spawn_blocking(move || {
+                theming::apply_random_wallpaper(output.as_deref(), &cfg)
+            })
+            .await
+            {
                 Ok(Ok(p)) => {
+                    sfx::play("wallpaper", sfx_on);
                     if rgb_sync {
                         let (r, g, b) = theming::parse_primary_rgb(&p);
                         let _ = hardware::set_kbd(70, r, g, b).await;
                     }
                     Response::ThemePalette(p)
                 }
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::WallpaperStep { delta, output } => {
+            let cfg = ctx.config.read().await.clone();
+            let rgb_sync = cfg.rgb_sync_wallpaper;
+            let sfx_on = cfg.ui_sfx_enabled;
+            match tokio::task::spawn_blocking(move || {
+                theming::step_wallpaper(delta, output.as_deref(), &cfg)
+            })
+            .await
+            {
+                Ok(Ok(p)) => {
+                    sfx::play("wallpaper", sfx_on);
+                    if rgb_sync {
+                        let (r, g, b) = theming::parse_primary_rgb(&p);
+                        let _ = hardware::set_kbd(70, r, g, b).await;
+                    }
+                    Response::ThemePalette(p)
+                }
+                Ok(Err(e)) => Response::Error { message: e.to_string() },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
+        Request::WallpaperSetTransition {
+            shader,
+            duration_ms,
+        } => {
+            let clean_shader = theming::normalize_wallpaper_shader(&shader);
+            let clean_ms = duration_ms.clamp(300, 2400);
+            let updated_cfg = {
+                let mut g = ctx.config.write().await;
+                g.wallpaper_shader = clean_shader.clone();
+                g.wallpaper_duration_ms = clean_ms;
+                g.clone()
+            };
+            let cfg_clone = updated_cfg.clone();
+            match tokio::task::spawn_blocking(move || {
+                let _ = config::save_config(&cfg_clone);
+                theming::write_skwd_transition_config(&clean_shader, clean_ms)?;
+                Ok::<_, anyhow::Error>(cfg_clone)
+            })
+            .await
+            {
+                Ok(Ok(c)) => Response::Config(c),
                 Ok(Err(e)) => Response::Error { message: e.to_string() },
                 Err(e) => Response::Error { message: e.to_string() },
             }
@@ -552,7 +792,26 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
                 let p_norm = preset.to_ascii_lowercase();
                 if matches!(
                     p_norm.as_str(),
-                    "matugen" | "vs" | "leoneed" | "mmj" | "vbs" | "wxs" | "nightcord" | "mono" | "custom"
+                    "matugen"
+                        | "vs"
+                        | "leoneed"
+                        | "mmj"
+                        | "vbs"
+                        | "wxs"
+                        | "nightcord"
+                        | "titanium"
+                        | "catppuccin"
+                        | "tokyo"
+                        | "sakura"
+                        | "rose"
+                        | "mono"
+                        | "matcha"
+                        | "nord"
+                        | "espresso"
+                        | "gruvbox"
+                        | "blueprint"
+                        | "sunset"
+                        | "custom"
                 ) {
                     g.theme_preset = p_norm;
                 }
@@ -577,6 +836,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
             .await
             {
                 Ok(p) => {
+                    sfx::play("select", updated_cfg.ui_sfx_enabled);
                     if updated_cfg.rgb_sync_wallpaper {
                         let (r, g, b) = theming::parse_primary_rgb(&p);
                         let _ = hardware::set_kbd(70, r, g, b).await;
@@ -635,7 +895,7 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
             let rgb_sync = cfg.rgb_sync_wallpaper;
             match tokio::task::spawn_blocking(move || {
                 let path = wallhaven::download_sync(&id, &url)?;
-                theming::apply_wallpaper(&path, &cfg)
+                theming::apply_wallpaper(&path, None, &cfg)
             })
             .await
             {
@@ -703,10 +963,20 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         }
         Request::ConfigGet => Response::Config(ctx.config.read().await.clone()),
         Request::ConfigSave(new_cfg) => {
+            let prev_shader = ctx.config.read().await.window_shader.clone();
+            let next_shader = new_cfg.window_shader.clone();
             let saved = new_cfg.clone();
             *ctx.config.write().await = new_cfg;
             let s2 = saved.clone();
-            match tokio::task::spawn_blocking(move || config::save_config(&s2)).await {
+            match tokio::task::spawn_blocking(move || {
+                let c = config::save_config(&s2)?;
+                if prev_shader != next_shader {
+                    let _ = theming::write_niri_animation(&next_shader);
+                }
+                Ok::<_, anyhow::Error>(c)
+            })
+            .await
+            {
                 Ok(Ok(c)) => Response::Config(c),
                 Ok(Err(e)) => Response::Error { message: e.to_string() },
                 Err(e) => Response::Error { message: e.to_string() },
@@ -843,9 +1113,10 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
         }
         Request::NightLightSet { enabled, temp_k } => {
             let store = ctx.sysctl.clone();
+            let gamma = ctx.gamma.clone();
             match tokio::task::spawn_blocking(move || {
                 let mut g = store.lock().unwrap_or_else(|e| e.into_inner());
-                net::night_light_set(&mut g, enabled, temp_k)
+                net::night_light_set(&mut g, enabled, temp_k, &gamma)
             })
             .await
             {
@@ -965,6 +1236,18 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
             tokio::spawn(notifications::trigger_ui_notify());
             Response::Notifications(ctx.notifs.read().await.snapshot())
         }
+        Request::NotifyAction { id, action_key } => {
+            let _ = notifications::emit_action_invoked(id, &action_key).await;
+            ctx.notifs.write().await.dismiss(id);
+            tokio::spawn(notifications::trigger_ui_notify());
+            Response::Notifications(ctx.notifs.read().await.snapshot())
+        }
+        Request::SceneApply { id } => {
+            match scenes::apply_scene(&id, &ctx.config, &ctx.modes, &ctx.notifs, &ctx.gamma).await {
+                Ok(message) => Response::Ok { message },
+                Err(message) => Response::Error { message },
+            }
+        }
         Request::NotifyClear => {
             ctx.notifs.write().await.clear();
             tokio::spawn(notifications::trigger_ui_notify());
@@ -1042,6 +1325,62 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
     }
 }
 
+fn event_topic_for_request(req: &Request) -> Option<&'static str> {
+    match req {
+        Request::ConfigSave(_) => Some("config"),
+        Request::ThemeSetPreset { .. } | Request::ThemeSetStyle { .. } | Request::ThemeSync => {
+            Some("theme")
+        }
+        Request::WallpaperApply { .. }
+        | Request::WallpaperRandom { .. }
+        | Request::WallpaperStep { .. }
+        | Request::WallpaperSetTransition { .. } => Some("theme"),
+        Request::DisplayApplyBatch { .. }
+        | Request::DisplayDeleteProfile { .. }
+        | Request::DisplaySetHotplug { .. }
+        | Request::DisplaySetColor { .. }
+        | Request::NiriApplyOutput { .. } => Some("display"),
+        Request::NotifySend { .. }
+        | Request::NotifyDismiss { .. }
+        | Request::NotifyAction { .. }
+        | Request::NotifyClear
+        | Request::NotifySetDnd { .. } => Some("notify"),
+        Request::TrayActivate { .. }
+        | Request::TrayMenuClick { .. }
+        | Request::TrayTogglePin { .. } => Some("tray"),
+        Request::UpdatesRefresh => Some("updates"),
+        Request::SmartModeSet { .. } => Some("modes"),
+        Request::LaptopSetMode { .. }
+        | Request::LaptopSetFan { .. }
+        | Request::LaptopSetKbd { .. }
+        | Request::LaptopSetFnLock { .. }
+        | Request::LaptopSetCharge { .. }
+        | Request::LaptopSetPowerLimit { .. }
+        | Request::LaptopSetBrightness { .. }
+        | Request::LaptopSetWebcam { .. }
+        | Request::NightLightSet { .. }
+        | Request::CaffeineSet { .. }
+        | Request::AirplaneSet { .. }
+        | Request::WifiSetEnabled { .. }
+        | Request::WifiConnect { .. }
+        | Request::WifiDisconnect
+        | Request::WifiForget { .. }
+        | Request::BtSetEnabled { .. }
+        | Request::BtToggleDevice { .. }
+        | Request::BtRemoveDevice { .. } => Some("power"),
+        Request::AudioSetEasyEffectsBypass { .. }
+        | Request::AudioLoadEasyEffectsPreset { .. }
+        | Request::AudioApplyEq { .. }
+        | Request::AudioSetDefaultSink { .. }
+        | Request::AudioSetDefaultSource { .. }
+        | Request::AudioSetSourceVolume { .. }
+        | Request::AudioSetStreamVolume { .. }
+        | Request::AudioToggleStreamMute { .. }
+        | Request::AudioSetAutoEq { .. } => Some("media"),
+        _ => None,
+    }
+}
+
 async fn handle_client(stream: UnixStream, ctx: DaemonCtx) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut lines = BufReader::new(reader).lines();
@@ -1050,8 +1389,17 @@ async fn handle_client(stream: UnixStream, ctx: DaemonCtx) -> Result<()> {
         if trimmed.is_empty() {
             continue;
         }
-        let resp = match serde_json::from_str::<Request>(trimmed) {
-            Ok(req) => dispatch(req, &ctx).await,
+        let resp = match wibu_proto::parse_request(trimmed) {
+            Ok(req) => {
+                let topic = event_topic_for_request(&req);
+                let resp = dispatch(req, &ctx).await;
+                if let Some(t) = topic
+                    && !matches!(resp, Response::Error { .. })
+                {
+                    events::emit(t);
+                }
+                resp
+            }
             Err(e) => Response::Error {
                 message: format!("invalid request: {e}"),
             },

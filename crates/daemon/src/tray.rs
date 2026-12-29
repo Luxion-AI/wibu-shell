@@ -550,6 +550,7 @@ impl StatusNotifierWatcher {
         if let Some(item) = probe_sni_item(&self.conn, &bus, &path).await {
             self.store.write().await.upsert(key.clone(), item);
             let _ = Self::status_notifier_item_registered(&emitter, &key).await;
+            crate::events::emit("tray");
         }
     }
 
@@ -666,10 +667,20 @@ pub async fn run_tray_watcher(store: Arc<RwLock<TrayStore>>) {
                 };
                 if !has_owner {
                     store_poll.write().await.remove_by_owner(&bus);
+                    crate::events::emit("tray");
                     continue;
                 }
                 if let Some(updated) = probe_sni_item(&conn_poll, &bus, &path).await {
-                    store_poll.write().await.upsert(key, updated);
+                    let changed = {
+                        let mut g = store_poll.write().await;
+                        let prev = g.items.get(&key);
+                        let diff = prev.is_none_or(|p| p != &updated);
+                        g.upsert(key, updated);
+                        diff
+                    };
+                    if changed {
+                        crate::events::emit("tray");
+                    }
                 }
             }
         }

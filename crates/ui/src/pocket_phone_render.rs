@@ -1978,7 +1978,7 @@ fn draw_app_settings(
             }
             draw_section_lbl(st, pm, "FAN CONTROL (REAL)", 34.0, 530.0, c);
             let cur_fan = data.laptop.fan_mode.to_ascii_lowercase();
-            for (i, (fm, lbl)) in [("auto", "Auto"), ("silent", "Silent"), ("max", "Turbo")].into_iter().enumerate() {
+            for (i, (fm, lbl)) in [("balanced", "Auto"), ("silent", "Silent"), ("max", "Turbo")].into_iter().enumerate() {
                 draw_pill_btn(st, pm, HitRect::new(34.0 + (i as f32) * 198.0, 560.0, 188.0, 54.0), lbl, cur_fan.contains(fm), c.lavender, c, PocketHit::RealFanMode(fm.into()));
             }
             if data.laptop.keyboard.fn_lock_supported {

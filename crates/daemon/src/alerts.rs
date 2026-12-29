@@ -4,11 +4,15 @@
 //! - High CPU thermal warning (sustained >= cfg.thermal_warn_c)
 //! - Newly connected Bluetooth audio device toast (with battery % if available)
 
+use crate::config;
+use crate::display_gamma::GammaHandle;
 use crate::hardware;
+use crate::net::SysControlStore;
 use crate::notifications::{self, NotifyStore};
+use crate::sfx;
 use std::collections::HashSet;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use wibu_proto::{LaptopStatus, ShellConfig};
@@ -22,6 +26,8 @@ pub struct AlertTracker {
     last_thermal_alert: Option<Instant>,
     connected_bt: HashSet<String>,
     bt_seeded: bool,
+    last_ac: Option<bool>,
+    auto_night_applied: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,9 +157,16 @@ fn poll_connected_bt_devices() -> Vec<(String, String, Option<u8>)> {
     res
 }
 
+fn local_hour_now() -> Option<u32> {
+    let out = Command::new("date").arg("+%H").output().ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().ok()
+}
+
 pub async fn run_alerts_loop(
     cfg_lock: Arc<RwLock<ShellConfig>>,
     notifs: Arc<RwLock<NotifyStore>>,
+    gamma: GammaHandle,
+    sysctl: Arc<Mutex<SysControlStore>>,
 ) {
     let mut tracker = AlertTracker::default();
     tokio::time::sleep(Duration::from_secs(12)).await;
@@ -162,6 +175,38 @@ pub async fn run_alerts_loop(
         let cfg = cfg_lock.read().await.clone();
         let st = hardware::gather_status().await;
         let mut alerts = tracker.evaluate_hardware(&st, &cfg, Instant::now());
+
+        // Charger plug / unplug tactile chime
+        let ac_now = st.power_supply.ac_online;
+        if let Some(prev_ac) = tracker.last_ac
+            && prev_ac != ac_now
+        {
+            sfx::play("chime", cfg.ui_sfx_enabled);
+        }
+        tracker.last_ac = Some(ac_now);
+
+        // Optional scheduled Auto Night Light (19:00–05:59 -> 4000K, 06:00–18:59 -> off)
+        if cfg.auto_night_light {
+            if let Some(hour) = local_hour_now() {
+                let want_warm = !(6..19).contains(&hour);
+                if tracker.auto_night_applied != Some(want_warm) {
+                    tracker.auto_night_applied = Some(want_warm);
+                    let temp = if want_warm { 4000u16 } else { 6500u16 };
+                    let sys_clone = sysctl.clone();
+                    let g_clone = gamma.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let mut g = sys_clone.lock().unwrap_or_else(|e| e.into_inner());
+                        let _ = crate::net::night_light_set(&mut g, want_warm, temp, &g_clone);
+                    })
+                    .await;
+                }
+            }
+        } else {
+            tracker.auto_night_applied = None;
+        }
+
+        // Keep config module referenced for hot-reload helper hygiene
+        let _ = config::load_config;
 
         if cfg.bt_connect_toast {
             let bt_now = tokio::task::spawn_blocking(poll_connected_bt_devices)

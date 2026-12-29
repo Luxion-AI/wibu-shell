@@ -715,7 +715,7 @@ pub fn sekai_keycap<'a, M: 'a>(label: impl Into<String>, c: SekaiPalette) -> Ele
         a: 0.24,
         ..c.ring_white
     };
-    container(text(label.into()).font(BOLD_FONT).size(9.5).color(c.ink))
+    container(text(label.into()).font(BOLD_FONT).size(9.5).color(c.ring_white))
         .padding([2, 6])
         .align_x(Alignment::Center)
         .align_y(Alignment::Center)

@@ -3,8 +3,8 @@ use serde_json::Value;
 use std::fs;
 use std::path::Path;
 use wibu_proto::{
-    BacklightInfo, BatteryThresholds, KeyboardInfo, LaptopStatus, PowerSupplyInfo, TelemetryInfo,
-    WebcamInfo,
+    BacklightInfo, BatteryThresholds, KeyboardInfo, LaptopStatus, PowerSupplyInfo, RaplInfo,
+    TelemetryInfo, WebcamInfo,
 };
 use zbus::{Connection, OwnedVariant, Variant};
 
@@ -19,6 +19,159 @@ fn read_text(path: impl AsRef<Path>) -> String {
 
 fn read_i64(path: impl AsRef<Path>, default: i64) -> i64 {
     read_text(path).parse::<i64>().unwrap_or(default)
+}
+
+fn webcam_state_path() -> std::path::PathBuf {
+    let base = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    Path::new(&base).join("wibu-webcam-usb.state")
+}
+
+fn find_usb_webcam_dir() -> Option<std::path::PathBuf> {
+    let usb_root = Path::new("/sys/bus/usb/devices");
+    let state_file = webcam_state_path();
+
+    // 1. Live detection via USB Video Class interface (0e)
+    if let Ok(entries) = fs::read_dir(usb_root) {
+        let mut names: Vec<String> = entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        names.sort();
+
+        for name in &names {
+            if !name.contains(':') {
+                continue;
+            }
+            let cls = read_text(usb_root.join(name).join("bInterfaceClass"));
+            if cls == "0e"
+                && let Some(dev_name) = name.split(':').next()
+            {
+                let dev_dir = usb_root.join(dev_name);
+                if dev_dir.join("authorized").exists() {
+                    let vid = read_text(dev_dir.join("idVendor"));
+                    let pid = read_text(dev_dir.join("idProduct"));
+                    let _ = fs::write(&state_file, format!("{dev_name} {vid}:{pid}\n"));
+                    return Some(dev_dir);
+                }
+            }
+        }
+
+        // 2. Fallback when webcam is currently unauthorized (interfaces disappear):
+        //    match cached device name & vid:pid so it can always be re-enabled.
+        if let Ok(cached) = fs::read_to_string(&state_file) {
+            let mut parts = cached.split_whitespace();
+            if let (Some(dev_name), Some(vp)) = (parts.next(), parts.next()) {
+                let dev_dir = usb_root.join(dev_name);
+                let cur_vp = format!(
+                    "{}:{}",
+                    read_text(dev_dir.join("idVendor")),
+                    read_text(dev_dir.join("idProduct"))
+                );
+                if dev_dir.join("authorized").exists() && cur_vp == vp {
+                    return Some(dev_dir);
+                }
+            }
+        }
+
+        // 3. Last-resort fallback by USB product string when disabled before caching
+        for name in &names {
+            if name.contains(':') || name.starts_with("usb") {
+                continue;
+            }
+            let dev_dir = usb_root.join(name);
+            let prod = read_text(dev_dir.join("product")).to_ascii_lowercase();
+            if (prod.contains("camera") || prod.contains("webcam"))
+                && dev_dir.join("authorized").exists()
+            {
+                return Some(dev_dir);
+            }
+        }
+    }
+    None
+}
+
+struct NvidiaTelemetry {
+    temp: Option<i64>,
+    power_w: Option<f64>,
+    clock_mhz: Option<i64>,
+    max_clock_mhz: Option<i64>,
+}
+
+/// Non-intrusive check for whether an Optimus NVIDIA dGPU is currently awake (`D0` / `active`)
+/// so `gather_status()` NEVER wakes a suspended RTX dGPU from D3cold!
+fn nvidia_dgpu_is_awake() -> bool {
+    let Ok(rd) = fs::read_dir("/sys/bus/pci/devices") else {
+        return false;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        let vendor = fs::read_to_string(p.join("vendor")).unwrap_or_default();
+        if vendor.trim().eq_ignore_ascii_case("0x10de") {
+            let class = fs::read_to_string(p.join("class")).unwrap_or_default();
+            if class.trim().starts_with("0x030") {
+                let status = fs::read_to_string(p.join("power/runtime_status"))
+                    .unwrap_or_else(|_| "active".into());
+                if status.trim() == "active" {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn query_nvidia_smi_telemetry() -> Option<NvidiaTelemetry> {
+    let out = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=temperature.gpu,power.draw,clocks.current.graphics,clocks.max.graphics",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let line = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .to_string();
+    let mut parts = line.split(',').map(|s| s.trim());
+    let temp = parts
+        .next()
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|&v| v > 0.0 && v < 120.0)
+        .map(|v| v.round() as i64);
+    // Guard against bogus idle readings (e.g. 590 W on RTX 4050 Mobile)
+    let power_w = parts
+        .next()
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|&v| v > 0.0 && v < 200.0);
+    let clock_mhz = parts
+        .next()
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|&v| v >= 0);
+    let max_clock_mhz = parts
+        .next()
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|&v| v > 0);
+    Some(NvidiaTelemetry {
+        temp,
+        power_w,
+        clock_mhz,
+        max_clock_mhz,
+    })
+}
+
+fn read_usb_webcam_status() -> Option<(std::path::PathBuf, bool)> {
+    let dev_dir = find_usb_webcam_dir()?;
+    let auth = read_text(dev_dir.join("authorized"));
+    let enabled = match auth.as_str() {
+        "0" => false,
+        "1" => true,
+        _ => return None,
+    };
+    Some((dev_dir, enabled))
 }
 
 pub fn read_backlight() -> BacklightInfo {
@@ -73,7 +226,9 @@ pub fn classify_fan_mode(active_prof: &Value) -> String {
     let fan = active_prof.get("fan").unwrap_or(&Value::Null);
     let fp = fan.get("fanProfile").and_then(|v| v.as_str()).unwrap_or("Balanced");
     let min_sp = fan.get("minimumFanspeed").and_then(|v| v.as_i64()).unwrap_or(0);
-    if pid == "__max_fan_profile__" || min_sp >= 95 {
+    if matches!(pid, "__max_fan_profile__" | "__balanced_max_fan__" | "__battery_max_fan__")
+        || min_sp >= 95
+    {
         return "max".into();
     }
     if pid == "__legacy_powersave_extreme__" || fp.eq_ignore_ascii_case("silent") {
@@ -95,8 +250,21 @@ pub fn classify_power_mode(ppd_profile: &str, active_prof: &Value) -> String {
         .and_then(|v| v.get("name"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    if ppd_profile == "power-saver" || pid == "__battery_custom_profile__" || odm == "power_saving"
+    if matches!(pid, "__battery_custom_profile__" | "__battery_max_fan__")
+        || odm == "power_saving"
     {
+        return "battery".into();
+    }
+    if matches!(pid, "__max_fan_profile__" | "__performance_custom_profile__") {
+        return "performance".into();
+    }
+    if matches!(pid, "__default_custom_profile__" | "__balanced_max_fan__") {
+        return "balanced".into();
+    }
+    if odm == "performance" {
+        return "performance".into();
+    }
+    if ppd_profile == "power-saver" {
         return "battery".into();
     }
     if ppd_profile == "performance" {
@@ -178,12 +346,167 @@ async fn set_ppd_profile(conn: &Connection, name: &str) -> bool {
         .unwrap_or(false)
 }
 
+const RAPL_BASES: [&str; 2] = [
+    "/sys/class/powercap/intel-rapl:0",
+    "/sys/class/powercap/intel-rapl-mmio:0",
+];
+
+fn rapl_config_path() -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+        });
+    base.join("wibu-shell/rapl.conf")
+}
+
+fn webcam_pref_path() -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+        });
+    base.join("wibu-shell/webcam.pref")
+}
+
+fn save_webcam_pref(enabled: bool) {
+    let p = webcam_pref_path();
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&p, if enabled { "on\n" } else { "off\n" });
+}
+
+fn enforce_webcam_pref() {
+    let pref = read_text(webcam_pref_path());
+    if pref != "off" {
+        return;
+    }
+    if let Some((dev_dir, enabled)) = read_usb_webcam_status()
+        && enabled
+    {
+        let _ = fs::write(dev_dir.join("authorized"), "0");
+    }
+}
+
+fn spawn_webcam_reapply() {
+    if read_text(webcam_pref_path()) != "off" {
+        return;
+    }
+    tokio::spawn(async {
+        use std::time::Duration;
+        for secs in [1, 2] {
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+            enforce_webcam_pref();
+        }
+    });
+}
+
+fn parse_rapl_conf(raw: &str) -> Option<(u8, u8)> {
+    let mut parts = raw.split_whitespace();
+    let pl1 = parts.next()?.parse::<u8>().ok()?;
+    let pl2 = parts.next()?.parse::<u8>().ok()?;
+    if (15..=65).contains(&pl1) && (pl1..=115).contains(&pl2) {
+        Some((pl1, pl2))
+    } else {
+        None
+    }
+}
+
+pub fn read_rapl() -> RaplInfo {
+    let Some(base) = RAPL_BASES
+        .iter()
+        .map(Path::new)
+        .find(|p| p.join("constraint_0_power_limit_uw").exists())
+    else {
+        return RaplInfo::default();
+    };
+    let p0 = base.join("constraint_0_power_limit_uw");
+    let p1 = base.join("constraint_1_power_limit_uw");
+    let pl1_w = (read_i64(&p0, 0) as f64 / 1_000_000.0).round() as i64;
+    let pl2_w = (read_i64(&p1, 0) as f64 / 1_000_000.0).round() as i64;
+    let writable = fs::OpenOptions::new().write(true).open(&p0).is_ok()
+        && fs::OpenOptions::new().write(true).open(&p1).is_ok();
+    RaplInfo {
+        available: pl1_w > 0 || pl2_w > 0,
+        writable,
+        pl1_w,
+        pl2_w,
+    }
+}
+
+fn apply_rapl_raw(pl1_w: u8, pl2_w: u8) -> Result<()> {
+    if !(15..=65).contains(&pl1_w) || !(pl1_w..=115).contains(&pl2_w) {
+        return Err(anyhow!(
+            "Rentang aman i5-12450H: PL1 15..65 W dan PL2 PL1..115 W"
+        ));
+    }
+    let pl1_uw = (u64::from(pl1_w) * 1_000_000).to_string();
+    let pl2_uw = (u64::from(pl2_w) * 1_000_000).to_string();
+    let mut wrote_any = false;
+    let mut last_err = None;
+    for base in RAPL_BASES {
+        let p0 = Path::new(base).join("constraint_0_power_limit_uw");
+        let p1 = Path::new(base).join("constraint_1_power_limit_uw");
+        if p0.exists() {
+            match fs::write(&p0, &pl1_uw) {
+                Ok(()) => wrote_any = true,
+                Err(e) => last_err = Some(e),
+            }
+        }
+        if p1.exists() {
+            match fs::write(&p1, &pl2_uw) {
+                Ok(()) => wrote_any = true,
+                Err(e) => last_err = Some(e),
+            }
+        }
+    }
+    if !wrote_any {
+        return Err(anyhow!(
+            "Akses RAPL belum dibuka ({}). Jalankan sekali: sudo ~/.local/bin/gaming-system-setup.sh",
+            last_err
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "permission denied".into())
+        ));
+    }
+    Ok(())
+}
+
+pub async fn set_power_limit(pl1_w: u8, pl2_w: u8) -> Result<LaptopStatus> {
+    apply_rapl_raw(pl1_w, pl2_w)?;
+    let cfg = rapl_config_path();
+    if let Some(parent) = cfg.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&cfg, format!("{pl1_w} {pl2_w}\n"));
+    Ok(gather_status().await)
+}
+
+pub async fn run_rapl_sync_loop() {
+    use std::time::Duration;
+    // Wait briefly so tccd/thermald finish boot initialization, then enforce saved RAPL & webcam prefs.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    loop {
+        if let Ok(raw) = fs::read_to_string(rapl_config_path())
+            && let Some((pl1, pl2)) = parse_rapl_conf(&raw)
+        {
+            let cur = read_rapl();
+            if cur.writable && (cur.pl1_w != i64::from(pl1) || cur.pl2_w != i64::from(pl2)) {
+                let _ = apply_rapl_raw(pl1, pl2);
+            }
+        }
+        enforce_webcam_pref();
+        tokio::time::sleep(Duration::from_secs(15)).await;
+    }
+}
+
 pub async fn gather_status() -> LaptopStatus {
     let epp = read_text("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference");
     let cur_max_khz = read_i64("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", 0);
     let hw_max_khz = read_i64("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq", 0);
     let power_supply = read_power_supply();
     let backlight = read_backlight();
+    let rapl = read_rapl();
 
     let Ok(conn) = Connection::system().await else {
         return LaptopStatus {
@@ -193,12 +516,13 @@ pub async fn gather_status() -> LaptopStatus {
             fan_mode: "balanced".into(),
             power_supply,
             backlight,
+            rapl,
             ..Default::default()
         };
     };
 
-    let ppd_profile = get_ppd_profile(&conn).await;
     let Ok(active_str) = tcc_call_string(&conn, "GetActiveProfileJSON").await else {
+        let ppd_profile = get_ppd_profile(&conn).await;
         let mode = match ppd_profile.as_str() {
             "power-saver" => "battery",
             "performance" => "performance",
@@ -212,11 +536,19 @@ pub async fn gather_status() -> LaptopStatus {
             fan_mode: "balanced".into(),
             power_supply,
             backlight,
+            rapl,
             ..Default::default()
         };
     };
 
     let active_prof: Value = serde_json::from_str(&active_str).unwrap_or(Value::Null);
+    let mode = classify_power_mode("", &active_prof);
+    let ppd_profile = match mode.as_str() {
+        "battery" => "power-saver",
+        "performance" => "performance",
+        _ => "balanced",
+    }
+    .to_string();
     let tccd_version = tcc_call_string(&conn, "TccdVersion").await.unwrap_or_default();
     let fan_data: Value = serde_json::from_str(
         &tcc_call_string(&conn, "GetFanDataJSON").await.unwrap_or_default(),
@@ -246,11 +578,16 @@ pub async fn gather_status() -> LaptopStatus {
     } else {
         false
     };
-    let webcam_avail = tcc_call_bool(&conn, "WebcamSWAvailable").await.unwrap_or(false);
-    let webcam_on = if webcam_avail {
-        tcc_call_bool(&conn, "GetWebcamSWStatus").await.unwrap_or(false)
+    let (webcam_avail, webcam_on) = if let Some((_, enabled)) = read_usb_webcam_status() {
+        (true, enabled)
     } else {
-        false
+        let avail = tcc_call_bool(&conn, "WebcamSWAvailable").await.unwrap_or(false);
+        let on = if avail {
+            tcc_call_bool(&conn, "GetWebcamSWStatus").await.unwrap_or(false)
+        } else {
+            false
+        };
+        (avail, on)
     };
 
     let charge_start = tcc_call_i32(&conn, "GetChargeStartThreshold").await.unwrap_or(70) as i64;
@@ -275,10 +612,45 @@ pub async fn gather_status() -> LaptopStatus {
     let round1 = |x: f64| (x * 10.0).round() / 10.0;
     let round2 = |x: f64| (x * 100.0).round() / 100.0;
 
+    let mut gpu_temp = extract_metric(gpu_block, "temp");
+    let mut gpu_power_w = round1(dgpu_info.get("powerDraw").and_then(|v| v.as_f64()).unwrap_or(0.0));
+    let mut gpu_clock_mhz = dgpu_info.get("coreFrequency").and_then(|v| v.as_i64()).unwrap_or(0);
+    let mut gpu_max_clock_mhz = dgpu_info
+        .get("maxCoreFrequency")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+
+    // Fallback to nvidia-smi ONLY when the dGPU is already awake (never wake a suspended Optimus dGPU!)
+    if nvidia_dgpu_is_awake()
+        && (gpu_clock_mhz < 0 || gpu_temp <= 20 || gpu_power_w < 0.0)
+        && let Some(nv) = query_nvidia_smi_telemetry()
+    {
+        if let Some(t) = nv.temp
+            && (gpu_temp <= 20 || gpu_clock_mhz < 0)
+        {
+            gpu_temp = t;
+        }
+        if let Some(p) = nv.power_w
+            && gpu_power_w < 0.0
+        {
+            gpu_power_w = round1(p);
+        }
+        if let Some(c) = nv.clock_mhz
+            && gpu_clock_mhz < 0
+        {
+            gpu_clock_mhz = c;
+        }
+        if let Some(mc) = nv.max_clock_mhz
+            && gpu_max_clock_mhz <= 0
+        {
+            gpu_max_clock_mhz = mc;
+        }
+    }
+
     LaptopStatus {
         tccd_available: true,
         tccd_version,
-        mode: classify_power_mode(&ppd_profile, &active_prof),
+        mode,
         ppd_profile,
         epp,
         cpu_max_ghz: if cur_max_khz > 0 {
@@ -314,19 +686,16 @@ pub async fn gather_status() -> LaptopStatus {
                 .get("maxPowerLimit")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0) as i64,
-            gpu_temp: extract_metric(gpu_block, "temp"),
+            gpu_temp,
             gpu_fan: extract_metric(gpu_block, "speed"),
-            gpu_power_w: round1(dgpu_info.get("powerDraw").and_then(|v| v.as_f64()).unwrap_or(0.0)),
+            gpu_power_w,
             gpu_max_w: dgpu_info
                 .get("enforcedPowerLimit")
                 .or_else(|| dgpu_info.get("maxPowerLimit"))
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0) as i64,
-            gpu_clock_mhz: dgpu_info.get("coreFrequency").and_then(|v| v.as_i64()).unwrap_or(0),
-            gpu_max_clock_mhz: dgpu_info
-                .get("maxCoreFrequency")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0),
+            gpu_clock_mhz,
+            gpu_max_clock_mhz,
         },
         keyboard: KeyboardInfo {
             available: !kbd_caps.as_object().map(|m| m.is_empty()).unwrap_or(true),
@@ -351,62 +720,138 @@ pub async fn gather_status() -> LaptopStatus {
         },
         power_supply,
         backlight,
+        rapl,
     }
+}
+
+async fn has_custom_tcc_profile(conn: &Connection, id: &str) -> bool {
+    let Ok(raw) = tcc_call_string(conn, "GetCustomProfilesJSON").await else {
+        return false;
+    };
+    let Ok(list) = serde_json::from_str::<Vec<Value>>(&raw) else {
+        return false;
+    };
+    list.iter()
+        .any(|p| p.get("id").and_then(|v| v.as_str()) == Some(id))
 }
 
 pub async fn set_mode(mode: &str) -> Result<LaptopStatus> {
     let conn = Connection::system().await.context("system dbus")?;
+    let active_res = tcc_call_string(&conn, "GetActiveProfileJSON").await;
+
     match mode.trim().to_ascii_lowercase().as_str() {
         "performance" => {
-            set_ppd_profile(&conn, "performance").await;
-            let cur_str = tcc_call_string(&conn, "GetActiveProfileJSON").await?;
-            let cur: Value = serde_json::from_str(&cur_str).unwrap_or(Value::Null);
-            let target_id = if classify_fan_mode(&cur) == "max" {
-                "__max_fan_profile__"
-            } else {
-                "__default_custom_profile__"
-            };
-            conn.call_method(Some(TCC_BUS), TCC_PATH, Some(TCC_BUS), "SetTempProfileById", &(target_id,))
+            if let Ok(cur_str) = active_res {
+                let cur: Value = serde_json::from_str(&cur_str).unwrap_or(Value::Null);
+                let target_id = if classify_fan_mode(&cur) == "max" {
+                    "__max_fan_profile__"
+                } else if has_custom_tcc_profile(&conn, "__performance_custom_profile__").await {
+                    "__performance_custom_profile__"
+                } else {
+                    "__max_fan_profile__"
+                };
+                conn.call_method(
+                    Some(TCC_BUS),
+                    TCC_PATH,
+                    Some(TCC_BUS),
+                    "SetTempProfileById",
+                    &(target_id,),
+                )
                 .await?;
+            } else {
+                set_ppd_profile(&conn, "performance").await;
+            }
         }
         "balanced" => {
-            set_ppd_profile(&conn, "balanced").await;
-            conn.call_method(
-                Some(TCC_BUS),
-                TCC_PATH,
-                Some(TCC_BUS),
-                "SetTempProfileById",
-                &("__default_custom_profile__",),
-            )
-            .await?;
+            if let Ok(cur_str) = active_res {
+                let cur: Value = serde_json::from_str(&cur_str).unwrap_or(Value::Null);
+                let target_id = if classify_fan_mode(&cur) == "max"
+                    && has_custom_tcc_profile(&conn, "__balanced_max_fan__").await
+                {
+                    "__balanced_max_fan__"
+                } else {
+                    "__default_custom_profile__"
+                };
+                conn.call_method(
+                    Some(TCC_BUS),
+                    TCC_PATH,
+                    Some(TCC_BUS),
+                    "SetTempProfileById",
+                    &(target_id,),
+                )
+                .await?;
+            } else {
+                set_ppd_profile(&conn, "balanced").await;
+            }
         }
         "battery" | "saver" | "power-saver" => {
-            set_ppd_profile(&conn, "power-saver").await;
-            conn.call_method(
-                Some(TCC_BUS),
-                TCC_PATH,
-                Some(TCC_BUS),
-                "SetTempProfileById",
-                &("__battery_custom_profile__",),
-            )
-            .await?;
+            if let Ok(cur_str) = active_res {
+                let cur: Value = serde_json::from_str(&cur_str).unwrap_or(Value::Null);
+                let target_id = if classify_fan_mode(&cur) == "max"
+                    && has_custom_tcc_profile(&conn, "__battery_max_fan__").await
+                {
+                    "__battery_max_fan__"
+                } else {
+                    "__battery_custom_profile__"
+                };
+                conn.call_method(
+                    Some(TCC_BUS),
+                    TCC_PATH,
+                    Some(TCC_BUS),
+                    "SetTempProfileById",
+                    &(target_id,),
+                )
+                .await?;
+            } else {
+                set_ppd_profile(&conn, "power-saver").await;
+            }
         }
         other => return Err(anyhow!("Unknown mode: {other}")),
     }
+    spawn_webcam_reapply();
     Ok(gather_status().await)
 }
 
 pub async fn set_fan(fan_mode: &str) -> Result<LaptopStatus> {
     let conn = Connection::system().await.context("system dbus")?;
+    let cur: Value = tcc_call_string(&conn, "GetActiveProfileJSON")
+        .await
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null);
+    let power_mode = classify_power_mode("", &cur);
+
     let target_id = match fan_mode.trim().to_ascii_lowercase().as_str() {
-        "balanced" => "__default_custom_profile__",
+        "balanced" | "auto" => match power_mode.as_str() {
+            "battery" => "__battery_custom_profile__",
+            "performance" if has_custom_tcc_profile(&conn, "__performance_custom_profile__").await => {
+                "__performance_custom_profile__"
+            }
+            _ => "__default_custom_profile__",
+        },
         "quiet" => "__legacy_cool_and_breezy__",
-        "silent" => "__legacy_powersave_extreme__",
-        "max" => "__max_fan_profile__",
+        "silent" => {
+            if has_custom_tcc_profile(&conn, "__silent_custom_profile__").await {
+                "__silent_custom_profile__"
+            } else {
+                // Avoid __legacy_powersave_extreme__ which locks CPU to 400 MHz
+                "__battery_custom_profile__"
+            }
+        }
+        "max" | "boost" => match power_mode.as_str() {
+            "battery" if has_custom_tcc_profile(&conn, "__battery_max_fan__").await => {
+                "__battery_max_fan__"
+            }
+            "balanced" if has_custom_tcc_profile(&conn, "__balanced_max_fan__").await => {
+                "__balanced_max_fan__"
+            }
+            _ => "__max_fan_profile__",
+        },
         other => return Err(anyhow!("Unknown fan mode: {other}")),
     };
     conn.call_method(Some(TCC_BUS), TCC_PATH, Some(TCC_BUS), "SetTempProfileById", &(target_id,))
         .await?;
+    spawn_webcam_reapply();
     Ok(gather_status().await)
 }
 
@@ -433,9 +878,44 @@ pub async fn set_fn_lock(enabled: bool) -> Result<LaptopStatus> {
 }
 
 pub async fn set_webcam(enabled: bool) -> Result<LaptopStatus> {
+    let val = if enabled { "1" } else { "0" };
+
+    // Preferred path: toggle real USB webcam device via sysfs `authorized`.
+    // (tccd v3.2.0 does not expose a SetWebcamSWStatus D-Bus method.)
+    if let Some(dev_dir) = find_usb_webcam_dir() {
+        let auth_path = dev_dir.join("authorized");
+        if fs::write(&auth_path, val).is_ok() {
+            save_webcam_pref(enabled);
+            return Ok(gather_status().await);
+        }
+        // Fallback: ask polkit once if udev rule granting video group write is not installed yet
+        let auth_str = auth_path.to_string_lossy().into_owned();
+        let status = tokio::process::Command::new("pkexec")
+            .args([
+                "sh",
+                "-c",
+                "printf '%s' \"$1\" > \"$2\"",
+                "--",
+                val,
+                &auth_str,
+            ])
+            .status()
+            .await
+            .context("pkexec webcam toggle")?;
+        if !status.success() {
+            return Err(anyhow!(
+                "Gagal mengubah status webcam (install udev rule via gaming-system-setup.sh untuk toggle tanpa password)"
+            ));
+        }
+        save_webcam_pref(enabled);
+        return Ok(gather_status().await);
+    }
+
+    // Fallback for older tccd versions that still expose SetWebcamSWStatus
     let conn = Connection::system().await.context("system dbus")?;
     conn.call_method(Some(TCC_BUS), TCC_PATH, Some(TCC_BUS), "SetWebcamSWStatus", &(enabled,))
         .await?;
+    save_webcam_pref(enabled);
     Ok(gather_status().await)
 }
 
@@ -497,7 +977,7 @@ pub async fn set_charge(start: u8, end: u8) -> Result<LaptopStatus> {
 }
 
 pub async fn set_brightness(percent: u8) -> Result<LaptopStatus> {
-    let pct = percent.clamp(5, 100);
+    let pct = percent.clamp(1, 100);
     // Try systemd-logind SetBrightness directly over System D-Bus first (no subprocess).
     let mut done = false;
     if let Ok(entries) = fs::read_dir("/sys/class/backlight") {
@@ -593,6 +1073,85 @@ pub async fn run_power_key_inhibitor() {
     }
 }
 
+async fn acquire_sleep_delay_inhibitor(conn: &Connection) -> Option<zbus::OwnedFd> {
+    let reply = conn
+        .call_method(
+            Some("org.freedesktop.login1"),
+            "/org/freedesktop/login1",
+            Some("org.freedesktop.login1.Manager"),
+            "Inhibit",
+            &(
+                "sleep",
+                "Wibu-Shell",
+                "Lock screen smoothly before suspend",
+                "delay",
+            ),
+        )
+        .await
+        .ok()?;
+    reply.body().deserialize::<zbus::OwnedFd>().ok()
+}
+
+fn is_wibu_lock_running() -> bool {
+    std::process::Command::new("pgrep")
+        .args(["-x", "wibu-lock"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Holds a systemd-logind `"sleep"` delay inhibitor so closing the lid or triggering
+/// suspend ALWAYS launches `wibu-lock` cleanly before the system enters sleep.
+pub async fn run_sleep_lock_watcher() {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+
+    loop {
+        let Ok(conn) = Connection::system().await else {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            continue;
+        };
+        let Ok(proxy) = zbus::Proxy::new(
+            &conn,
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+        )
+        .await
+        else {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            continue;
+        };
+        let Ok(mut stream) = proxy.receive_signal("PrepareForSleep").await else {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            continue;
+        };
+
+        let mut held_fd = acquire_sleep_delay_inhibitor(&conn).await;
+
+        while let Some(sig) = stream.next().await {
+            let going_to_sleep = sig.body().deserialize::<bool>().unwrap_or(false);
+            if going_to_sleep {
+                if !is_wibu_lock_running() {
+                    let _ = std::process::Command::new("wibu-lock")
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn();
+                    // Give ext-session-lock-v1 time to lock compositor before suspend proceeds.
+                    tokio::time::sleep(Duration::from_millis(380)).await;
+                }
+                held_fd = None;
+            } else if held_fd.is_none() {
+                held_fd = acquire_sleep_delay_inhibitor(&conn).await;
+            }
+        }
+
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -606,6 +1165,20 @@ mod tests {
         let bat = serde_json::json!({ "id": "__battery_custom_profile__", "odmProfile": { "name": "power_saving" }, "fan": { "fanProfile": "Quiet" } });
         assert_eq!(classify_fan_mode(&bat), "quiet");
         assert_eq!(classify_power_mode("balanced", &bat), "battery");
+
+        let def_sticky = serde_json::json!({ "id": "__default_custom_profile__", "odmProfile": { "name": "performance" } });
+        assert_eq!(classify_power_mode("", &def_sticky), "balanced");
+
+        let perf = serde_json::json!({ "id": "__performance_custom_profile__", "odmProfile": { "name": "performance" } });
+        assert_eq!(classify_power_mode("", &perf), "performance");
+
+        let bal_max = serde_json::json!({ "id": "__balanced_max_fan__", "odmProfile": { "name": "entertainment" }, "fan": { "fanProfile": "Custom", "minimumFanspeed": 100 } });
+        assert_eq!(classify_fan_mode(&bal_max), "max");
+        assert_eq!(classify_power_mode("", &bal_max), "balanced");
+
+        let bat_max = serde_json::json!({ "id": "__battery_max_fan__", "odmProfile": { "name": "power_saving" }, "fan": { "fanProfile": "Custom", "minimumFanspeed": 100 } });
+        assert_eq!(classify_fan_mode(&bat_max), "max");
+        assert_eq!(classify_power_mode("", &bat_max), "battery");
     }
 
     #[test]
@@ -613,5 +1186,15 @@ mod tests {
         let (s, e) = pick_charge_thresholds(80, 80, &[40, 50, 60, 70, 80], &[60, 70, 80, 90, 100]);
         assert!(s < e);
         assert_eq!(e, 80);
+    }
+
+    #[test]
+    fn parses_rapl_conf_safely() {
+        assert_eq!(parse_rapl_conf("15 25\n"), Some((15, 25)));
+        assert_eq!(parse_rapl_conf("45 65\n"), Some((45, 65)));
+        assert_eq!(parse_rapl_conf("35 50"), Some((35, 50)));
+        assert_eq!(parse_rapl_conf("10 65"), None);
+        assert_eq!(parse_rapl_conf("65 40"), None);
+        assert_eq!(parse_rapl_conf("65 200"), None);
     }
 }

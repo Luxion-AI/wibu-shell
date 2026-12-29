@@ -4752,6 +4752,7 @@ version = "0.1.0"
 dependencies = [
  "iced",
  "iced_sessionlock",
+ "image",
  "libc",
  "serde_json",
  "tokio",
@@ -4802,9 +4803,13 @@ name = "wibud"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures-util",
  "serde",
  "serde_json",
  "tokio",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "wibu-proto",
  "zbus",
 ]

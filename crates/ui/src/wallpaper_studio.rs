@@ -4,12 +4,13 @@
 //! - `Wallhaven`: online Wallhaven.cc SFW browser with search, sort, categories, pagination & 1-click download + apply.
 //! - `Tema`: 6 Project SEKAI Unit Themes + Wallpaper (Matugen) + Monochrome + Custom 5-Swatch + Dark/Darker/Light modes + App Sync (Vesktop/Zed/Alacritty/Fish).
 
-use crate::anim::{ease_in_cubic, ease_out_back};
+use crate::anim::{Spring1D, ease_in_cubic, ease_out_back};
 use crate::sekai::{
     BOLD_FONT, MED_FONT, MS_FONT, SekaiPalette, mix_col, sekai_card, sekai_chip_pill,
     sekai_diamond, sekai_pill_btn, sekai_plate, sekai_segment_switch, sticker_text,
 };
 use crate::theme::hex_color;
+use crate::wall_stage::{WALLPAPER_SHADERS, speed_label};
 use iced::widget::{
     Space, button, column, container, float, image, mouse_area, row, scrollable, stack, text,
     text_input,
@@ -112,15 +113,81 @@ const THEME_PRESETS: &[PresetMeta] = &[
         dots: ["#4a326b", "#b288ee", "#884499"],
     },
     PresetMeta {
+        id: "titanium",
+        name: "Samsung Titanium",
+        tagline: "Galaxy Z Enamel",
+        dots: ["#485261", "#b8d0eb", "#7eb6f7"],
+    },
+    PresetMeta {
+        id: "catppuccin",
+        name: "Catppuccin Mocha",
+        tagline: "Mauve Sapphire",
+        dots: ["#45475a", "#cba6f7", "#89b4fa"],
+    },
+    PresetMeta {
+        id: "tokyo",
+        name: "Tokyo Night",
+        tagline: "Neon Storm Blue",
+        dots: ["#3b4261", "#7dcfff", "#7aa2f7"],
+    },
+    PresetMeta {
+        id: "sakura",
+        name: "Sakura Enamel",
+        tagline: "Blossom Rose",
+        dots: ["#5e334a", "#ffb7d5", "#ff85b3"],
+    },
+    PresetMeta {
+        id: "rose",
+        name: "Rosé Pine",
+        tagline: "Dawn Foam",
+        dots: ["#403d52", "#ebbcba", "#9ccfd8"],
+    },
+    PresetMeta {
         id: "mono",
         name: "Monochrome",
         tagline: "Noir Minimal",
         dots: ["#444444", "#f0f0f0", "#bdbdbd"],
     },
     PresetMeta {
+        id: "matcha",
+        name: "Matcha Milk",
+        tagline: "Sage Cream Enamel",
+        dots: ["#3f5241", "#9ed9a4", "#d8e8b8"],
+    },
+    PresetMeta {
+        id: "nord",
+        name: "Nordic Frost",
+        tagline: "Glacier Slate",
+        dots: ["#3b4658", "#88c0d0", "#81a1c1"],
+    },
+    PresetMeta {
+        id: "espresso",
+        name: "Mocha Latte",
+        tagline: "Roasted Caramel",
+        dots: ["#594539", "#e0b084", "#f0cfa8"],
+    },
+    PresetMeta {
+        id: "gruvbox",
+        name: "Retro Amber",
+        tagline: "Warm Arcade",
+        dots: ["#544636", "#fabd2f", "#b8bb26"],
+    },
+    PresetMeta {
+        id: "blueprint",
+        name: "Drafting Ink",
+        tagline: "Cobalt Print",
+        dots: ["#2e4570", "#8ec5ff", "#e2f0ff"],
+    },
+    PresetMeta {
+        id: "sunset",
+        name: "Dusk Arcade",
+        tagline: "Peach Horizon",
+        dots: ["#5c3747", "#ff9a76", "#ffd18a"],
+    },
+    PresetMeta {
         id: "custom",
         name: "Custom 5-Swatch",
-        tagline: "Palet Bebas",
+        tagline: "Your Palette",
         dots: ["#107c7c", "#7ee0d8", "#f7a4c2"],
     },
 ];
@@ -151,6 +218,9 @@ pub enum WallStudioMsg {
     SetScheme(String),
     SetContrast(f32),
     ToggleRgbSync,
+    SetWallpaperShader(String),
+    CycleWallpaperSpeed,
+    OpenStageCarousel,
     SetTab(WallStudioTab),
     WallhavenQueryChanged(String),
     WallhavenSubmit,
@@ -179,10 +249,15 @@ pub struct WallpaperStudioState {
     pub theme_mode: String,
     pub custom_palette: Vec<String>,
     pub custom_shuffle_idx: usize,
+    pub wallpaper_shader: String,
+    pub wallpaper_duration_ms: u32,
     thumbs: HashMap<String, image::Handle>,
     wh_thumbs: HashMap<String, image::Handle>,
     open_started: Option<Instant>,
     close_started: Option<Instant>,
+    peek_spring: Spring1D,
+    peek_until: Option<Instant>,
+    last_tick: Option<Instant>,
     pub progress: f32,
 }
 
@@ -212,12 +287,33 @@ impl WallpaperStudioState {
                 .map(|s| (*s).to_string())
                 .collect(),
             custom_shuffle_idx: 0,
+            wallpaper_shader: "chromatic-bloom".into(),
+            wallpaper_duration_ms: 950,
             thumbs: HashMap::new(),
             wh_thumbs: HashMap::new(),
             open_started: None,
             close_started: None,
+            peek_spring: Spring1D::new(0.0, 220.0, 24.0),
+            peek_until: None,
+            last_tick: None,
             progress: 0.0,
         }
+    }
+
+    pub fn sync_transition(&mut self, shader: &str, duration_ms: u32) {
+        if !shader.is_empty() {
+            self.wallpaper_shader = shader.to_string();
+        }
+        if duration_ms >= 300 {
+            self.wallpaper_duration_ms = duration_ms.clamp(300, 2400);
+        }
+    }
+
+    /// Smoothly ducks the studio card down out of center while a 144Hz GPU shader plays!
+    pub fn trigger_peek(&mut self) {
+        let secs = (self.wallpaper_duration_ms as f32 / 1000.0).clamp(0.75, 1.55);
+        self.peek_until = Some(Instant::now() + std::time::Duration::from_secs_f32(secs));
+        self.peek_spring.set_target(1.0);
     }
 
     pub fn sync_from_config(
@@ -240,6 +336,9 @@ impl WallpaperStudioState {
     pub fn start_open(&mut self) {
         self.close_started = None;
         self.open_started = Some(Instant::now());
+        self.peek_until = None;
+        self.peek_spring.snap(0.0);
+        self.last_tick = None;
         self.progress = 0.0;
     }
 
@@ -264,10 +363,27 @@ impl WallpaperStudioState {
     }
 
     pub fn has_active_anim(&self) -> bool {
-        self.open_started.is_some() || self.close_started.is_some()
+        self.open_started.is_some()
+            || self.close_started.is_some()
+            || !self.peek_spring.is_settled()
+            || self.peek_until.is_some()
     }
 
     pub fn step_anim(&mut self, now: Instant) -> bool {
+        let dt = self
+            .last_tick
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+            .unwrap_or(0.016)
+            .clamp(0.001, 0.05);
+        self.last_tick = Some(now);
+        if let Some(until) = self.peek_until
+            && now >= until
+        {
+            self.peek_until = None;
+            self.peek_spring.set_target(0.0);
+        }
+        let _ = self.peek_spring.step(dt);
+
         if let Some(t0) = self.open_started {
             let t = (now.saturating_duration_since(t0).as_secs_f32() / OPEN_SECS).clamp(0.0, 1.0);
             self.progress = ease_out_back(t, 0.72).clamp(0.0, 1.06);
@@ -329,6 +445,12 @@ impl WallpaperStudioState {
             }
         }
         self.thumbs = next;
+        if !snap.shader.is_empty() {
+            self.wallpaper_shader = snap.shader.clone();
+        }
+        if snap.duration_ms >= 300 {
+            self.wallpaper_duration_ms = snap.duration_ms;
+        }
         self.snapshot = snap;
         self.busy = false;
     }
@@ -361,8 +483,9 @@ impl WallpaperStudioState {
     pub fn view<'a>(&'a self, palette: &ThemePalette) -> Element<'a, WallStudioMsg> {
         let c = SekaiPalette::from_theme(palette);
         let prog = self.progress.clamp(0.0, 1.06);
-        let dim_a = 0.14 * prog.clamp(0.0, 1.0);
-        let y_off = (1.0 - prog) * 40.0;
+        let peek_p = self.peek_spring.pos.clamp(0.0, 1.0);
+        let dim_a = 0.14 * prog.clamp(0.0, 1.0) * (1.0 - peek_p);
+        let y_off = (1.0 - prog) * 40.0 + peek_p * 520.0;
 
         let icon_btn = |cp: &'static str, fg: Color, msg: WallStudioMsg| {
             container(sekai_pill_btn(
@@ -477,6 +600,7 @@ impl WallpaperStudioState {
                 .spacing(1),
                 Space::new().width(Length::Fill),
                 cta_pill,
+                icon_btn("\u{e413}", c.accent_mint, WallStudioMsg::OpenStageCarousel),
                 icon_btn("\u{e5d5}", c.ring_white, WallStudioMsg::Refresh),
                 icon_btn("\u{e5cd}", c.ring_white, WallStudioMsg::Close),
             ]
@@ -523,7 +647,7 @@ impl WallpaperStudioState {
                 if self.busy {
                     "Applying wallpaper & syncing Matugen palette..."
                 } else {
-                    "Click wallpaper to apply via swww + Matugen · Esc close"
+                    "Click wallpaper to apply via 144Hz Vulkan Shader + Matugen · Esc close"
                 }
             }
             WallStudioTab::Wallhaven => {
@@ -1030,7 +1154,107 @@ impl WallpaperStudioState {
                 ..Default::default()
             });
 
-        column![gallery, style_deck, swatch_deck].spacing(10).into()
+        // 144Hz GPU Vulkan Wallpaper Shader & Speed Deck
+        let chip_ink = mix_col(c.ring_white, Color::WHITE, 0.78);
+        let shader_top = row![
+            sekai_diamond(6.5, c.accent_mint, Color::TRANSPARENT),
+            text("144Hz GPU TRANSITION SHADER")
+                .font(BOLD_FONT)
+                .size(9.5)
+                .color(c.ink_sub),
+            Space::new().width(Length::Fill),
+            button(
+                text(format!(
+                    "{} · {}ms",
+                    speed_label(self.wallpaper_duration_ms),
+                    self.wallpaper_duration_ms
+                ))
+                .font(BOLD_FONT)
+                .size(9.5)
+                .color(chip_ink),
+            )
+            .padding([3, 9])
+            .on_press(WallStudioMsg::CycleWallpaperSpeed)
+            .style(move |_, st| {
+                let hov = matches!(st, button::Status::Hovered);
+                button::Style {
+                    background: Some(Background::Color(if hov {
+                        mix_col(c.chip_fill, c.ring_white, 0.14)
+                    } else {
+                        c.chip_fill
+                    })),
+                    border: Border {
+                        color: c.ring_white,
+                        width: 1.1,
+                        radius: 8.0.into(),
+                    },
+                    ..Default::default()
+                }
+            }),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let mut sh_row_a = row![].spacing(5).width(Length::Fill);
+        let mut sh_row_b = row![].spacing(5).width(Length::Fill);
+        for (i, &(id, short_lbl, _)) in WALLPAPER_SHADERS.iter().enumerate() {
+            let active = self.wallpaper_shader.eq_ignore_ascii_case(id);
+            let btn = button(
+                container(
+                    text(short_lbl)
+                        .font(BOLD_FONT)
+                        .size(9.8)
+                        .color(if active { c.on_accent } else { c.ink }),
+                )
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([5, 4])
+            .on_press(WallStudioMsg::SetWallpaperShader(id.to_string()))
+            .style(move |_, st| {
+                let hov = matches!(st, button::Status::Hovered);
+                button::Style {
+                    background: Some(Background::Color(if active {
+                        c.accent_mint
+                    } else if hov {
+                        mix_col(c.surface_tile, c.accent_cyan, 0.24)
+                    } else {
+                        c.surface_tile
+                    })),
+                    border: Border {
+                        color: if active { c.line } else { c.surface_divider },
+                        width: if active { 1.4 } else { 1.0 },
+                        radius: 8.5.into(),
+                    },
+                    ..Default::default()
+                }
+            });
+            if i < 5 {
+                sh_row_a = sh_row_a.push(btn);
+            } else {
+                sh_row_b = sh_row_b.push(btn);
+            }
+        }
+        let shader_deck = container(column![shader_top, sh_row_a, sh_row_b].spacing(6))
+            .width(Length::Fill)
+            .padding(9)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(c.surface_hover)),
+                border: Border {
+                    color: Color {
+                        a: 0.35,
+                        ..c.surface_divider
+                    },
+                    width: 1.1,
+                    radius: 14.0.into(),
+                },
+                ..Default::default()
+            });
+
+        column![gallery, shader_deck, style_deck, swatch_deck]
+            .spacing(9)
+            .into()
     }
 
     fn view_wallhaven<'a>(&'a self, c: SekaiPalette) -> Element<'a, WallStudioMsg> {
@@ -1371,9 +1595,11 @@ impl WallpaperStudioState {
                 ..Default::default()
             });
 
-        // 3x3 Theme Presets Grid (Matugen + 6 Project SEKAI Units + Monochrome + Custom)
+        // 3x3 Theme Presets Grid (Matugen + 6 SEKAI Units + Samsung Titanium + Mono) + Custom card
         let mut grid = column![].spacing(8);
-        for chunk in THEME_PRESETS.chunks(3) {
+        let grid_presets = &THEME_PRESETS[..THEME_PRESETS.len().saturating_sub(1)];
+        let custom_meta = THEME_PRESETS.last();
+        for chunk in grid_presets.chunks(3) {
             let mut r = row![].spacing(8).width(Length::Fill);
             for meta in chunk {
                 let active = self.theme_preset == meta.id;
@@ -1382,12 +1608,6 @@ impl WallpaperStudioState {
                         hex_color(&palette.primary),
                         hex_color(&palette.light_accent),
                         hex_color(&palette.tertiary),
-                    ]
-                } else if meta.id == "custom" && self.custom_palette.len() >= 3 {
-                    [
-                        hex_color(&self.custom_palette[0]),
-                        hex_color(&self.custom_palette[1]),
-                        hex_color(&self.custom_palette[2]),
                     ]
                 } else {
                     [
@@ -1477,6 +1697,95 @@ impl WallpaperStudioState {
                 r = r.push(card_btn);
             }
             grid = grid.push(r);
+        }
+        if let Some(meta) = custom_meta {
+            let active = self.theme_preset == meta.id;
+            let dot_cols: [Color; 3] = if self.custom_palette.len() >= 3 {
+                [
+                    hex_color(&self.custom_palette[0]),
+                    hex_color(&self.custom_palette[1]),
+                    hex_color(&self.custom_palette[2]),
+                ]
+            } else {
+                [
+                    hex_color(meta.dots[0]),
+                    hex_color(meta.dots[1]),
+                    hex_color(meta.dots[2]),
+                ]
+            };
+            let mut dots = row![].spacing(4).align_y(Alignment::Center);
+            for col in dot_cols {
+                dots = dots.push(container(Space::new().width(12.0).height(12.0)).style(
+                    move |_| container::Style {
+                        background: Some(Background::Color(col)),
+                        border: Border {
+                            color: c.ring_white,
+                            width: 1.1,
+                            radius: 6.0.into(),
+                        },
+                        ..Default::default()
+                    },
+                ));
+            }
+            let custom_btn = button(
+                row![
+                    dots,
+                    text(meta.name)
+                        .font(BOLD_FONT)
+                        .size(11.5)
+                        .color(if active {
+                            if palette.is_dark { c.accent_mint } else { c.line }
+                        } else {
+                            c.ink
+                        }),
+                    text(meta.tagline)
+                        .font(MED_FONT)
+                        .size(9.5)
+                        .color(c.ink_sub),
+                    Space::new().width(Length::Fill),
+                    if active {
+                        text("\u{e5ca}")
+                            .font(MS_FONT)
+                            .size(14.0)
+                            .color(if palette.is_dark { c.accent_mint } else { c.line })
+                    } else {
+                        text("").size(10.0)
+                    },
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([8, 12])
+            .on_press(WallStudioMsg::SetThemePreset(meta.id.to_string()))
+            .style(move |_, st| {
+                let hov = matches!(st, button::Status::Hovered);
+                button::Style {
+                    background: Some(Background::Color(if active {
+                        mix_col(c.surface_hover, c.accent_mint, 0.18)
+                    } else if hov {
+                        mix_col(c.surface_hover, c.accent_cyan, 0.18)
+                    } else {
+                        c.surface_hover
+                    })),
+                    border: Border {
+                        color: if active {
+                            c.accent_mint
+                        } else if hov {
+                            c.ring_white
+                        } else {
+                            Color {
+                                a: 0.35,
+                                ..c.surface_divider
+                            }
+                        },
+                        width: if active { 1.8 } else { 1.1 },
+                        radius: 13.0.into(),
+                    },
+                    ..Default::default()
+                }
+            });
+            grid = grid.push(custom_btn);
         }
 
         // Custom 5-Swatch Deck + Shuffle Custom + Vesktop/Apps Sync indicator

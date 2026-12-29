@@ -1,0 +1,337 @@
+# Wibu-Sekai Plymouth Script Theme v2 (SekaiPop Dark Enamel — Flagship Edition)
+# Palette background RGB (re-written cleanly by wibu-sync-boot)
+# WIBU_BG_START
+bg_r = 0.0980;
+bg_g = 0.0588;
+bg_b = 0.0824;
+# WIBU_BG_END
+
+Window.SetBackgroundTopColor(bg_r, bg_g, bg_b);
+Window.SetBackgroundBottomColor(bg_r * 0.78, bg_g * 0.78, bg_b * 0.85);
+
+screen_w = Window.GetWidth();
+screen_h = Window.GetHeight();
+win_x = Window.GetX();
+win_y = Window.GetY();
+cx = win_x + screen_w / 2;
+cy = win_y + screen_h / 2;
+
+# 1. Full-frame hexagonal halftone dot-field overlay
+halftone_img = Image("halftone.png");
+if (halftone_img) {
+    halftone_sprite = Sprite(halftone_img);
+    halftone_sprite.SetPosition(
+        win_x + (screen_w - halftone_img.GetWidth()) / 2,
+        win_y + (screen_h - halftone_img.GetHeight()) / 2,
+        0
+    );
+    halftone_sprite.SetOpacity(0.0);
+}
+
+# 2. Corner arcade framing brackets
+c_margin = 34;
+ctl_img = Image("corner_tl.png");
+ctr_img = Image("corner_tr.png");
+cbl_img = Image("corner_bl.png");
+cbr_img = Image("corner_br.png");
+if (ctl_img) {
+    ctl_sp = Sprite(ctl_img);
+    ctl_sp.SetPosition(win_x + c_margin, win_y + c_margin, 5);
+    ctl_sp.SetOpacity(0.0);
+    ctr_sp = Sprite(ctr_img);
+    ctr_sp.SetPosition(win_x + screen_w - c_margin - ctr_img.GetWidth(), win_y + c_margin, 5);
+    ctr_sp.SetOpacity(0.0);
+    cbl_sp = Sprite(cbl_img);
+    cbl_sp.SetPosition(win_x + c_margin, win_y + screen_h - c_margin - cbl_img.GetHeight(), 5);
+    cbl_sp.SetOpacity(0.0);
+    cbr_sp = Sprite(cbr_img);
+    cbr_sp.SetPosition(
+        win_x + screen_w - c_margin - cbr_img.GetWidth(),
+        win_y + screen_h - c_margin - cbr_img.GetHeight(),
+        5
+    );
+    cbr_sp.SetOpacity(0.0);
+}
+
+# 3. Counter-rotating dual gyro rings (outer dial clockwise + inner arcs counter-clockwise)
+halo_outer_img = Image("halo_outer.png");
+if (halo_outer_img) {
+    halo_outer_sp = Sprite(halo_outer_img);
+    halo_outer_sp.SetZ(8);
+    halo_outer_sp.SetOpacity(0.0);
+}
+
+halo_img = Image("halo.png");
+halo_sprite = Sprite(halo_img);
+halo_sprite.SetZ(10);
+halo_sprite.SetOpacity(0.0);
+
+# 4. Centered 3-layer SekaiPop Diamond Crest (matches SDDM BootIrisOverlay v2!)
+crest_img = Image("crest.png");
+crest_w = crest_img.GetWidth();
+crest_h = crest_img.GetHeight();
+crest_base_y = cy - 34;
+crest_sprite = Sprite(crest_img);
+crest_sprite.SetZ(20);
+crest_sprite.SetOpacity(0.0);
+
+# 5. 4 pulsing Sekai sparkles + 6 gently orbiting mini diamonds
+sparkle_img = Image("sparkle.png");
+sparkle_dx[0] = -108; sparkle_dy[0] = -96; sparkle_off[0] = 0.0;
+sparkle_dx[1] =  112; sparkle_dy[1] = -82; sparkle_off[1] = 1.6;
+sparkle_dx[2] =  96;  sparkle_dy[2] =  30; sparkle_off[2] = 3.1;
+sparkle_dx[3] = -94;  sparkle_dy[3] =  24; sparkle_off[3] = 4.6;
+for (i = 0; i < 4; i++) {
+    sparkle_sp[i] = Sprite(sparkle_img);
+    sparkle_sp[i].SetPosition(
+        cx + sparkle_dx[i] - sparkle_img.GetWidth() / 2,
+        cy + sparkle_dy[i] - sparkle_img.GetHeight() / 2,
+        25
+    );
+    sparkle_sp[i].SetOpacity(0.0);
+}
+
+orb_img = Image("orb.png");
+if (orb_img) {
+    orb_r[0] = 142; orb_spd[0] =  0.014; orb_phase[0] = 0.3;
+    orb_r[1] = 152; orb_spd[1] = -0.011; orb_phase[1] = 1.4;
+    orb_r[2] = 136; orb_spd[2] =  0.018; orb_phase[2] = 2.6;
+    orb_r[3] = 156; orb_spd[3] = -0.012; orb_phase[3] = 3.8;
+    orb_r[4] = 144; orb_spd[4] =  0.016; orb_phase[4] = 4.9;
+    orb_r[5] = 138; orb_spd[5] = -0.015; orb_phase[5] = 5.7;
+    for (i = 0; i < 6; i++) {
+        orb_sp[i] = Sprite(orb_img);
+        orb_sp[i].SetZ(15);
+        orb_sp[i].SetOpacity(0.0);
+    }
+}
+
+# 6. Mode-aware glossy enamel badge pill with preset chip
+mode = Plymouth.GetMode();
+if (mode == "shutdown") {
+    badge_img = Image("badge_shutdown.png");
+} else if (mode == "reboot") {
+    badge_img = Image("badge_reboot.png");
+} else if (mode == "updates" || mode == "system-upgrade" || mode == "firmware-upgrade") {
+    badge_img = Image("badge_updates.png");
+} else {
+    badge_img = Image("badge_boot.png");
+}
+badge_sprite = Sprite(badge_img);
+badge_sprite.SetPosition(
+    cx - badge_img.GetWidth() / 2,
+    cy + 86,
+    30
+);
+badge_sprite.SetOpacity(0.0);
+
+# 7. 16-segment SekaiPop Slanted Parallelogram Progress Gauge
+seg_off_img = Image("seg_off.png");
+seg_on_img  = Image("seg_on.png");
+num_segs = 16;
+seg_step = 20;
+gauge_w = (num_segs - 1) * seg_step + seg_off_img.GetWidth();
+gauge_x0 = cx - gauge_w / 2;
+gauge_y = cy + 174;
+
+for (i = 0; i < num_segs; i++) {
+    seg_off_sp[i] = Sprite(seg_off_img);
+    seg_off_sp[i].SetPosition(gauge_x0 + i * seg_step, gauge_y, 28);
+    seg_off_sp[i].SetOpacity(0.0);
+
+    seg_on_sp[i] = Sprite(seg_on_img);
+    seg_on_sp[i].SetPosition(gauge_x0 + i * seg_step, gauge_y, 29);
+    seg_on_sp[i].SetOpacity(0.0);
+}
+
+# Animation state
+tick = 0;
+fade_in = 0.0;
+boot_prog = 0.0;
+status = "normal";
+
+fun ease_out_back(t) {
+    x = t - 1.0;
+    return 1.0 + 2.35 * x * x * x + 1.35 * x * x;
+}
+
+fun refresh_callback() {
+    tick++;
+    if (fade_in < 1.0) {
+        fade_in += 0.048;
+        if (fade_in > 1.0) fade_in = 1.0;
+    }
+
+    if (halftone_img) {
+        halftone_sprite.SetOpacity(fade_in * 0.88);
+    }
+    if (ctl_img) {
+        ctl_sp.SetOpacity(fade_in * 0.90);
+        ctr_sp.SetOpacity(fade_in * 0.90);
+        cbl_sp.SetOpacity(fade_in * 0.90);
+        cbr_sp.SetOpacity(fade_in * 0.90);
+    }
+
+    # Subtle elastic pop-in scale + gentle hover breathe on crest
+    if (tick < 24) {
+        sc_t = ease_out_back(tick / 24.0);
+        sc = 0.72 + 0.28 * sc_t;
+    } else {
+        sc = 1.0;
+    }
+    breathe_y = Math.Sin(tick * 0.055) * 3.0;
+    if (sc != 1.0) {
+        cur_crest = crest_img.Scale(crest_w * sc, crest_h * sc);
+    } else {
+        cur_crest = crest_img;
+    }
+    crest_sprite.SetImage(cur_crest);
+    crest_sprite.SetPosition(
+        cx - cur_crest.GetWidth() / 2,
+        crest_base_y + breathe_y - cur_crest.GetHeight() / 2,
+        20
+    );
+    crest_sprite.SetOpacity(fade_in);
+
+    # Outer gyro ring (clockwise)
+    if (halo_outer_img) {
+        ang_out = (tick * 0.022) % 6.283185;
+        rot_out = halo_outer_img.Rotate(ang_out);
+        halo_outer_sp.SetImage(rot_out);
+        halo_outer_sp.SetPosition(
+            cx - rot_out.GetWidth() / 2,
+            crest_base_y + breathe_y - rot_out.GetHeight() / 2,
+            8
+        );
+        halo_outer_sp.SetOpacity(fade_in * 0.86);
+    }
+
+    # Inner dual arc halo (counter-clockwise)
+    ang_in = (6.283185 - ((tick * 0.052) % 6.283185));
+    rot_halo = halo_img.Rotate(ang_in);
+    halo_sprite.SetImage(rot_halo);
+    halo_sprite.SetPosition(
+        cx - rot_halo.GetWidth() / 2,
+        crest_base_y + breathe_y - rot_halo.GetHeight() / 2,
+        10
+    );
+    halo_sprite.SetOpacity(fade_in * 0.94);
+
+    # Orbiting mini diamonds
+    if (orb_img) {
+        for (i = 0; i < 6; i++) {
+            oa = orb_phase[i] + tick * orb_spd[i];
+            ox = cx + Math.Cos(oa) * orb_r[i] - orb_img.GetWidth() / 2;
+            oy = crest_base_y + Math.Sin(oa) * (orb_r[i] * 0.82) - orb_img.GetHeight() / 2;
+            orb_sp[i].SetPosition(ox, oy, 15);
+            op = 0.42 + 0.45 * (Math.Sin(tick * 0.065 + i * 1.1) * 0.5 + 0.5);
+            orb_sp[i].SetOpacity(fade_in * op);
+        }
+    }
+
+    badge_sprite.SetOpacity(fade_in);
+
+    # Pulse 4 sparkles
+    for (i = 0; i < 4; i++) {
+        p = 0.30 + 0.70 * (Math.Sin(tick * 0.08 + sparkle_off[i]) * 0.5 + 0.5);
+        sparkle_sp[i].SetOpacity(fade_in * p * 0.95);
+    }
+
+    # 16-segment slanted gauge (smooth dual shimmer on shutdown/reboot, progress+lead pulse on boot)
+    for (i = 0; i < num_segs; i++) {
+        seg_off_sp[i].SetOpacity(fade_in * 0.88);
+        if (mode == "shutdown" || mode == "reboot") {
+            wave = (tick * 0.22) % (num_segs + 6);
+            dist = Math.Abs(i - wave);
+            if (dist < 2.8) {
+                lit = 1.0 - (dist / 2.8);
+            } else {
+                lit = 0.0;
+            }
+            seg_on_sp[i].SetOpacity(fade_in * lit);
+        } else {
+            filled = boot_prog * num_segs;
+            if (i < filled) {
+                seg_on_sp[i].SetOpacity(fade_in);
+            } else if (i < filled + 1.0) {
+                seg_on_sp[i].SetOpacity(fade_in * (filled - i));
+            } else {
+                wave2 = (tick * 0.24) % num_segs;
+                d2 = Math.Abs(i - wave2);
+                if (d2 < 1.8) {
+                    seg_on_sp[i].SetOpacity(fade_in * 0.42 * (1.0 - d2 / 1.8));
+                } else {
+                    seg_on_sp[i].SetOpacity(0.0);
+                }
+            }
+        }
+    }
+}
+
+Plymouth.SetRefreshFunction(refresh_callback);
+
+fun boot_progress_callback(duration, progress) {
+    if (progress > boot_prog) {
+        boot_prog = progress;
+    }
+}
+Plymouth.SetBootProgressFunction(boot_progress_callback);
+
+# Password dialog fallback (for encrypted disks if ever used)
+dialog = NULL;
+fun dialog_setup() {
+    local.entry_img = Image("entry.png");
+    local.bullet_img = Image("bullet.png");
+    dialog.entry_sp = Sprite(entry_img);
+    dialog.entry_sp.SetPosition(cx - entry_img.GetWidth() / 2, cy + 216, 50);
+    dialog.entry_h = entry_img.GetHeight();
+    dialog.bullet_img = bullet_img;
+    dialog.bullets = [];
+}
+
+fun display_normal_callback() {
+    status = "normal";
+    if (dialog) {
+        dialog.entry_sp.SetOpacity(0);
+        for (i = 0; dialog.bullets[i]; i++) {
+            dialog.bullets[i].SetOpacity(0);
+        }
+    }
+}
+
+fun display_password_callback(prompt, bullets) {
+    status = "password";
+    if (!dialog) dialog_setup();
+    dialog.entry_sp.SetOpacity(1);
+    for (i = 0; i < bullets || dialog.bullets[i]; i++) {
+        if (!dialog.bullets[i]) {
+            dialog.bullets[i] = Sprite(dialog.bullet_img);
+            dialog.bullets[i].SetPosition(
+                dialog.entry_sp.GetX() + 20 + i * 16,
+                dialog.entry_sp.GetY() + (dialog.entry_h - dialog.bullet_img.GetHeight()) / 2,
+                55
+            );
+        }
+        if (i < bullets) dialog.bullets[i].SetOpacity(1);
+        else dialog.bullets[i].SetOpacity(0);
+    }
+}
+
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+
+# Keep final crest + gyro ring rock-solid for seamless handoff into SDDM BootIrisOverlay v2!
+fun quit_callback() {
+    badge_sprite.SetOpacity(0.0);
+    for (i = 0; i < num_segs; i++) {
+        seg_off_sp[i].SetOpacity(0.0);
+        seg_on_sp[i].SetOpacity(0.0);
+    }
+    if (orb_img) {
+        for (i = 0; i < 6; i++) {
+            orb_sp[i].SetOpacity(0.0);
+        }
+    }
+    crest_sprite.SetOpacity(1.0);
+}
+Plymouth.SetQuitFunction(quit_callback);

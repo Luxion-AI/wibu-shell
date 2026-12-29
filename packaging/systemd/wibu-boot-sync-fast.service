@@ -1,0 +1,10 @@
+[Unit]
+Description=Wibu-Shell Fast Boot Theme Sync (Plymouth v2 rootfs + Limine)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+Nice=15
+IOSchedulingClass=idle
+ExecStart=/usr/local/bin/wibu-sync-boot --fast
+ExecStartPost=-/usr/bin/systemctl --no-block start wibu-boot-sync-initrd.service

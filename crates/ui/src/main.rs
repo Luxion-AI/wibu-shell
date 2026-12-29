@@ -7,6 +7,7 @@ mod config;
 mod daemon_ui;
 mod desktop_info;
 mod desktop_widgets;
+mod display_studio;
 mod dock;
 mod emoji_picker;
 mod eq_pad;
@@ -39,6 +40,7 @@ mod sticker_ui;
 mod sys_monitor;
 mod theme;
 mod transition_fx;
+mod wall_stage;
 mod wallpaper_studio;
 mod welcome_tour;
 mod window_switcher;
@@ -854,6 +856,9 @@ impl WibuApp {
                         HubHit::SetCharge(s, e) => {
                             self.update(Message::Action(ViewAction::SetCharge(s, e)))
                         }
+                        HubHit::SetRapl(pl1, pl2) => {
+                            self.update(Message::Action(ViewAction::SetRapl(pl1, pl2)))
+                        }
                         HubHit::FocusWorkspace(id) => {
                             self.update(Message::Action(ViewAction::FocusWorkspace(id)))
                         }
@@ -946,6 +951,20 @@ impl WibuApp {
                     Task::perform(
                         async move {
                             let _ = rpc(&Request::LaptopSetCharge { start, end });
+                            fetch_all_sync()
+                        },
+                        |(p, l, n)| Message::DataLoaded(p, l, n),
+                    )
+                }
+                ViewAction::SetRapl(pl1_w, pl2_w) => {
+                    if self.laptop.rapl.writable {
+                        self.laptop.rapl.pl1_w = i64::from(pl1_w);
+                        self.laptop.rapl.pl2_w = i64::from(pl2_w);
+                        self.redraw_hub();
+                    }
+                    Task::perform(
+                        async move {
+                            let _ = rpc(&Request::LaptopSetPowerLimit { pl1_w, pl2_w });
                             fetch_all_sync()
                         },
                         |(p, l, n)| Message::DataLoaded(p, l, n),
@@ -1621,6 +1640,46 @@ pub(crate) fn execute_omni_standalone(act: &omni::OmniAction) {
             let _ = Command::new("xdg-open").arg(url).spawn();
         }
         omni::OmniAction::QuickCmd(cmd) => run_desktop_cmd(cmd),
+        omni::OmniAction::SetTheme(preset, mode_opt) => {
+            let mode = mode_opt.clone().unwrap_or_else(|| "dark".into());
+            let _ = rpc(&Request::ThemeSetPreset {
+                preset: preset.clone(),
+                mode,
+                custom_colors: None,
+            });
+        }
+        omni::OmniAction::SetDisplayBrightness(target, pct) => {
+            let _ = rpc(&Request::DisplaySetColor {
+                name: target.clone(),
+                brightness: Some(*pct),
+                delta_brightness: None,
+                temp_k: None,
+            });
+        }
+        omni::OmniAction::SetDisplayWarmth(temp_k) => {
+            let _ = rpc(&Request::DisplaySetColor {
+                name: "eDP-1".into(),
+                brightness: None,
+                delta_brightness: None,
+                temp_k: Some(*temp_k),
+            });
+        }
+        omni::OmniAction::SetWindowShader(shader) => {
+            let _ = Command::new("wibu-ctl")
+                .args(["config", "set", "window_shader", shader])
+                .spawn();
+        }
+        omni::OmniAction::WallpaperStep(act) => {
+            let _ = Command::new("wibu-ctl").args(["wallpaper", act]).spawn();
+        }
+        omni::OmniAction::SyncBoot => {
+            let _ = Command::new("wibu-ctl")
+                .args(["theme", "sync-boot"])
+                .spawn();
+        }
+        omni::OmniAction::ApplyScene(id) => {
+            let _ = rpc(&Request::SceneApply { id: id.clone() });
+        }
     }
 }
 

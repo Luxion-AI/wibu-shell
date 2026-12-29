@@ -15,6 +15,10 @@ pub fn ui_socket_path() -> PathBuf {
     runtime_dir().join("wibu-ui.sock")
 }
 
+pub fn events_socket_path() -> PathBuf {
+    runtime_dir().join("wibud-events.sock")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
@@ -24,6 +28,31 @@ pub enum Request {
     NiriFocusWindow { id: u64 },
     NiriCloseWindow { id: u64 },
     NiriOutputs,
+    DisplayState,
+    DisplayApplyBatch {
+        outputs: Vec<DisplayOutputSpec>,
+        #[serde(default)]
+        persist: bool,
+        #[serde(default)]
+        save_profile_name: Option<String>,
+    },
+    DisplayDeleteProfile { id: String },
+    DisplaySetHotplug {
+        auto_hotplug: bool,
+        auto_open_on_new: bool,
+    },
+    DisplaySetColor {
+        name: String,
+        #[serde(default)]
+        brightness: Option<u8>,
+        #[serde(default)]
+        delta_brightness: Option<i16>,
+        #[serde(default)]
+        temp_k: Option<u32>,
+    },
+    PlaySfx {
+        event: String,
+    },
     NiriApplyOutput {
         name: String,
         #[serde(default)]
@@ -59,6 +88,7 @@ pub enum Request {
     LaptopSetKbd { brightness: u8, r: u8, g: u8, b: u8 },
     LaptopSetFnLock { enabled: bool },
     LaptopSetCharge { start: u8, end: u8 },
+    LaptopSetPowerLimit { pl1_w: u8, pl2_w: u8 },
     LaptopSetBrightness { percent: u8 },
     LaptopSetWebcam { enabled: bool },
     AudioStatus,
@@ -91,8 +121,24 @@ pub enum Request {
         hud: Option<bool>,
     },
     WallpaperList,
-    WallpaperApply { path: String },
-    WallpaperRandom,
+    WallpaperApply {
+        path: String,
+        #[serde(default)]
+        output: Option<String>,
+    },
+    WallpaperRandom {
+        #[serde(default)]
+        output: Option<String>,
+    },
+    WallpaperStep {
+        delta: i32,
+        #[serde(default)]
+        output: Option<String>,
+    },
+    WallpaperSetTransition {
+        shader: String,
+        duration_ms: u32,
+    },
     ThemeSetStyle {
         scheme: String,
         contrast: f32,
@@ -159,8 +205,10 @@ pub enum Request {
     },
     NotifyList,
     NotifyDismiss { id: u32 },
+    NotifyAction { id: u32, action_key: String },
     NotifyClear,
     NotifySetDnd { enabled: bool },
+    SceneApply { id: String },
     PolkitStatus,
     PolkitRespond { cookie: String, response: String },
     PolkitCancel { cookie: String },
@@ -190,12 +238,105 @@ pub enum Request {
     UiClose { panel: Option<String> },
 }
 
+/// Parses a daemon `Request` JSON line while bypassing `#[serde(tag = "op")]`
+/// Content-buffering failures on float-bearing variants when `serde_json/arbitrary_precision`
+/// is enabled transitively across the workspace.
+pub fn parse_request(raw: &str) -> Result<Request, serde_json::Error> {
+    #[derive(Deserialize)]
+    struct OpTag {
+        op: String,
+    }
+    #[derive(Deserialize)]
+    struct NiriApplyOutputBody {
+        name: String,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        scale: Option<f64>,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(default)]
+        transform: Option<String>,
+        #[serde(default)]
+        vrr: Option<String>,
+        #[serde(default)]
+        persist: bool,
+    }
+    #[derive(Deserialize)]
+    struct AudioApplyEqBody {
+        input_gain: f32,
+        bands: Vec<EqBand>,
+        #[serde(default)]
+        save_as: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct ThemeSetStyleBody {
+        scheme: String,
+        contrast: f32,
+        rgb_sync_wallpaper: bool,
+    }
+    #[derive(Deserialize)]
+    struct DisplayApplyBatchBody {
+        outputs: Vec<DisplayOutputSpec>,
+        #[serde(default)]
+        persist: bool,
+        #[serde(default)]
+        save_profile_name: Option<String>,
+    }
+
+    let tag: OpTag = serde_json::from_str(raw)?;
+    match tag.op.as_str() {
+        "display_apply_batch" => {
+            let b: DisplayApplyBatchBody = serde_json::from_str(raw)?;
+            Ok(Request::DisplayApplyBatch {
+                outputs: b.outputs,
+                persist: b.persist,
+                save_profile_name: b.save_profile_name,
+            })
+        }
+        "niri_apply_output" => {
+            let b: NiriApplyOutputBody = serde_json::from_str(raw)?;
+            Ok(Request::NiriApplyOutput {
+                name: b.name,
+                mode: b.mode,
+                scale: b.scale,
+                x: b.x,
+                y: b.y,
+                transform: b.transform,
+                vrr: b.vrr,
+                persist: b.persist,
+            })
+        }
+        "audio_apply_eq" => {
+            let b: AudioApplyEqBody = serde_json::from_str(raw)?;
+            Ok(Request::AudioApplyEq {
+                input_gain: b.input_gain,
+                bands: b.bands,
+                save_as: b.save_as,
+            })
+        }
+        "theme_set_style" => {
+            let b: ThemeSetStyleBody = serde_json::from_str(raw)?;
+            Ok(Request::ThemeSetStyle {
+                scheme: b.scheme,
+                contrast: b.contrast,
+                rgb_sync_wallpaper: b.rgb_sync_wallpaper,
+            })
+        }
+        "config_save" => Ok(Request::ConfigSave(serde_json::from_str::<ShellConfig>(raw)?)),
+        _ => serde_json::from_str::<Request>(raw),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Response {
     Pong { version: String, uptime_secs: u64 },
     NiriSnapshot(NiriSnapshot),
     NiriOutputs { outputs: Vec<NiriOutputInfo> },
+    DisplayState(DisplayManagerSnapshot),
     SysMonitor(SysMonitorSnapshot),
     LaptopStatus(LaptopStatus),
     AudioStatus(AudioSnapshot),
@@ -348,6 +489,12 @@ pub struct SystemControlSnapshot {
     pub status_msg: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NotificationAction {
+    pub id: String,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NotificationItem {
     pub id: u32,
@@ -362,6 +509,8 @@ pub struct NotificationItem {
     /// Timeout in milliseconds (`<= 0` means default 5000ms)
     pub expire_ms: i32,
     pub read: bool,
+    #[serde(default)]
+    pub actions: Vec<NotificationAction>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -440,6 +589,10 @@ pub struct WallpaperStudioSnapshot {
     pub scheme: String,
     pub contrast: f32,
     pub rgb_sync_wallpaper: bool,
+    #[serde(default = "default_wallpaper_shader")]
+    pub shader: String,
+    #[serde(default = "default_wallpaper_duration_ms")]
+    pub duration_ms: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -567,6 +720,22 @@ const fn default_hud_coord() -> i32 {
     -1
 }
 
+fn default_wallpaper_shader() -> String {
+    "chromatic-bloom".into()
+}
+
+const fn default_wallpaper_duration_ms() -> u32 {
+    950
+}
+
+fn default_window_shader() -> String {
+    "crt".into()
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ShellConfig {
@@ -600,7 +769,21 @@ pub struct ShellConfig {
     pub theme_mode: String,
     pub custom_palette: Vec<String>,
     pub transition_style: String,
+    #[serde(default = "default_wallpaper_shader")]
+    pub wallpaper_shader: String,
+    #[serde(default = "default_wallpaper_duration_ms")]
+    pub wallpaper_duration_ms: u32,
     pub lock_style: String,
+    #[serde(default = "default_true_bool")]
+    pub ui_sfx_enabled: bool,
+    #[serde(default = "default_true_bool")]
+    pub idle_dim_enabled: bool,
+    #[serde(default)]
+    pub auto_night_light: bool,
+    #[serde(default)]
+    pub reduced_motion: bool,
+    #[serde(default = "default_window_shader")]
+    pub window_shader: String,
     pub battery_low_pct: u8,
     pub thermal_warn_c: u8,
     pub bt_connect_toast: bool,
@@ -643,7 +826,14 @@ impl Default for ShellConfig {
                 "#232235".into(),
             ],
             transition_style: "iris".into(),
+            wallpaper_shader: default_wallpaper_shader(),
+            wallpaper_duration_ms: default_wallpaper_duration_ms(),
             lock_style: "gacha".into(),
+            ui_sfx_enabled: true,
+            idle_dim_enabled: true,
+            auto_night_light: false,
+            reduced_motion: false,
+            window_shader: default_window_shader(),
             battery_low_pct: 20,
             thermal_warn_c: 92,
             bt_connect_toast: true,
@@ -722,6 +912,22 @@ pub struct NiriOutputMode {
     pub is_preferred: bool,
 }
 
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_one_f64() -> f64 {
+    1.0
+}
+
+const fn default_100_u8() -> u8 {
+    100
+}
+
+const fn default_6500_u32() -> u32 {
+    6500
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct NiriOutputInfo {
     pub name: String,
@@ -738,6 +944,54 @@ pub struct NiriOutputInfo {
     pub logical_w: u32,
     pub logical_h: u32,
     pub transform: String,
+    #[serde(default)]
+    pub physical_w_mm: u32,
+    #[serde(default)]
+    pub physical_h_mm: u32,
+    #[serde(default)]
+    pub serial: String,
+    #[serde(default = "default_100_u8")]
+    pub brightness: u8,
+    #[serde(default = "default_6500_u32")]
+    pub temp_k: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct DisplayOutputSpec {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default = "default_one_f64")]
+    pub scale: f64,
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
+    #[serde(default)]
+    pub transform: String,
+    #[serde(default)]
+    pub vrr: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct DisplayProfile {
+    pub id: String,
+    pub name: String,
+    pub fingerprint: String,
+    pub outputs: Vec<DisplayOutputSpec>,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct DisplayManagerSnapshot {
+    pub outputs: Vec<NiriOutputInfo>,
+    pub profiles: Vec<DisplayProfile>,
+    pub current_fingerprint: String,
+    pub auto_hotplug: bool,
+    pub auto_open_on_new: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -794,6 +1048,17 @@ pub struct LaptopStatus {
     pub webcam: WebcamInfo,
     pub power_supply: PowerSupplyInfo,
     pub backlight: BacklightInfo,
+    #[serde(default)]
+    pub rapl: RaplInfo,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RaplInfo {
+    pub available: bool,
+    pub writable: bool,
+    pub pl1_w: i64,
+    pub pl2_w: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1047,5 +1312,64 @@ mod tests {
             ..Default::default()
         };
         assert!(firefox_fs.should_auto_hide_bar());
+    }
+
+    #[test]
+    fn parse_request_handles_float_bearing_variants_safely() {
+        let j1 = serde_json::to_string(&Request::NiriApplyOutput {
+            name: "HDMI-A-2".into(),
+            mode: Some("3840x2160@29.970".into()),
+            scale: Some(2.0),
+            x: Some(1920),
+            y: Some(0),
+            transform: Some("normal".into()),
+            vrr: None,
+            persist: true,
+        })
+        .expect("ser apply_output");
+        assert!(matches!(
+            parse_request(&j1).expect("de apply_output"),
+            Request::NiriApplyOutput { name, scale: Some(s), persist: true, .. }
+                if name == "HDMI-A-2" && (s - 2.0).abs() < 1e-6
+        ));
+
+        let j2 = serde_json::to_string(&Request::ThemeSetStyle {
+            scheme: "scheme-tonal-spot".into(),
+            contrast: 0.25,
+            rgb_sync_wallpaper: true,
+        })
+        .expect("ser theme_set_style");
+        assert!(matches!(
+            parse_request(&j2).expect("de theme_set_style"),
+            Request::ThemeSetStyle { contrast, .. } if (contrast - 0.25).abs() < 1e-6
+        ));
+
+        let j3 = serde_json::to_string(&Request::ConfigSave(ShellConfig::default()))
+            .expect("ser config_save");
+        assert!(matches!(
+            parse_request(&j3).expect("de config_save"),
+            Request::ConfigSave(_)
+        ));
+
+        let j4 = serde_json::to_string(&Request::DisplayApplyBatch {
+            outputs: vec![DisplayOutputSpec {
+                name: "eDP-1".into(),
+                enabled: true,
+                mode: Some("1920x1080@144.000".into()),
+                scale: 1.25,
+                x: 0,
+                y: 0,
+                transform: "Normal".into(),
+                vrr: "off".into(),
+            }],
+            persist: true,
+            save_profile_name: Some("Laptop Solo".into()),
+        })
+        .expect("ser display_apply_batch");
+        assert!(matches!(
+            parse_request(&j4).expect("de display_apply_batch"),
+            Request::DisplayApplyBatch { outputs, persist: true, .. }
+                if outputs.len() == 1 && (outputs[0].scale - 1.25).abs() < 1e-6
+        ));
     }
 }

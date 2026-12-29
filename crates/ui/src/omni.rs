@@ -20,6 +20,13 @@ pub enum OmniAction {
     FocusWindow(u64),
     OpenUrl(String),
     QuickCmd(&'static str),
+    SetTheme(String, Option<String>),
+    SetDisplayBrightness(String, u8),
+    SetDisplayWarmth(u32),
+    SetWindowShader(String),
+    WallpaperStep(String),
+    SyncBoot,
+    ApplyScene(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,34 +48,35 @@ pub struct OmniBanner {
 }
 
 const QUICK_COMMANDS: &[(&str, &str, &str, &str)] = &[
-    ("clipboard", "Clipboard Studio", "Buka riwayat clipboard, pin & auto-paste", "clip history paste notes"),
-    ("hub", "Control Hub", "Buka panel 4-tab Quick · Audio · Net · Power", "control panel wifi bt audio"),
-    ("power", "Power Deck", "Buka menu Lock / Sleep / Reboot / Shutdown", "powermenu shutdown reboot"),
-    ("mc", "MC Tablet", "Buka Pterodactyl Minecraft Server Console", "minecraft server console"),
-    ("lock", "Lock Screen", "Kunci sesi dengan wibu-lock Dark-Enamel", "sleep lockscreen pam"),
-    ("screenshot", "Region Screenshot", "Tangkap area layar + preview / annotate", "snip grim capture"),
-    ("ocr", "Screenshot OCR", "Salin teks langsung dari area layar", "text tesseract scan"),
-    ("qr", "Screenshot QR Scanner", "Decode QR code & barcode 100% lokal tanpa upload", "qrcode barcode zbar scan"),
-    ("keybinds", "Niri Keybind Cheatsheet", "Cari & jalankan shortcut Niri + Wibu-Shell (Mod+/)", "hotkey shortcut help"),
-    ("emoji", "Emoji & Kaomoji Picker", "Pilih emoji, kaomoji & simbol + auto-paste (Mod+.)", "emoticon symbol icon"),
-    ("shelf", "Dock Quick Files & Shelf", "Intip Downloads/Screenshots & Copy All URI file", "files folder tray drop"),
-    ("eqpad", "Wibu Pad 2.5D Handheld EQ", "Konsol EQ handheld 10-band + FFT + preset cartridge (Mod+Alt+Q)", "audiophile easyeffects equalizer pad"),
-    ("transition", "Preview Transisi Wallpaper", "Jalankan efek animasi transisi tema/wallpaper (Iris/Star/Ring/Blocks)", "shader fx wipe animation"),
-    ("record", "Screen Recorder", "Mulai / hentikan rekam layar wf-recorder", "video rec capture"),
-    ("picker", "Color Picker", "Ambil kode warna #HEX dari piksel layar", "hex eyedropper"),
-    ("wallpaper", "Wallpaper & Theme Studio", "Ganti wallpaper, Wallhaven online & 6 Unit Project SEKAI", "skwd theme background color wallhaven"),
-    ("desktop_edit", "Edit Desktop Widgets", "Atur posisi Clock, To-Do, Notes, Lyrics & FFT Visualizer (Mod+Alt+E)", "widgets scrapbook visualizer edit desktop"),
-    ("lyrics", "Toggle Floating Lyrics", "Tampilkan / sembunyikan overlay lirik sinkron di desktop", "karaoke music song lrclib"),
-    ("settings", "Wibu Settings Studio", "Atur UI, Smart Modes, Alerts & Backup dotfiles", "config preferences setup"),
-    ("wibuphone", "WibuPhone OS (HP Virtual)", "Buka HP virtual 2.5D miring kanan (Mod+M)", "pocket phone gimmick gacha snake chat"),
-    ("game_mode", "Toggle Game Mode", "Power Boost + Fan Boost + DND + Mini Telemetry HUD", "gaming fps performance"),
-    ("cinema_mode", "Toggle Cinema Mode", "Mode nonton anime/video (Caffeine + DND)", "anime movie fullscreen"),
-    ("hud", "Toggle Telemetry HUD", "Tampilkan / sembunyikan kapsul CPU/GPU/Watt click-through", "overlay fps temp"),
-    ("caffeine", "Toggle Caffeine", "Cegah layar tidur saat nonton / kerja", "awake inhibit sleep"),
-    ("night_light", "Toggle Night Light", "Filter cahaya biru hangat (wlsunset 4200K)", "warm blue light"),
-    ("reload_niri", "Reload Niri Config", "Muat ulang konfigurasi ~/.config/niri", "niri config keybind"),
-    ("restart_audio", "Restart Audio Stack", "Restart PipeWire, WirePlumber & EasyEffects", "pipewire easyeffects sound"),
-    ("clear_clipboard", "Clear Unpinned Clips", "Hapus riwayat clipboard non-pin (Pinned aman)", "wipe cliphist"),
+    ("clipboard", "Clipboard Studio", "Browse history, pin & auto-paste", "clip history paste notes"),
+    ("hub", "Control Hub", "Open 4-tab Quick · Audio · Net · Power deck", "control panel wifi bt audio"),
+    ("power", "Power Deck", "Lock, Sleep, Reboot, or Shutdown", "powermenu shutdown reboot"),
+    ("mc", "MC Tablet", "Open Minecraft server console", "minecraft server console"),
+    ("lock", "Lock Screen", "Lock session with wibu-lock", "sleep lockscreen pam"),
+    ("screenshot", "Region Screenshot", "Capture area with preview & annotate", "snip grim capture"),
+    ("ocr", "Screenshot OCR", "Extract text from screen region", "text tesseract scan"),
+    ("qr", "QR Scanner", "Decode QR codes locally", "qrcode barcode zbar scan"),
+    ("keybinds", "Keybind Cheatsheet", "Search Niri & shell shortcuts (Mod+/)", "hotkey shortcut help"),
+    ("emoji", "Emoji & Kaomoji", "Pick emoji, kaomoji & symbols (Mod+.)", "emoticon symbol icon"),
+    ("shelf", "Dock Quick Files", "Open Downloads, Screenshots & Shelf", "files folder tray drop"),
+    ("eqpad", "Wibu Pad EQ", "10-band handheld EQ + FFT (Mod+Alt+Q)", "audiophile easyeffects equalizer pad"),
+    ("transition", "Preview Transition", "Test screen wipe effect (Iris/Star/Ring/Blocks)", "shader fx wipe animation"),
+    ("record", "Screen Recorder", "Start or stop wf-recorder capture", "video rec capture"),
+    ("picker", "Color Picker", "Sample pixel #HEX from screen", "hex eyedropper"),
+    ("wallpaper", "Wallpaper Studio", "Switch wallpapers, Wallhaven & themes", "skwd theme background color wallhaven"),
+    ("desktop_edit", "Edit Desktop Widgets", "Arrange Clock, To-Do, Notes & Visualizer", "widgets scrapbook visualizer edit desktop"),
+    ("lyrics", "Toggle Floating Lyrics", "Show or hide synced desktop lyrics", "karaoke music song lrclib"),
+    ("settings", "Settings Studio", "Configure UI, modes, alerts & Look Packs", "config preferences setup"),
+    ("wibuphone", "WibuPhone OS", "Open virtual 2.5D phone (Mod+M)", "pocket phone gimmick gacha snake chat"),
+    ("scenes", "Scenes Wheel", "Pick Coding, Gaming Chill, Overlord, or Chill", "preset scene focus gaming"),
+    ("game_mode", "Toggle Game Mode", "Power + fan boost + DND + Mini HUD", "gaming fps performance"),
+    ("cinema_mode", "Toggle Cinema Mode", "Keep screen awake + DND for video", "anime movie fullscreen"),
+    ("hud", "Toggle Telemetry HUD", "Show or hide CPU/GPU/Watt capsule", "overlay fps temp"),
+    ("caffeine", "Toggle Caffeine", "Keep display awake while working", "awake inhibit sleep"),
+    ("night_light", "Toggle Night Light", "Warm screen via native CRTC Gamma LUT (4000K)", "warm blue light gamma lut"),
+    ("reload_niri", "Reload Niri Config", "Reload ~/.config/niri without logging out", "niri config keybind"),
+    ("restart_audio", "Restart Audio Stack", "Restart PipeWire & WirePlumber", "pipewire easyeffects sound"),
+    ("clear_clipboard", "Clear Unpinned Clips", "Delete unpinned history (keeps pinned)", "wipe cliphist"),
 ];
 
 const KAOMOJI_ENTRIES: &[(&str, &str, &str)] = &[
@@ -431,26 +439,153 @@ pub fn build_omni_items(
         return items;
     }
 
-    // 2. Quick Commands (`>`)
+    // 2. Quick Commands (`>`) including argument-aware live controls
     if let Some(rest) = t.strip_prefix('>') {
         let q = rest.trim().to_ascii_lowercase();
-        return QUICK_COMMANDS
-            .iter()
-            .filter(|(cmd, title, desc, kw)| {
-                q.is_empty()
-                    || cmd.contains(&q)
-                    || title.to_ascii_lowercase().contains(&q)
-                    || desc.to_ascii_lowercase().contains(&q)
-                    || kw.contains(&q)
-            })
-            .map(|(cmd, title, desc, _)| OmniItem {
-                badge: "CMD".into(),
-                title: (*title).to_string(),
-                subtitle: (*desc).to_string(),
-                action: OmniAction::QuickCmd(cmd),
-                swatch: None,
-            })
-            .collect();
+        let mut out: Vec<OmniItem> = Vec::new();
+        let parts: Vec<&str> = q.split_whitespace().collect();
+
+        match parts.as_slice() {
+            ["theme", preset] => {
+                out.push(OmniItem {
+                    badge: "THEME".into(),
+                    title: format!("Switch theme → {preset}"),
+                    subtitle: "Apply preset across desktop, terminal & browser".into(),
+                    action: OmniAction::SetTheme((*preset).into(), None),
+                    swatch: None,
+                });
+            }
+            ["theme", preset, mode] if matches!(*mode, "dark" | "darker" | "light") => {
+                out.push(OmniItem {
+                    badge: "THEME".into(),
+                    title: format!("Switch theme → {preset} ({mode})"),
+                    subtitle: "Apply preset & brightness mode across all apps".into(),
+                    action: OmniAction::SetTheme((*preset).into(), Some((*mode).into())),
+                    swatch: None,
+                });
+            }
+            ["dim", pct_s] => {
+                if let Ok(pct) = pct_s.trim_end_matches('%').parse::<u8>() {
+                    let p = pct.clamp(15, 100);
+                    out.push(OmniItem {
+                        badge: "DIM".into(),
+                        title: format!("External brightness → {p}%"),
+                        subtitle: "Adjust secondary display via native CRTC Gamma LUT".into(),
+                        action: OmniAction::SetDisplayBrightness("external".into(), p),
+                        swatch: None,
+                    });
+                }
+            }
+            ["dim", target, pct_s] => {
+                if let Ok(pct) = pct_s.trim_end_matches('%').parse::<u8>() {
+                    let p = pct.clamp(15, 100);
+                    out.push(OmniItem {
+                        badge: "DIM".into(),
+                        title: format!("{target} brightness → {p}%"),
+                        subtitle: "Adjust target display brightness".into(),
+                        action: OmniAction::SetDisplayBrightness((*target).into(), p),
+                        swatch: None,
+                    });
+                }
+            }
+            ["warm", val] => {
+                let k = if matches!(*val, "off" | "normal" | "6500" | "6500k") {
+                    Some(6500)
+                } else {
+                    val.trim_end_matches('k')
+                        .parse::<u32>()
+                        .ok()
+                        .map(|n| n.clamp(2700, 6500))
+                };
+                if let Some(temp_k) = k {
+                    out.push(OmniItem {
+                        badge: "WARM".into(),
+                        title: if temp_k >= 6500 {
+                            "Color warmth → Normal (6500K)".into()
+                        } else {
+                            format!("Color warmth → {temp_k}K")
+                        },
+                        subtitle: "Native CRTC Gamma LUT warmth across displays".into(),
+                        action: OmniAction::SetDisplayWarmth(temp_k),
+                        swatch: None,
+                    });
+                }
+            }
+            ["shader", sh] if matches!(*sh, "enamel" | "crt" | "sticker" | "minimal") => {
+                out.push(OmniItem {
+                    badge: "FX".into(),
+                    title: format!("Window shader → {sh}"),
+                    subtitle: "Apply Niri GLSL open/close animation preset".into(),
+                    action: OmniAction::SetWindowShader((*sh).into()),
+                    swatch: None,
+                });
+            }
+            ["wall", act] if matches!(*act, "next" | "prev" | "random") => {
+                out.push(OmniItem {
+                    badge: "WALL".into(),
+                    title: format!("Wallpaper: {act}"),
+                    subtitle: "Run 144Hz GPU shader transition".into(),
+                    action: OmniAction::WallpaperStep((*act).into()),
+                    swatch: None,
+                });
+            }
+            ["sync", "boot"] => {
+                out.push(OmniItem {
+                    badge: "BOOT".into(),
+                    title: "Sync theme to Plymouth & Limine".into(),
+                    subtitle: "Runs `wibu-ctl theme sync-boot` via polkit".into(),
+                    action: OmniAction::SyncBoot,
+                    swatch: None,
+                });
+            }
+            ["scene", s]
+                if matches!(
+                    *s,
+                    "coding"
+                        | "code"
+                        | "focus"
+                        | "gaming-chill"
+                        | "gaming-overlord"
+                        | "overlord"
+                        | "gaming"
+                        | "chill"
+                ) =>
+            {
+                let norm = match *s {
+                    "code" | "focus" => "coding",
+                    "gaming" | "overlord" => "gaming-overlord",
+                    other => other,
+                };
+                out.push(OmniItem {
+                    badge: "SCENE".into(),
+                    title: format!("Apply scene: {norm}"),
+                    subtitle: "Pure shell & hardware state (no apps launched)".into(),
+                    action: OmniAction::ApplyScene(norm.into()),
+                    swatch: None,
+                });
+            }
+            _ => {}
+        }
+
+        out.extend(
+            QUICK_COMMANDS
+                .iter()
+                .filter(|(cmd, title, desc, kw)| {
+                    q.is_empty()
+                        || cmd.contains(&q)
+                        || title.to_ascii_lowercase().contains(&q)
+                        || desc.to_ascii_lowercase().contains(&q)
+                        || kw.contains(&q)
+                })
+                .map(|(cmd, title, desc, _)| OmniItem {
+                    badge: "CMD".into(),
+                    title: (*title).to_string(),
+                    subtitle: (*desc).to_string(),
+                    action: OmniAction::QuickCmd(cmd),
+                    swatch: None,
+                }),
+        );
+        return out;
     }
 
     // 3. Open Niri Windows (`w:`)
@@ -676,5 +811,20 @@ mod tests {
 
         let cmds = build_omni_items("> clip", &niri, &[], None);
         assert!(cmds.iter().any(|c| c.action == OmniAction::QuickCmd("clipboard")));
+
+        let thm = build_omni_items("> theme matcha light", &niri, &[], None);
+        assert_eq!(
+            thm[0].action,
+            OmniAction::SetTheme("matcha".into(), Some("light".into()))
+        );
+        let dm = build_omni_items("> dim 60", &niri, &[], None);
+        assert_eq!(
+            dm[0].action,
+            OmniAction::SetDisplayBrightness("external".into(), 60)
+        );
+        let wm = build_omni_items("> warm 4000k", &niri, &[], None);
+        assert_eq!(wm[0].action, OmniAction::SetDisplayWarmth(4000));
+        let sc = build_omni_items("> scene chill", &niri, &[], None);
+        assert_eq!(sc[0].action, OmniAction::ApplyScene("chill".into()));
     }
 }

@@ -92,7 +92,26 @@ pub fn parse_toml_str(raw: &str) -> ShellConfig {
                 let p = val.to_ascii_lowercase();
                 if matches!(
                     p.as_str(),
-                    "matugen" | "vs" | "leoneed" | "mmj" | "vbs" | "wxs" | "nightcord" | "mono" | "custom"
+                    "matugen"
+                        | "vs"
+                        | "leoneed"
+                        | "mmj"
+                        | "vbs"
+                        | "wxs"
+                        | "nightcord"
+                        | "titanium"
+                        | "catppuccin"
+                        | "tokyo"
+                        | "sakura"
+                        | "rose"
+                        | "mono"
+                        | "matcha"
+                        | "nord"
+                        | "espresso"
+                        | "gruvbox"
+                        | "blueprint"
+                        | "sunset"
+                        | "custom"
                 ) {
                     cfg.theme_preset = p;
                 }
@@ -123,10 +142,43 @@ pub fn parse_toml_str(raw: &str) -> ShellConfig {
                     cfg.transition_style = s;
                 }
             }
+            "wallpaper_shader" if !val.is_empty() => {
+                let s = val.to_ascii_lowercase();
+                if matches!(
+                    s.as_str(),
+                    "chromatic-bloom"
+                        | "ink-splash"
+                        | "sand-galaxy"
+                        | "zoom-blur-pull"
+                        | "soft-warp-fade"
+                        | "voronoi-shatter"
+                        | "plasma-flow"
+                        | "sunlit-arcade"
+                        | "crosswarp"
+                        | "random"
+                ) {
+                    cfg.wallpaper_shader = s;
+                }
+            }
+            "wallpaper_duration_ms" => {
+                if let Ok(ms) = val.parse::<u32>() {
+                    cfg.wallpaper_duration_ms = ms.clamp(300, 2400);
+                }
+            }
             "lock_style" if !val.is_empty() => {
                 let s = val.to_ascii_lowercase();
                 if matches!(s.as_str(), "gacha" | "poster") {
                     cfg.lock_style = s;
+                }
+            }
+            "ui_sfx_enabled" => cfg.ui_sfx_enabled = parse_bool(val),
+            "idle_dim_enabled" => cfg.idle_dim_enabled = parse_bool(val),
+            "auto_night_light" => cfg.auto_night_light = parse_bool(val),
+            "reduced_motion" => cfg.reduced_motion = parse_bool(val),
+            "window_shader" if !val.is_empty() => {
+                let s = val.to_ascii_lowercase();
+                if matches!(s.as_str(), "enamel" | "crt" | "sticker" | "minimal") {
+                    cfg.window_shader = s;
                 }
             }
             "battery_low_pct" => {
@@ -208,7 +260,14 @@ theme_preset = \"{}\"\n\
 theme_mode = \"{}\"\n\
 custom_palette = \"{}\"\n\
 transition_style = \"{}\"\n\
-lock_style = \"{}\"\n\n\
+wallpaper_shader = \"{}\"\n\
+wallpaper_duration_ms = {}\n\
+lock_style = \"{}\"\n\
+ui_sfx_enabled = {}\n\
+idle_dim_enabled = {}\n\
+auto_night_light = {}\n\
+reduced_motion = {}\n\
+window_shader = \"{}\"\n\n\
 [alerts]\n\
 battery_low_pct = {}\n\
 thermal_warn_c = {}\n\
@@ -244,7 +303,14 @@ local_dir = \"{}\"\n",
         cfg.theme_mode,
         cfg.custom_palette.join(","),
         cfg.transition_style,
+        cfg.wallpaper_shader,
+        cfg.wallpaper_duration_ms,
         cfg.lock_style,
+        cfg.ui_sfx_enabled,
+        cfg.idle_dim_enabled,
+        cfg.auto_night_light,
+        cfg.reduced_motion,
+        cfg.window_shader,
         cfg.battery_low_pct,
         cfg.thermal_warn_c,
         cfg.bt_connect_toast,
@@ -308,7 +374,14 @@ mod tests {
                 "#2b1a3d".into(),
             ],
             transition_style: "star".into(),
+            wallpaper_shader: "ink-splash".into(),
+            wallpaper_duration_ms: 1100,
             lock_style: "poster".into(),
+            ui_sfx_enabled: false,
+            idle_dim_enabled: false,
+            auto_night_light: true,
+            reduced_motion: true,
+            window_shader: "enamel".into(),
             battery_low_pct: 15,
             thermal_warn_c: 88,
             bt_connect_toast: false,
@@ -334,7 +407,14 @@ mod tests {
         assert_eq!(parsed.theme_mode, "darker");
         assert_eq!(parsed.custom_palette.len(), 5);
         assert_eq!(parsed.transition_style, "star");
+        assert_eq!(parsed.wallpaper_shader, "ink-splash");
+        assert_eq!(parsed.wallpaper_duration_ms, 1100);
         assert_eq!(parsed.lock_style, "poster");
+        assert!(!parsed.ui_sfx_enabled);
+        assert!(!parsed.idle_dim_enabled);
+        assert!(parsed.auto_night_light);
+        assert!(parsed.reduced_motion);
+        assert_eq!(parsed.window_shader, "enamel");
         assert_eq!(parsed.battery_low_pct, 15);
         assert_eq!(parsed.thermal_warn_c, 88);
         assert!(!parsed.bt_connect_toast);

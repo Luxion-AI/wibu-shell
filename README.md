@@ -1,79 +1,195 @@
+<div align="center">
+
 # Wibu-Shell
 
-100% standalone **Rust + Iced (`iced_layershell` / `iced_sessionlock`)** Wayland desktop shell, hardware daemon, PAM lockscreen, and dotfiles manager for **Niri** (`Luxion-AI/wibu-shell`) — styled in an adaptive **SekaiPop Dark-Enamel** wallpaper-driven design system and engineered for minimal RAM usage, native **144 Hz VSync**, and **0% idle GPU overhead** (auto-preferring Intel iGPU on NVIDIA Optimus laptops with zero NVIDIA Vulkan/EGL library maps).
+**Standalone Rust + Iced Wayland desktop shell, hardware daemon, PAM lockscreen, SDDM greeter, and Plymouth boot theme for [Niri](https://github.com/YaLTeR/niri).**
 
-## Highlights
+Styled in an adaptive **SekaiPop Dark-Enamel** design system — built for **144 Hz VSync**, low RAM usage, **0% idle GPU overhead**, and seamless **boot → login → desktop → poweroff** visual continuity.
 
-- **Single Persistent Wayland Shell (`wibu-ui`):** Dynamic `wlr-layer-shell` daemon that keeps only **2 persistent idle surfaces** (Top Bar + Floating Dock / 8 Vulkan `dmabuf`s) and spawns/destroys all 14 overlay panels on demand (`NewLayerShell` / `RemoveWindow`), locked to native display VSync.
-- **Top Bar & 7 Animated Popups:** Live active-app icon pill, scrollable workspaces with Urgent Coral Glow + right-click Workspace Window Manager popup, Now Playing + Audiophile EQ popup, Weather + Forecast popup, Calendar popup, Battery/Power popup, CPU/RAM/Net Resource Monitor popup, Notification History Center, live pulsing `● REC MM:SS` indicator, Caffeine/Night Light/Cinema/Game Mode badges, and mouse-wheel/middle-click/right-click QoL shortcuts.
-- **2.5D ROG Phone 9 Omni-Search Launcher (`Mod+Space`):** Live calculator, unit & currency converter, `#HEX` swatch preview, Smart Jump-to-Window (`w:`), clipboard search (`c:`), quick commands (`>`), kaomoji picker (`:`), web shortcuts (`yt:`, `g:`, `aw:`, `gh:`), and on-demand translator (`tr:`, `tr-en:`, `tr-ja:`).
-- **WibuPhone OS 2.5 Virtual Smartphone (`Mod+M`):** Mirrored right-tilted (`yaw -33°`, bottom-left) 2.5D ROG Phone 9 running an interactive simulated OS inside the 3D screen — Lock Screen + Fingerprint wake, Dynamic Island, pull-down Quick Shade + Flashlight halo, Multitasking Recents, detailed Settings (6 wallpapers, Dark/Light mode, carrier, 3D pose/position, Storage, Battery, 5-tap Dev Mode), plus 10 simulated apps (`WibuChat` NPC messenger, `Telepon` Dialer + USSD + Fake Call, `SekaiGram`, `WibuGacha` 1×/10× + pity, playable `Neon Snake`, `Kamera`, `WibuStore`, `Kalkulator`, and persistent `Catatan`).
-- **Audiophile Now Playing, Pro-Q 3 RTA FFT & Auto-EQ:** Interactive 10-band Catmull-Rom EQ graph with zero-idle PipeWire 2048-pt FFT spectrum wave + peak hold, event-driven **Auto-EQ per Output Device** (auto-switches EasyEffects 8.3.3 presets on IEM/Bluetooth/Speaker change), preamp slider, 6 quick audiophile curves (`Flat`, `Harman`, `V-Shape`, `Vocal`, `Bass+`, `Anime`), searchable preset library, live bypass toggle, seekable diamond timeline, and multi-player MPRIS switcher — preserving active Convolver/Limiter plugins non-destructively.
-- **Compact 4-Tab 2.5D Control Hub (`Mod+A` — `Quick · Audio · Net · Power`):**
-  - `Quick`: Power profile (`Saver` / `Balanced` / `Boost`), TUXEDO Fan mode, Volume/Mic/Brightness/KBD sliders, RGB backlight presets, Night Light (`wlsunset`), Caffeine (`systemd-inhibit`), Airplane Mode, DND, Screenshot & Screen Recorder (`wf-recorder`).
-  - `Audio`: Default output/input switcher, live per-app PipeWire volume mixer, and EasyEffects bypass/preset quick controls.
-  - `Net`: Interactive **Wi-Fi scanner & picker** (saved badges, inline WPA password prompt, disconnect/forget) and **Bluetooth scanner & picker** (12s live discovery, one-tap pair + trust + connect, disconnect/unpair).
-  - `Power`: Live TUXEDO / sysfs telemetry (CPU/GPU temps, fan RPM, charge rate), Charge Guard thresholds, and Fn-Lock.
-- **Clipboard & Scratchpad Studio (`Mod+V`):** `wibud`-supervised Wayland text & image clipboard manager (`cliphist` + `wl-paste`) with cached PNG thumbnails, persistent text & image pins, smart type tags (`URL`/`CODE`/`COLOR`/`IMAGE`), instant Copy + Auto-Paste (`wtype`), and persistent Quick Scratchpad.
-- **Smart Cinema/Game Modes, Telemetry HUD & System Alerts:** Auto-detects fullscreen media/browsers (enables Caffeine + DND and restores on exit) and games (switches power/fan boost + DND + transparent click-through telemetry HUD pill, restoring on exit), plus a 20s Smart Alerts watchdog (low battery, Charge Guard target, sustained CPU thermal, newly connected BT battery %).
-- **Native Wallpaper & Matugen Theme Studio + Live Settings Studio:** Built-in wallpaper gallery (`skwd-helm` + `~/Pictures/Wallpapers` with cached thumbnails), 7 Matugen schemes, 4 contrast presets, live 6-swatch palette preview, Wallpaper-Synced RGB Keyboard toggle, and a 4-tab visual `config.toml` editor (`wibu-ctl ui settings`) with hot-reload and 1-click `wibu-setup capture`.
-- **Native Lockscreen (`wibu-lock`), Polkit Agent, Frozen-Screen Screenshot Picker + OCR, Power Deck & MC Tablet:** Complete Wayland `ext-session-lock-v1` PAM lockscreen, D-Bus Polkit AuthenticationAgent, frozen-screen region picker with Copy/Save/Annotate/OCR/Record + slide-in preview card, 2.5D Power Deck (`XF86PowerOff`), and Pterodactyl Minecraft server console tablet (`Mod+G`).
+[![Rust](https://img.shields.io/badge/Rust-2024_Edition-f74c00?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Wayland](https://img.shields.io/badge/Wayland-Niri-5c85ff?style=flat-square)](https://github.com/YaLTeR/niri)
+[![Iced](https://img.shields.io/badge/UI-Iced_0.14-89b4fa?style=flat-square)](https://github.com/iced-rs/iced)
+[![Themes](https://img.shields.io/badge/Themes-18_Presets_%C3%97_4_Modes-a6e3a1?style=flat-square)](#themes--scenes)
+[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
+
+<br>
+
+<img src="assets/screenshots/sddm-gacha.jpg" alt="Wibu-Shell SDDM Gacha Login Screen" width="92%">
+
+</div>
+
+---
+
+## Visual Showcase
+
+Every screenshot below is captured live from Wibu-Shell running on CachyOS + Niri (`1920×1080 @ 144 Hz`).
+
+### Boot & Login Continuity
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/plymouth-boot.png" alt="Plymouth v2 Boot Splash" width="100%">
+      <br><sub><b>Plymouth v2 Boot Splash</b> — counter-rotating dual gyro rings, dynamic preset chip &amp; 16-segment gauge</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/sddm-poster.jpg" alt="SDDM Calendar Poster Mode" width="100%">
+      <br><sub><b>SDDM Poster Mode</b> — 3-panel triptych lock layout with live calendar &amp; typography parity</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/sddm-theme-wheel.jpg" alt="SDDM Theme Quick Wheel" width="100%">
+      <br><sub><b>SDDM Radial Theme Wheel</b> — live 12-preset picker synced straight from desktop (<code>Alt+T</code>)</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/wheel-atelier.jpg" alt="Desktop 2-Page Theme Wheel Atelier" width="100%">
+      <br><sub><b>Desktop 2-Page Theme Wheel</b> — Page 2 Atelier (<code>Matcha</code>, <code>Nord</code>, <code>Espresso</code>, <code>Gruvbox</code>, <code>Blueprint</code>, <code>Sunset</code>)</sub>
+    </td>
+  </tr>
+</table>
+
+### Desktop Studios, Multi-Monitor & 1-Click Scenes
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/wall-stage.jpg" alt="Wallpaper Stage Carousel" width="100%">
+      <br><sub><b>Wallpaper Stage</b> — per-monitor targeting (<code>ALL · eDP-1</code>) &amp; 144 Hz GPU shader wipes</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/display-studio.jpg" alt="Multi-Display Studio" width="100%">
+      <br><sub><b>Multi-Display Studio</b> — drag-and-drop magnetic snap, CRTC gamma dimming/warmth &amp; auto-hotplug profiles</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/wheel-scenes.jpg" alt="1-Click Scenes Wheel" width="100%">
+      <br><sub><b>Scenes Wheel (<code>Mod+Alt+Y</code>)</b> — switch between <code>CODE</code>, <code>CHILL</code>, <code>OVERLORD</code> &amp; <code>COZY</code> presets (no apps auto-launched)</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/settings-dark.jpg" alt="Settings Studio Dark Mode" width="100%">
+      <br><sub><b>Settings Studio (Dark Enamel)</b> — searchable live <code>config.toml</code> editor with instant hot-reload &amp; Boot Sync badge</sub>
+    </td>
+  </tr>
+</table>
+
+### Adaptive Light / Dark Parity
+
+<p align="center">
+  <img src="assets/screenshots/settings-light.jpg" alt="Settings Studio Light SekaiPop Mode" width="84%">
+  <br><sub><b>Light (SekaiPop) Mode</b> — full token parity across shell surfaces, terminals, keycaps, notifications &amp; SDDM</sub>
+</p>
+
+---
+
+## Core Features
+
+### Persistent Wayland Shell (`wibu-ui`)
+- **Minimal Idle Footprint:** Keeps only **2 persistent `wlr-layer-shell` surfaces** (Top Bar + Floating Dock) and spawns/destroys all overlay panels on demand.
+- **Velocity-Preserving Spring Motion:** Unified `Spring1D` damped harmonic oscillator synced to display VSync (`iced::window::frames()`), plus a global **Reduced Motion** toggle.
+- **Event-Driven Updates:** Subscribes to `$XDG_RUNTIME_DIR/wibud-events.sock` instead of tight polling loops.
+- **Context-Aware Top Bar:** Active app pill, scrollable workspaces with Urgent Coral Glow, live `REC mm:ss` / `GAME` / `CINEMA` / `DND` status pills, and animated popups (Media + EQ, Weather, Calendar, Battery/Power, CPU/RAM/Net monitor, Notification Center with clickable D-Bus action buttons, Tray, Privacy, Updates).
+- **3-Mode Radial Quick-Wheel:** Cycle seamlessly with `Tab` between **Tools** (`Mod+X`), **2-Page Themes** (`Mod+Shift+X`), and **Scenes** (`Mod+Alt+Y`).
+
+### Studios & Productivity
+- **Omni-Search Launcher (`Mod+Space`):** Calculator, unit/currency converter, `#HEX` swatch preview, Jump-to-Window (`w:`), clipboard (`c:`), web shortcuts (`yt:`, `g:`, `aw:`, `gh:`), translator (`tr:`, `tr-en:`, `tr-ja:`), and live commands (`> theme <id> [mode]`, `> dim <pct>`, `> warm <K|off>`, `> shader <preset>`, `> wall next|prev|random`, `> sync boot`, `> scene <id>`).
+- **Multi-Display Studio (`Mod+Shift+D`):** Drag-and-drop magnetic monitor canvas, resolution/refresh/scale/rotation/VRR controls, native **CRTC Gamma LUT** per-monitor dimming & color warmth (including external HDMI displays!), auto-hotplug profiles, and a 15-second auto-revert safety timer.
+- **Wallpaper Stage & Studio (`Mod+Shift+W`):** Per-monitor independent wallpapers (`ALL` or specific output), cached thumbnails, Wallhaven search, Matugen color extraction, and 144 Hz GPU shader transitions.
+- **Live Settings Studio (`Mod+I`):** Searchable 5-tab `config.toml` editor (`UI · Display · Modes · Alerts · System`), Boot Sync indicator, and **Look Pack Export/Import** (`skwd-helm`).
+- **Clipboard & Scratchpad Studio (`Mod+V`):** `cliphist`-backed text/image history with cached PNG thumbnails, persistent pins, type tags, auto-paste (`wtype`), and scratchpad.
+- **Screenshot Picker, OCR & QR:** Frozen-screen region picker with Copy/Save/Annotate (`swappy`), OCR (`tesseract`), local QR scanning, color picker zoom loupe (`Mod+Alt+P`), and `wf-recorder` toggle (`Mod+Alt+R`).
+
+### Control Hub, Audio & Virtual Phone
+- **4-Tab 2.5D Control Hub (`Mod+A`):** `Quick` (power/fan/sliders/night light/caffeine/DND/record), `Audio` (PipeWire output/input + per-app mixer + EasyEffects bypass), `Net` (Wi-Fi & Bluetooth scanners + inline WPA prompt), and `Power` (sysfs/TUXEDO telemetry, Charge Guard, Fn-Lock).
+- **Audiophile EQ & Auto-EQ:** 10-band Catmull-Rom curve, PipeWire 2048-pt FFT spectrum visualizer, 6 curves (`Flat`, `Harman`, `V-Shape`, `Vocal`, `Bass+`, `Anime`), and automatic per-device EasyEffects preset switching.
+- **WibuPhone OS 4.0 (`Mod+M`):** Interactive 2.5D ROG Phone 9 virtual smartphone with real laptop bridge, 9-page settings, Dynamic Island, recents, and built-in mini-apps.
+- **Movable Game HUD & Smart Modes:** Auto-hides top bar on fullscreen games with edge hover peek; auto-applies Gaming/Cinema profiles and displays a movable 6-preset HUD pill.
+- **Extras:** Native Wayland `ext-session-lock-v1` PAM lockscreen (`wibu-lock`), Polkit AuthenticationAgent, 2.5D Power Deck (`XF86PowerOff`), Window Stash Deck (`Mod+Alt+S`), and Pterodactyl MC Console Tablet (`Mod+G`).
+
+---
+
+## Boot-to-Desktop Continuity
+
+```mermaid
+flowchart LR
+    A["Desktop Theme Change<br/>(wibud)"] --> B["/var/lib/wibu-shell/<br/>sddm-sync/theme.json"]
+    B --> C["wibu-boot-sync.path<br/>(systemd watcher)"]
+    C --> D["wibu-sync-boot --fast<br/>(Plymouth + Limine ~1.7s)"]
+    D --> E["wibu-sync-boot --initrd-debounced<br/>(rebuild initramfs)"]
+    E --> F["Plymouth v2 Splash<br/>(dynamic preset chip)"]
+    F --> G["SDDM wibu-sekai<br/>(wibu-sddm-compositor → eDP-1)"]
+    G --> H["Niri + Wibu-Shell<br/>(full dual-monitor session)"]
+```
+
+- **Dual-Monitor SDDM Fix (`packaging/scripts/wibu-sddm-compositor`):** Pins `WLR_DRM_DEVICES` dynamically to the GPU owning a connected internal laptop panel (`eDP-*` / `LVDS-*` / `DSI-*`) and launches `cage -s -m last --` so dual-monitor setups never split the login screen in half. Gracefully falls back to all DRM cards if no internal panel is connected.
+- **Password-Free Automatic Boot Sync:** Systemd path unit (`packaging/systemd/wibu-boot-sync.path`) watches theme updates and refreshes Plymouth v2 colors, Limine branding, and initramfs automatically (with boot-time catch-up if you reboot right after switching themes).
+
+---
+
+## Themes & Scenes
+
+- **18 Theme Presets** (live-synced across desktop, terminals `alacritty`/`fish`, SDDM, and Plymouth boot splash):
+  - **Page 1 — Classics (12):** `vs`, `leoneed`, `mmj`, `vbs`, `wxs`, `nightcord`, `titanium`, `catppuccin`, `tokyo`, `sakura`, `rose`, `mono`
+  - **Page 2 — Atelier (6):** `matcha`, `nord`, `espresso`, `gruvbox`, `blueprint`, `sunset`
+- **4 Contrast Modes:** `dark` (Enamel), `darker` (AMOLED), `light` (SekaiPop), and `mono`
+- **4 Scene Presets** (`Mod+Alt+Y` or `wibu-ctl scene <id>`, applies theme/power/shader/layout tweaks without launching apps):
+  - `coding` (`CODE`) · `gaming-chill` (`CHILL`) · `gaming-overlord` (`OVERLORD`) · `chill` (`COZY`)
+
+---
 
 ## Architecture & Crates
 
-| Crate / Binary | Role |
+| Crate / Binary | Responsibility |
 | :--- | :--- |
-| `crates/proto` (`wibu-proto`) | Shared Unix-socket JSON-RPC protocol (`$XDG_RUNTIME_DIR/wibu-shell.sock`, `wibu-ui.sock`) |
-| `crates/daemon` (`wibud`) | Async core daemon: `$NIRI_SOCKET` EventStream (with runtime socket auto-discovery), `org.freedesktop.Notifications`, Polkit AuthenticationAgent, System D-Bus (`tccd`, `PowerProfiles`, `login1`), EasyEffects 8.3.3 & PipeWire mixer, `cliphist` supervisor, `nmcli`/`bluetoothctl`, Smart Cinema/Game Modes, Alerts watchdog, Matugen theme sync |
-| `crates/ctl` (`wibu-ctl`) | Sub-millisecond synchronous CLI client for Niri keybinds and IPC (`ui`, `osd`, `audio`, `sys`, `mode`, `clip`, `theme`, `niri`, `laptop`, `notify`, `screenshot`, `pick-color`, `record`, `lock`, `wallpaper`) |
-| `crates/ui` (`wibu-ui`) | Standalone persistent Wayland UI (`iced` + `iced_layershell` + `tiny-skia` + `cosmic-text`) |
-| `crates/lock` (`wibu-lock`) | Standalone Wayland `ext-session-lock-v1` PAM lockscreen (`iced_sessionlock`) |
-| `crates/setup` (`wibu-setup`) | Diagnostics (`doctor`), Niri autostart helper (`install`), dotfile sync (`sync`), reverse capture (`capture`), and self-updater (`update`) |
-| `dotfiles/` | Versioned desktop dotfiles (`niri`, `alacritty`, `btop`, `yazi`, `skwd-wall-v2`, `wibu-shell`) using `{{HOME}}` templating |
+| `crates/proto` (`wibu-proto`) | Shared IPC types and Unix-socket JSON-RPC protocol (`wibu-shell.sock`, `wibu-ui.sock`) |
+| `crates/daemon` (`wibud`) | Async core daemon: Niri EventStream, D-Bus notifications (with action buttons), Polkit agent, PipeWire/EasyEffects, CRTC gamma LUT, display profiles, scenes, SFX, event broadcast socket, `cliphist`, `nmcli`/`bluetoothctl`, theme sync & boot sync trigger |
+| `crates/ctl` (`wibu-ctl`) | Fast synchronous CLI for Niri keybinds, IPC toggles, scenes, display dimming/warmth, themes & screenshots |
+| `crates/ui` (`wibu-ui`) | Persistent Wayland UI (`iced 0.14` + `iced_layershell` + `tiny-skia` + `cosmic-text`) with modular `daemon_ui/` and `sticker_ui/` architecture |
+| `crates/lock` (`wibu-lock`) | Standalone Wayland `ext-session-lock-v1` PAM + fingerprint lockscreen (`iced_sessionlock`) |
+| `crates/setup` (`wibu-setup`) | Diagnostics (`doctor`), dotfile sync (`sync`), reverse capture (`capture`), and GitHub self-updater (`update`) |
+| `packaging/` | Arch `PKGBUILD`, user & system systemd units, SDDM `wibu-sekai` theme + `10-wayland.conf`, Plymouth v2 theme, and `wibu-sync-boot` / `wibu-sddm-compositor` scripts |
+| `dotfiles/` | Versioned configs (`niri`, `alacritty`, `btop`, `yazi`, `skwd-wall-v2`, `wibu-shell`) with `{{HOME}}` templating |
+
+---
 
 ## Prerequisites
 
-### 1. Build & Core Runtime Dependencies
-
-**Arch Linux / CachyOS:**
+**Arch Linux / CachyOS (Build + Core Runtime):**
 
 ```sh
 sudo pacman -S --needed base-devel git rust pkgconf pam wayland libxkbcommon pipewire \
   niri dbus polkit wl-clipboard grim slurp wireplumber
 ```
 
-**Optional Feature Packages (Recommended for full experience):**
+**Optional Feature Packages (Recommended):**
 
 ```sh
 sudo pacman -S --needed cliphist wtype matugen easyeffects playerctl ffmpeg \
-  wf-recorder wlsunset tesseract swappy networkmanager bluez-utils
+  wf-recorder tesseract swappy networkmanager bluez-utils
 ```
 
-- **Animated wallpapers (optional):** `skwd-wall-v2` (from AUR/GitHub; if absent, `wibu-ctl wallpaper` automatically falls back to Wibu-Shell's built-in Native Wallpaper & Matugen Studio).
-- **TUXEDO / Clevo laptop hardware controls (optional):** `tuxedo-control-center-bin` (`tccd`) or `power-profiles-daemon` for generic laptops.
-- **UI Fonts (Recommended):** `Google Sans Flex` (UI typography) and `Material Symbols Rounded` (vector icons — e.g. `ttf-material-symbols-variable-git` on AUR). `wibu-setup doctor` verifies both via `fc-list`.
+- **Animated wallpapers (optional):** `skwd-wall-v2` (if absent, Wibu-Shell falls back to its built-in Wallpaper Stage & Studio).
+- **Fonts (recommended):** `Google Sans Flex` and `Material Symbols Rounded` (`ttf-material-symbols-variable-git` on AUR). Run `wibu-setup doctor` to verify.
+- **Fedora / Debian-Ubuntu:**
+  ```sh
+  # Fedora
+  sudo dnf install git cargo gcc pkgconf-pkg-config pam-devel wayland-devel libxkbcommon-devel pipewire-devel niri grim slurp wl-clipboard
+  # Debian / Ubuntu
+  sudo apt install git cargo build-essential pkg-config libpam0g-dev libwayland-dev libxkbcommon-dev libpipewire-0.3-dev grim slurp wl-clipboard
+  ```
 
-**Fedora:**
-```sh
-sudo dnf install git cargo gcc pkgconf-pkg-config pam-devel wayland-devel libxkbcommon-devel pipewire-devel niri grim slurp wl-clipboard
-```
-
-**Debian / Ubuntu:**
-```sh
-sudo apt install git cargo build-essential pkg-config libpam0g-dev libwayland-dev libxkbcommon-dev libpipewire-0.3-dev grim slurp wl-clipboard
-```
+---
 
 ## Installation
 
 ### Option 1: One-Line Installer (Recommended)
 
-Clones `~/Projects/wibu-shell`, checks build dependencies, compiles all 5 release binaries (`wibud`, `wibu-ctl`, `wibu-ui`, `wibu-lock`, `wibu-setup`), installs atomically to `~/.local/bin`, installs user systemd services & webapp icons, enables/restarts `wibud.service` & `wibu-ui.service`, and runs `wibu-setup doctor`:
-
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Luxion-AI/wibu-shell/main/install.sh | bash
 ```
 
-### Option 2: Install from Local Clone
+### Option 2: From Local Clone
 
 ```sh
 git clone https://github.com/Luxion-AI/wibu-shell ~/Projects/wibu-shell
@@ -81,95 +197,103 @@ cd ~/Projects/wibu-shell
 ./install.sh
 ```
 
-Useful installer flags & environment overrides:
+Useful installer flags:
 
 ```sh
-./install.sh --help              # show all installer options
-./install.sh --sync              # install binaries + deploy repo dotfiles to ~/.config/*
-./install.sh --prefix /usr/local/bin   # custom binary install directory (or WIBU_BIN_DIR=...)
-./install.sh --no-systemd        # install files without touching systemctl --user
-./install.sh --skip-build        # reinstall existing target/release/* binaries without rebuilding
+./install.sh --help                     # show all options
+./install.sh --sync                     # also deploy repo dotfiles to ~/.config/* (runs niri validate)
+./install.sh --prefix /usr/local/bin    # custom binary directory (or WIBU_BIN_DIR=...)
+./install.sh --no-systemd               # skip systemctl --user enable/restart
+./install.sh --skip-build               # reuse existing target/release/* binaries
 ```
 
-> **PATH Note:** Make sure `~/.local/bin` is in your `$PATH` so Niri keybinds (`spawn "wibu-ctl" ...`) can locate the binaries:
+> **PATH Tip:** Ensure `~/.local/bin` is on your `$PATH`:
 > - **Fish:** `fish_add_path ~/.local/bin`
 > - **Bash / Zsh:** `export PATH="$HOME/.local/bin:$PATH"`
 
-### Option 3: Arch / CachyOS Native Package (`PKGBUILD`)
+### Option 3: Arch / CachyOS Package (`PKGBUILD`)
 
 ```sh
-git clone https://github.com/Luxion-AI/wibu-shell ~/Projects/wibu-shell
 cd ~/Projects/wibu-shell/packaging/arch
 makepkg -si
 systemctl --user enable --now wibud.service wibu-ui.service
 ```
 
-## Post-Install, Dotfiles & Self-Update Workflow
+---
 
-`install.sh` intentionally does **not** overwrite your existing `~/.config/niri/*` unless you pass `--sync` or run `wibu-setup sync`. Preview changes first (especially `dotfiles/niri/cfg/display.kdl` if your monitor is not `eDP-1` 1920×1080@144Hz):
+## Dotfiles, Updates & VM Testing
+
+`install.sh` never overwrites your existing `~/.config/niri/*` unless you pass `--sync` or run `wibu-setup sync`. Always preview first:
 
 ```sh
-wibu-setup doctor                # verify binaries, Wayland tools, fonts, services & PATH
-wibu-setup sync --dry-run        # preview dotfiles changes before applying
-wibu-setup sync                  # deploy dotfiles (backs up originals + runs `niri validate` with rollback)
-wibu-setup capture               # pull local edits from ~/.config/* back into dotfiles/
-wibu-setup update --sync         # git pull, rebuild all binaries, restart services & sync dotfiles
+wibu-setup doctor            # check binaries, tools, fonts, services & PATH
+wibu-setup sync --dry-run    # preview dotfile changes
+wibu-setup sync              # deploy dotfiles (backups + `niri validate` rollback guard)
+wibu-setup capture           # pull edits from ~/.config/* back into dotfiles/
+wibu-setup update --sync     # pull latest Luxion-AI/wibu-shell, rebuild, restart & sync
 ```
+
+> **Safe Testing in a VM (KVM / QEMU):**
+> Install `sudo pacman -S --needed qemu-desktop libvirt virt-manager edk2-ovmf`, enable `libvirtd.service`, add yourself to `libvirt`, enable **UEFI (OVMF)** + **Virtio 3D**, and take a `clean-base` snapshot after installing Arch/CachyOS. Test fresh installs via `install.sh --sync` and auto-updates via `git reset --hard HEAD~1 && wibu-setup update --sync`.
+
+---
 
 ## Default Keybinds (Niri)
 
 | Keybind | Action |
 | :--- | :--- |
-| `Mod+Space` | 2.5D ROG Phone 9 Omni-Search Launcher |
+| `Mod+Space` | 2.5D Omni-Search Launcher |
 | `Mod+A` / `Mod+Shift+C` | 4-Tab 2.5D Control Hub (`Quick · Audio · Net · Power`) |
-| `Mod+M` | WibuPhone OS 2.5 Virtual Smartphone |
-| `Mod+V` | Clipboard & Scratchpad Studio (`Mod+Shift+V` toggles floating/tiling) |
+| `Mod+M` | WibuPhone OS 4.0 Virtual Smartphone |
+| `Mod+X` | Radial Quick-Wheel (`Tools` mode; `Tab` cycles `Themes` / `Scenes`) |
+| `Mod+Shift+X` | Radial Theme Wheel (18 presets, 2 pages) |
+| `Mod+Alt+Y` | Scenes Wheel (`CODE` / `CHILL` / `OVERLORD` / `COZY`) |
+| `Mod+I` | Live Settings Studio |
+| `Mod+Shift+D` | Visual Multi-Display Studio |
+| `Mod+Shift+W` | Wallpaper Stage Carousel (`Mod+Ctrl+W`: random, `Mod+Alt+Left/Right`: prev/next) |
+| `Mod+V` | Clipboard & Scratchpad Studio |
+| `Mod+Alt+S` | Window Stash Deck |
+| `Mod+Alt+Q` | 2.5D Handheld EQ Pad |
+| `Mod+Alt+H` | Toggle Movable Game HUD Pill |
+| `Mod+Shift+Escape` | System Monitor & Task Manager |
+| `Mod+N` | Notifications & DND Center |
+| `Mod+P` | Frozen-Screen Region Screenshot Picker |
+| `Mod+Shift+T` / `Mod+Shift+Q` | Screenshot OCR / Local QR Scanner |
+| `Mod+Alt+P` / `Mod+Alt+R` | Color Picker (Zoom Loupe) / Screen Recorder (`wf-recorder`) |
+| `Mod+Shift+L` | Lock Screen (`wibu-lock`) |
 | `Mod+G` | Minecraft Pterodactyl Console Tablet |
-| `Mod+Shift+W` | Wallpaper Selector (`skwd-wall-v2` or native Wallpaper & Matugen Studio) |
-| `Mod+P` / `Print` | Frozen-Screen Region Screenshot Picker (`Shift+Print`: fullscreen) |
-| `Mod+Shift+T` | Region Screenshot OCR (copy extracted text) |
-| `Mod+Alt+P` | Native Wayland Color Picker (`#HEX` to clipboard) |
-| `Mod+Alt+R` | Toggle Region Screen Recorder (`wf-recorder`) |
-| `Mod+Shift+L` | Native Wayland PAM Lock Screen (`wibu-lock`) |
-| `XF86PowerOff` / `Mod+Shift+P` | 2.5D Power Deck (Lock / Sleep / Reboot / Shutdown / Logout) |
+| `Mod+Slash` / `Mod+Alt+Slash` | Keybind Cheatsheet / Visual Keybind Map |
 | `Mod+Alt+B` / `Mod+Alt+D` | Toggle Top Bar / Floating Dock |
-| `XF86Audio*` / `XF86MonBrightness*` | Hardware Volume / Mic / Brightness with Native Animated OSD |
+| `XF86PowerOff` / `Mod+Shift+P` | 2.5D Power Deck |
 
-## CLI Reference (`wibu-ctl`)
+---
+
+## CLI Quick Reference (`wibu-ctl`)
 
 ```sh
-wibu-ctl ping                                # check wibud health & uptime
-wibu-ctl config get                          # inspect live ShellConfig JSON
-wibu-ctl ui launcher                         # toggle 2.5D Omni-Search Launcher
-wibu-ctl ui pocket [home|settings|snake|...] # toggle WibuPhone OS 2.5 (or jump straight to an app)
-wibu-ctl ui panel [quick|audio|net|power]    # toggle Control Hub (optionally on a specific tab)
-wibu-ctl ui clipboard                        # toggle Clipboard & Scratchpad Studio
-wibu-ctl ui wallpapers                       # toggle Native Wallpaper & Matugen Theme Studio
-wibu-ctl ui settings                         # toggle Live Settings Studio
-wibu-ctl ui powermenu                        # toggle 2.5D Power Deck
-wibu-ctl ui screenshot                       # open Frozen-Screen Region Picker
-wibu-ctl ui mc                               # toggle MC Pterodactyl Tablet
-wibu-ctl ui bar-media [eq|presets]           # toggle Top Bar Media/EQ popup
-wibu-ctl ui close [panel]                    # close all overlays or a specific panel
-wibu-ctl mode status | game on | cinema on | hud on
-wibu-ctl audio status | bypass off | preset "<name>"
-wibu-ctl sys status | wifi-scan | wifi-connect <ssid> [pw] | bt-scan on | night-light 4200 | caffeine on
-wibu-ctl theme palette | sync | apply <wallpaper-path>
-wibu-ctl clip list | clear
-wibu-ctl niri status | focus-ws <id> | focus-win <id> | close-win <id>
-wibu-ctl notify "Title" "Body"               # send desktop notification toast
-wibu-lock                                    # lock session immediately
+wibu-ctl ping                                                # daemon health & uptime
+wibu-ctl ui launcher | panel [quick|audio|net|power]         # toggle launcher or Control Hub
+wibu-ctl ui pocket [sub] | settings [display] | monitor      # virtual phone, settings, sysmon
+wibu-ctl ui wheel | theme-wheel | scenes-wheel | wall-strip  # radial wheels & wallpaper stage
+wibu-ctl scene <coding|gaming-chill|gaming-overlord|chill>   # apply 1-click scene preset
+wibu-ctl theme preset <id> [dark|darker|light] | sync-boot   # switch theme or trigger boot sync
+wibu-ctl display status                                      # inspect connected displays
+wibu-ctl display brightness external 70                      # adjust external screen gamma dim
+wibu-ctl display warmth external 4200                        # adjust external color temperature
+wibu-ctl mode status | game on | cinema on | hud on          # smart modes & Game HUD pill
+wibu-ctl audio status | bypass off | preset "<name>"         # PipeWire & EasyEffects control
+wibu-ctl sys wifi-scan | bt-scan on | caffeine on            # network & power shortcuts
+wibu-ctl notify "Title" "Body"                               # send toast notification
+wibu-ctl sfx <tick|select|wallpaper|shutter|chime|lock|unlock>
 ```
 
-## Credits & Inspirations
+---
 
-Wibu-Shell owes its visual direction, workflow ideas, and wallpaper/theming integration to these awesome open-source projects:
+## Credits & License
 
-- **[SekaiPop](https://github.com/Blapples/SekaiPop)** by **Blapples** *(GPL-3.0)* — the original desktop shell UI/UX inspiration (Dark-Enamel & halftone SekaiPlate visual language, OSD, and Material You / Matugen workflow).
-- **[skwd-wall](https://github.com/liixini/skwd-wall)** by **liixini** *(MIT)* — animated Wayland wallpaper selector & daemon driving Matugen `externalMatugenCommand` palette updates.
-- **[iced](https://github.com/iced-rs/iced)** & **[iced_layershell](https://github.com/waycrate/exwlshelleventloop)** — Rust GUI, Wayland layer-shell, and session-lock integration.
-- **[Niri](https://github.com/YaLTeR/niri)** — scrollable-tiling Wayland compositor & clean JSON IPC.
+- **[SekaiPop](https://github.com/Blapples/SekaiPop)** by **Blapples** *(GPL-3.0)* — original desktop shell inspiration (Dark-Enamel & halftone SekaiPlate design language).
+- **[skwd-wall](https://github.com/liixini/skwd-wall)** by **liixini** *(MIT)* — animated Wayland wallpaper daemon & theme bridge.
+- **[iced](https://github.com/iced-rs/iced)** & **[iced_layershell](https://github.com/waycrate/exwlshelleventloop)** — Rust GUI, Wayland layer-shell & session-lock stack.
+- **[Niri](https://github.com/YaLTeR/niri)** — scrollable-tiling Wayland compositor & JSON IPC.
 
-## License
-
-GPL-3.0-or-later
+Licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE).

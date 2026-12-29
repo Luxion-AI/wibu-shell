@@ -1,5 +1,5 @@
     window-rule {
-        geometry-corner-radius 12 // Set every window radius to 12
+        geometry-corner-radius 16 // Cohesive rounded enamel corners
         clip-to-geometry true
     }
 
@@ -27,6 +27,33 @@
     window-rule {
         match app-id=r#"^steam_app_\d+$"#
         open-fullscreen true
+    }
+
+    // Subtle dimming for unfocused windows (excludes games, MPV & fullscreen)
+    window-rule {
+        match is-focused=false
+        exclude app-id=r#"^(steam_app_\d+|gamescope|mpv|[Ss]ilver[Pp]alace.*|[Ww]uthering.*)$"#
+        exclude is-window-cast-target=true
+        opacity 0.96
+    }
+
+    // Picture-in-Picture floating rounded card in bottom-right corner
+    window-rule {
+        match app-id="firefox" title=r#"^Picture-in-Picture$"#
+        open-floating true
+        default-floating-position x=20 y=20 relative-to="bottom-right"
+        geometry-corner-radius 18
+        clip-to-geometry true
+    }
+
+    // MPV clean rounded playback with blur off for zero GPU waste
+    window-rule {
+        match app-id="mpv"
+        geometry-corner-radius 18
+        clip-to-geometry true
+        background-effect {
+            blur false
+        }
     }
 
     layer-rule {

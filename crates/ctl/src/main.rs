@@ -3,7 +3,76 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use wibu_proto::{Request, Response, daemon_socket_path};
+use wibu_proto::{
+    AppEntry, AudioSnapshot, ClipboardSnapshot, DisplayManagerSnapshot, LaptopStatus,
+    LyricsSnapshot, NiriOutputInfo, NiriSnapshot, NotificationSnapshot, PolkitPromptInfo,
+    PrivacySnapshot, Request, Response, ShellConfig, SmartModeSnapshot, SysMonitorSnapshot,
+    SystemControlSnapshot, ThemePalette, TrayMenuEntry, TraySnapshot, UpdatesSnapshot,
+    WallhavenSearchResult, WallpaperStudioSnapshot, daemon_socket_path,
+};
+
+/// Parses `wibud` JSON directly into concrete structs to avoid `#[serde(tag = "status")]`
+/// Content-buffering failures when `serde_json/arbitrary_precision` is enabled transitively.
+fn parse_response(raw: &str) -> Result<Response> {
+    let val: serde_json::Value = serde_json::from_str(raw)?;
+    let status = val
+        .get("status")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("missing status field in daemon response"))?;
+    let get_field = |k: &str| -> Result<serde_json::Value> {
+        val.get(k)
+            .cloned()
+            .ok_or_else(|| anyhow!("missing field `{k}` for status `{status}`"))
+    };
+    Ok(match status {
+        "pong" => Response::Pong {
+            version: serde_json::from_value(get_field("version")?)?,
+            uptime_secs: serde_json::from_value(get_field("uptime_secs")?)?,
+        },
+        "niri_snapshot" => Response::NiriSnapshot(serde_json::from_str::<NiriSnapshot>(raw)?),
+        "niri_outputs" => Response::NiriOutputs {
+            outputs: serde_json::from_value::<Vec<NiriOutputInfo>>(get_field("outputs")?)?,
+        },
+        "display_state" => {
+            Response::DisplayState(serde_json::from_str::<DisplayManagerSnapshot>(raw)?)
+        }
+        "sys_monitor" => Response::SysMonitor(serde_json::from_str::<SysMonitorSnapshot>(raw)?),
+        "laptop_status" => Response::LaptopStatus(serde_json::from_str::<LaptopStatus>(raw)?),
+        "audio_status" => Response::AudioStatus(serde_json::from_str::<AudioSnapshot>(raw)?),
+        "sys_control_status" => {
+            Response::SysControlStatus(serde_json::from_str::<SystemControlSnapshot>(raw)?)
+        }
+        "theme_palette" => Response::ThemePalette(serde_json::from_str::<ThemePalette>(raw)?),
+        "launcher_apps" => Response::LauncherApps {
+            apps: serde_json::from_value::<Vec<AppEntry>>(get_field("apps")?)?,
+        },
+        "clipboard" => Response::Clipboard(serde_json::from_str::<ClipboardSnapshot>(raw)?),
+        "smart_mode" => Response::SmartMode(serde_json::from_str::<SmartModeSnapshot>(raw)?),
+        "wallpapers" => Response::Wallpapers(serde_json::from_str::<WallpaperStudioSnapshot>(raw)?),
+        "config" => Response::Config(serde_json::from_str::<ShellConfig>(raw)?),
+        "notifications" => Response::Notifications(serde_json::from_str::<NotificationSnapshot>(raw)?),
+        "polkit_status" => Response::PolkitStatus {
+            prompt: serde_json::from_value::<Option<PolkitPromptInfo>>(get_field("prompt")?)?,
+        },
+        "tray" => Response::Tray(serde_json::from_str::<TraySnapshot>(raw)?),
+        "tray_menu" => Response::TrayMenu {
+            service: serde_json::from_value(get_field("service")?)?,
+            menu_path: serde_json::from_value(get_field("menu_path")?)?,
+            entries: serde_json::from_value::<Vec<TrayMenuEntry>>(get_field("entries")?)?,
+        },
+        "privacy" => Response::Privacy(serde_json::from_str::<PrivacySnapshot>(raw)?),
+        "updates" => Response::Updates(serde_json::from_str::<UpdatesSnapshot>(raw)?),
+        "lyrics" => Response::Lyrics(serde_json::from_str::<LyricsSnapshot>(raw)?),
+        "wallhaven" => Response::Wallhaven(serde_json::from_str::<WallhavenSearchResult>(raw)?),
+        "ok" => Response::Ok {
+            message: serde_json::from_value(get_field("message")?)?,
+        },
+        "error" => Response::Error {
+            message: serde_json::from_value(get_field("message")?)?,
+        },
+        other => return Err(anyhow!("unknown daemon response status: {other}")),
+    })
+}
 
 fn send_request(req: &Request) -> Result<Response> {
     let sock = daemon_socket_path();
@@ -15,8 +84,7 @@ fn send_request(req: &Request) -> Result<Response> {
     let mut reply = String::new();
     let mut reader = BufReader::new(stream);
     reader.read_line(&mut reply)?;
-    let resp: Response = serde_json::from_str(reply.trim())?;
-    Ok(resp)
+    parse_response(reply.trim())
 }
 
 fn try_toast(app: &str, summary: &str, body: &str) {
@@ -128,7 +196,13 @@ fn run_osd_step(kind: &str) -> Result<i32> {
                 Response::LaptopStatus(st) => st.backlight.percent.clamp(0, 100) as i32,
                 _ => 50,
             };
-            let delta = if kind == "brightness-up" { 5 } else { -5 };
+            let delta = if kind == "brightness-up" {
+                if cur < 10 { 1 } else { 5 }
+            } else if cur <= 10 {
+                -1
+            } else {
+                -5
+            };
             let next = (cur + delta).clamp(1, 100) as u8;
             let _ = send_request(&Request::LaptopSetBrightness { percent: next });
             show_osd("Brightness", Some(next));
@@ -199,50 +273,23 @@ fn run_theme_apply(src: &str) -> Result<i32> {
         src_path
     };
 
-    let (scheme, contrast) = match send_request(&Request::ConfigGet) {
+    let (preset, scheme, contrast) = match send_request(&Request::ConfigGet) {
         Ok(Response::Config(c)) => (
+            c.theme_preset,
             c.matugen_scheme,
             format!("{:.2}", c.matugen_contrast.clamp(-1.0, 1.0)),
         ),
-        _ => ("scheme-tonal-spot".to_string(), "0.00".to_string()),
+        _ => (
+            "matugen".to_string(),
+            "scheme-tonal-spot".to_string(),
+            "0.00".to_string(),
+        ),
     };
-    let out = Command::new("matugen")
-        .args([
-            "image",
-            &img_path.to_string_lossy(),
-            "--mode",
-            "dark",
-            "--type",
-            &scheme,
-            "--contrast",
-            &contrast,
-            "--source-color-index",
-            "0",
-            "--json",
-            "hex",
-        ])
-        .output()
-        .context("running matugen")?;
-    if !out.status.success() || out.stdout.is_empty() {
-        return Err(anyhow!("matugen failed generating palette"));
-    }
-    let target = matugen_dir.join("colors.json");
-    let tmp = matugen_dir.join(format!("colors.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, &out.stdout)?;
-    std::fs::rename(&tmp, &target)?;
-
-    // Also run user's ~/.config/matugen/config.toml if present (keeps GTK/etc. synced)
-    let user_matugen = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"))
-        .join("matugen/config.toml");
-    if user_matugen.is_file() {
-        let _ = Command::new("matugen")
+    if preset.eq_ignore_ascii_case("matugen") {
+        let out = Command::new("matugen")
             .args([
                 "image",
                 &img_path.to_string_lossy(),
-                "--config",
-                &user_matugen.to_string_lossy(),
                 "--mode",
                 "dark",
                 "--type",
@@ -251,13 +298,59 @@ fn run_theme_apply(src: &str) -> Result<i32> {
                 &contrast,
                 "--source-color-index",
                 "0",
-                "--quiet",
+                "--json",
+                "hex",
             ])
-            .status();
+            .output()
+            .context("running matugen")?;
+        if !out.status.success() || out.stdout.is_empty() {
+            return Err(anyhow!("matugen failed generating palette"));
+        }
+        let target = matugen_dir.join("colors.json");
+        let tmp = matugen_dir.join(format!("colors.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, &out.stdout)?;
+        std::fs::rename(&tmp, &target)?;
+
+        // Also run user's ~/.config/matugen/config.toml if present (keeps GTK/etc. synced)
+        let user_matugen = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+            })
+            .join("matugen/config.toml");
+        if user_matugen.is_file() {
+            let _ = Command::new("matugen")
+                .args([
+                    "image",
+                    &img_path.to_string_lossy(),
+                    "--config",
+                    &user_matugen.to_string_lossy(),
+                    "--mode",
+                    "dark",
+                    "--type",
+                    &scheme,
+                    "--contrast",
+                    &contrast,
+                    "--source-color-index",
+                    "0",
+                    "--quiet",
+                ])
+                .status();
+        }
     }
 
     let _ = send_request(&Request::ThemeSync);
-    println!("{}", target.display());
+    // Notify live wibu-ui to crossfade palette & frame the wallpaper swap with Cinema Banner
+    let label = std::path::Path::new(src)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Wallpaper".into());
+    let _ = send_request(&Request::UiShow {
+        panel: "wall-cine".into(),
+        title: Some(label),
+        value: None,
+    });
+    println!("{}", matugen_dir.join("colors.json").display());
     Ok(0)
 }
 
@@ -370,7 +463,7 @@ fn usage() -> i32 {
            config get\n\
            niri status | focus-ws <id> | focus-win <id> | close-win <id>\n\
            laptop status | set-mode <mode> | set-fan <fan> | set-kbd <b r g bl> |\n\
-                  set-fn-lock <bool> | set-charge <start> <end> | set-brightness <pct> |\n\
+                  set-fn-lock <bool> | set-charge <start> <end> | set-rapl <pl1> <pl2> | set-brightness <pct> |\n\
                   set-webcam <bool>\n\
            audio status | bypass <bool> | preset <name> | recognize\n\
            sys status | wifi-scan | wifi-connect <ssid> [password] | bt-scan <bool> |\n\
@@ -382,10 +475,12 @@ fn usage() -> i32 {
            lyrics <artist> <title>\n\
            wallhaven <query> [toplist|hot|random]\n\
            clip list | clear\n\
-           theme palette | sync | apply <wallpaper-path> | preset <id> [dark|darker|light] | mode <dark|darker|light>\n\
+           theme palette | sync | sync-boot | apply <wallpaper-path> | preset <id> [dark|darker|light] | mode <dark|darker|light>\n\
            launcher list | launch <id>\n\
            notify [app] <summary> [body] | notify-list | notify-clear | dnd <on|off>\n\
            osd brightness-up | brightness-down | volume-up | volume-down | volume-mute | mic-mute\n\
+           sfx <tick|select|wallpaper|shutter|chime|lock|unlock>\n\
+           display [status | brightness <name|external> <pct|+n|-n> | warmth <name|external> <kelvin|off>]\n\
            polkit-demo | polkit-cancel | screenshot [--fullscreen|--save|--annotate|--ocr|--qr|--lens|--record]\n\
            pick-color | record | lock | wallpaper\n\
            ui launcher | panel [quick|audio|net|power] | pocket [sub] | clipboard |\n\
@@ -394,7 +489,8 @@ fn usage() -> i32 {
               mc | dock | dock-clipboard | dock-timer | dock-files | dock-shelf |\n\
               bar | bar-media [eq|presets|lyrics] | bar-weather | bar-calendar | bar-battery |\n\
               bar-resources | bar-notifications | bar-workspaces | bar-tray |\n\
-              bar-privacy | bar-updates | powermenu | wheel | stash |\n\
+              bar-privacy | bar-updates | powermenu | wheel | theme-wheel | scenes-wheel | stash |\n\
+              scene <coding|gaming-chill|gaming-overlord|chill> |\n\
               screenshot | osd <title> [value] | close [panel]"
     );
     2
@@ -418,29 +514,281 @@ fn run() -> Result<i32> {
         ["screenshot", "--record"] => return run_screenshot(Some("record")),
         ["osd", kind] => return run_osd_step(kind),
         ["theme", "apply", path] => return run_theme_apply(path),
+        ["theme", "sync-boot"] => {
+            let st = Command::new("pkexec")
+                .arg("/usr/local/bin/wibu-sync-boot")
+                .status();
+            return match st {
+                Ok(s) if s.success() => {
+                    if let Ok(Response::Config(c)) = send_request(&Request::ConfigGet) {
+                        let cache = std::env::var_os("XDG_CACHE_HOME")
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| {
+                                PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                                    .join(".cache")
+                            })
+                            .join("wibu-shell/boot-synced.tag");
+                        if let Some(parent) = cache.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let _ = std::fs::write(cache, format!("{}:{}\n", c.theme_preset, c.theme_mode));
+                    }
+                    Ok(0)
+                }
+                Ok(s) => Ok(s.code().unwrap_or(1)),
+                Err(e) => {
+                    eprintln!("wibu-ctl: failed to run wibu-sync-boot: {e}");
+                    Ok(1)
+                }
+            };
+        }
+        ["sfx", event] => {
+            let _ = send_request(&Request::PlaySfx {
+                event: (*event).into(),
+            });
+            return Ok(0);
+        }
         ["pick-color"] => return run_pick_color(),
         ["record"] => return run_record_toggle(),
         ["lock"] => {
-            if Command::new("wibu-lock").spawn().is_err() {
+            let ui_ok = send_request(&Request::UiShow {
+                panel: "lock-curtain".into(),
+                title: None,
+                value: None,
+            })
+            .is_ok();
+            if !ui_ok && Command::new("wibu-lock").spawn().is_err() {
                 let _ = Command::new("loginctl").arg("lock-session").spawn();
             }
             return Ok(0);
         }
         ["lock", "--style", style] => {
-            if Command::new("wibu-lock").args(["--style", style]).spawn().is_err() {
+            let ui_ok = send_request(&Request::UiShow {
+                panel: "lock-curtain".into(),
+                title: Some((*style).into()),
+                value: None,
+            })
+            .is_ok();
+            if !ui_ok && Command::new("wibu-lock").args(["--style", style]).spawn().is_err() {
                 let _ = Command::new("loginctl").arg("lock-session").spawn();
             }
             return Ok(0);
         }
         ["wallpaper"] => {
-            if Command::new("skwd-wall-v2").spawn().is_err() {
-                let _ = send_request(&Request::UiShow {
-                    panel: "wallpapers".into(),
-                    title: None,
-                    value: None,
-                });
+            let ui_ok = send_request(&Request::UiShow {
+                panel: "wall-strip".into(),
+                title: None,
+                value: None,
+            })
+            .is_ok();
+            if !ui_ok {
+                let _ = Command::new("skwd-wall-v2").spawn();
             }
             return Ok(0);
+        }
+        ["wallpaper", "skwd"] => {
+            let _ = Command::new("skwd-wall-v2").spawn();
+            return Ok(0);
+        }
+        ["scene", id] => {
+            let resp = send_request(&Request::SceneApply {
+                id: (*id).into(),
+            })?;
+            match &resp {
+                Response::Ok { message } => {
+                    show_osd(message, None);
+                    println!("{message}");
+                }
+                Response::Error { message } => return Err(anyhow!(message.clone())),
+                _ => println!("{}", serde_json::to_string_pretty(&resp)?),
+            }
+            return Ok(0);
+        }
+        ["wallpaper", "next"] => {
+            let _ = send_request(&Request::WallpaperStep {
+                delta: 1,
+                output: None,
+            })?;
+            let label = match send_request(&Request::WallpaperList) {
+                Ok(Response::Wallpapers(w)) => PathBuf::from(&w.current_path)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Wallpaper".into()),
+                _ => "Wallpaper".into(),
+            };
+            let _ = send_request(&Request::UiShow {
+                panel: "wall-cine".into(),
+                title: Some(label),
+                value: None,
+            });
+            return Ok(0);
+        }
+        ["wallpaper", "prev"] => {
+            let _ = send_request(&Request::WallpaperStep {
+                delta: -1,
+                output: None,
+            })?;
+            let label = match send_request(&Request::WallpaperList) {
+                Ok(Response::Wallpapers(w)) => PathBuf::from(&w.current_path)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Wallpaper".into()),
+                _ => "Wallpaper".into(),
+            };
+            let _ = send_request(&Request::UiShow {
+                panel: "wall-cine".into(),
+                title: Some(label),
+                value: None,
+            });
+            return Ok(0);
+        }
+        ["wallpaper", "random"] => {
+            let _ = send_request(&Request::WallpaperRandom { output: None })?;
+            let label = match send_request(&Request::WallpaperList) {
+                Ok(Response::Wallpapers(w)) => PathBuf::from(&w.current_path)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Wallpaper".into()),
+                _ => "Wallpaper".into(),
+            };
+            let _ = send_request(&Request::UiShow {
+                panel: "wall-cine".into(),
+                title: Some(label),
+                value: None,
+            });
+            return Ok(0);
+        }
+        ["wallpaper", "apply", path] => {
+            let _ = send_request(&Request::WallpaperApply {
+                path: (*path).into(),
+                output: None,
+            })?;
+            let label = PathBuf::from(path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Wallpaper".into());
+            let _ = send_request(&Request::UiShow {
+                panel: "wall-cine".into(),
+                title: Some(label),
+                value: None,
+            });
+            return Ok(0);
+        }
+        ["wallpaper", "shader", shader] => {
+            let cur_ms = match send_request(&Request::ConfigGet) {
+                Ok(Response::Config(c)) => c.wallpaper_duration_ms,
+                _ => 950,
+            };
+            let resp = send_request(&Request::WallpaperSetTransition {
+                shader: (*shader).into(),
+                duration_ms: cur_ms,
+            })?;
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+            return Ok(0);
+        }
+        ["wallpaper", "shader", shader, ms] => {
+            let duration_ms: u32 = ms.parse().unwrap_or(950);
+            let resp = send_request(&Request::WallpaperSetTransition {
+                shader: (*shader).into(),
+                duration_ms,
+            })?;
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+            return Ok(0);
+        }
+        ["display", "brightness", target, val] => {
+            let clean = val.trim().trim_end_matches('%');
+            let (brightness, delta_brightness) = if clean.starts_with('+') || clean.starts_with('-')
+            {
+                let d: i16 = clean
+                    .parse()
+                    .with_context(|| format!("invalid brightness delta: {val}"))?;
+                (None, Some(d))
+            } else {
+                let p: u8 = clean
+                    .parse()
+                    .with_context(|| format!("invalid brightness percent: {val}"))?;
+                (Some(p), None)
+            };
+            let resp = send_request(&Request::DisplaySetColor {
+                name: (*target).into(),
+                brightness,
+                delta_brightness,
+                temp_k: None,
+            })?;
+            match resp {
+                Response::DisplayState(snap) => {
+                    let matched = if target.eq_ignore_ascii_case("external")
+                        || target.eq_ignore_ascii_case("ext")
+                        || target.eq_ignore_ascii_case("secondary")
+                    {
+                        snap.outputs
+                            .iter()
+                            .find(|o| !(o.name.starts_with("eDP") || o.name.starts_with("LVDS")))
+                    } else {
+                        snap.outputs
+                            .iter()
+                            .find(|o| o.name.eq_ignore_ascii_case(target))
+                    };
+                    if let Some(o) = matched {
+                        show_osd(&format!("{} Brightness", o.name), Some(o.brightness));
+                        println!("{} brightness={}%, temp={}K", o.name, o.brightness, o.temp_k);
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&snap)?);
+                    }
+                    return Ok(0);
+                }
+                Response::Error { message } => {
+                    show_osd("No External Display", None);
+                    return Err(anyhow!(message));
+                }
+                other => {
+                    println!("{}", serde_json::to_string_pretty(&other)?);
+                    return Ok(0);
+                }
+            }
+        }
+        ["display", "warmth", target, val] => {
+            let clean = val.trim().trim_end_matches(['k', 'K']);
+            let temp_k: u32 = match clean.to_ascii_lowercase().as_str() {
+                "off" | "reset" | "normal" => 6500,
+                _ => clean
+                    .parse()
+                    .with_context(|| format!("invalid kelvin value: {val}"))?,
+            };
+            let resp = send_request(&Request::DisplaySetColor {
+                name: (*target).into(),
+                brightness: None,
+                delta_brightness: None,
+                temp_k: Some(temp_k),
+            })?;
+            match resp {
+                Response::DisplayState(snap) => {
+                    let matched = if target.eq_ignore_ascii_case("external")
+                        || target.eq_ignore_ascii_case("ext")
+                        || target.eq_ignore_ascii_case("secondary")
+                    {
+                        snap.outputs
+                            .iter()
+                            .find(|o| !(o.name.starts_with("eDP") || o.name.starts_with("LVDS")))
+                    } else {
+                        snap.outputs
+                            .iter()
+                            .find(|o| o.name.eq_ignore_ascii_case(target))
+                    };
+                    if let Some(o) = matched {
+                        show_osd(&format!("{} {}K", o.name, o.temp_k), None);
+                        println!("{} brightness={}%, temp={}K", o.name, o.brightness, o.temp_k);
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&snap)?);
+                    }
+                    return Ok(0);
+                }
+                Response::Error { message } => return Err(anyhow!(message)),
+                other => {
+                    println!("{}", serde_json::to_string_pretty(&other)?);
+                    return Ok(0);
+                }
+            }
         }
         _ => {}
     }
@@ -469,6 +817,13 @@ fn run() -> Result<i32> {
             Request::LaptopSetCharge {
                 start: s.parse()?,
                 end: e.parse()?,
+            },
+            true,
+        ),
+        ["laptop", "set-rapl", pl1, pl2] => (
+            Request::LaptopSetPowerLimit {
+                pl1_w: pl1.parse()?,
+                pl2_w: pl2.parse()?,
             },
             true,
         ),
@@ -964,6 +1319,43 @@ fn run() -> Result<i32> {
         ),
         ["ui", "wheel" | "radial" | "quickwheel"] => (
             Request::UiShow { panel: "wheel".into(), title: None, value: None },
+            false,
+        ),
+        ["ui", "wheel" | "radial" | "quickwheel", sub] => (
+            Request::UiShow {
+                panel: "wheel".into(),
+                title: Some((*sub).into()),
+                value: None,
+            },
+            false,
+        ),
+        ["ui", "theme-wheel" | "themes-wheel" | "themewheel"] => (
+            Request::UiShow { panel: "theme-wheel".into(), title: None, value: None },
+            false,
+        ),
+        ["ui", "scene-wheel" | "scenes-wheel" | "scenewheel"] => (
+            Request::UiShow { panel: "scene-wheel".into(), title: None, value: None },
+            false,
+        ),
+        ["ui", "wall-strip" | "wall-stage" | "wallstage" | "wallstrip"] => (
+            Request::UiShow { panel: "wall-strip".into(), title: None, value: None },
+            false,
+        ),
+        ["ui", "display" | "displays" | "monitors" | "display-studio"] => (
+            Request::UiShow { panel: "display".into(), title: None, value: None },
+            false,
+        ),
+        ["display"] => (
+            Request::UiShow { panel: "display".into(), title: None, value: None },
+            false,
+        ),
+        ["display", "status"] => (Request::DisplayState, false),
+        ["ui", "wall-cine", name] => (
+            Request::UiShow {
+                panel: "wall-cine".into(),
+                title: Some((*name).into()),
+                value: None,
+            },
             false,
         ),
         ["ui", "stash" | "scratchpad"] => (

@@ -1,5 +1,5 @@
     layout {
-        gaps 16 // Gap between windows
+        gaps 14 // Slightly tighter balanced gaps for enamel chrome
         center-focused-column "never"
 
         background-color "transparent" // Let Wibu wallpaper backdrop render behind windows
@@ -18,11 +18,15 @@
 
         shadow { // wibu-shell:niri:shadow
             on
-            softness 32
-            spread 4
-            offset x=0 y=8
-            color "#80d5d348"
+            softness 4
+            spread 0
+            offset x=4 y=5
+            color "#090f0fcc"
             inactive-color "#090f0f88"
+        }
+
+        insert-hint { // wibu-shell:niri:insert-hint
+            color "#80d5d344"
         }
 
         struts {}
