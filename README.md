@@ -22,7 +22,7 @@ Styled in an adaptive **SekaiPop Dark-Enamel** design system — built for **144
 
 ## Visual Showcase
 
-Every screenshot below is captured live from Wibu-Shell running on CachyOS + Niri (`1920×1080 @ 144 Hz`).
+Every desktop screenshot below is captured live on a clean workspace (`eDP-1`, `1920×1080 @ 144 Hz`, Matcha theme) with zero background app clutter.
 
 ### Boot & Login Continuity
 
@@ -43,33 +43,58 @@ Every screenshot below is captured live from Wibu-Shell running on CachyOS + Nir
       <br><sub><b>SDDM Radial Theme Wheel</b> — live 12-preset picker synced straight from desktop (<code>Alt+T</code>)</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/screenshots/wheel-atelier.jpg" alt="Desktop 2-Page Theme Wheel Atelier" width="100%">
-      <br><sub><b>Desktop 2-Page Theme Wheel</b> — Page 2 Atelier (<code>Matcha</code>, <code>Nord</code>, <code>Espresso</code>, <code>Gruvbox</code>, <code>Blueprint</code>, <code>Sunset</code>)</sub>
+      <img src="assets/screenshots/settings-dark.jpg" alt="Settings Studio Dark Mode" width="100%">
+      <br><sub><b>Settings Studio (Dark Enamel)</b> — searchable live <code>config.toml</code> editor with hot-reload &amp; Boot Sync badge</sub>
     </td>
   </tr>
 </table>
 
-### Desktop Studios, Multi-Monitor & 1-Click Scenes
+### 3-Mode Radial Quick-Wheel (`Tools · Themes · Scenes`)
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="assets/screenshots/wall-stage.jpg" alt="Wallpaper Stage Carousel" width="100%">
-      <br><sub><b>Wallpaper Stage</b> — per-monitor targeting (<code>ALL · eDP-1</code>) &amp; 144 Hz GPU shader wipes</sub>
+      <img src="assets/screenshots/wheel-tools.jpg" alt="Radial Tools Wheel" width="100%">
+      <br><sub><b>Tools Wheel (<code>Mod+X</code>)</b> — Snip, OCR, Color Picker, Walls, Hub, EQ Pad, Clips &amp; Lock</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/screenshots/display-studio.jpg" alt="Multi-Display Studio" width="100%">
-      <br><sub><b>Multi-Display Studio</b> — drag-and-drop magnetic snap, CRTC gamma dimming/warmth &amp; auto-hotplug profiles</sub>
+      <img src="assets/screenshots/wheel-atelier.jpg" alt="Desktop 2-Page Theme Wheel Atelier" width="100%">
+      <br><sub><b>Theme Wheel — Page 2 Atelier (<code>Mod+Shift+X</code>)</b> — <code>Matcha</code>, <code>Nord</code>, <code>Espresso</code>, <code>Gruvbox</code>, <code>Blueprint</code>, <code>Sunset</code></sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <img src="assets/screenshots/wheel-scenes.jpg" alt="1-Click Scenes Wheel" width="100%">
-      <br><sub><b>Scenes Wheel (<code>Mod+Alt+Y</code>)</b> — switch between <code>CODE</code>, <code>CHILL</code>, <code>OVERLORD</code> &amp; <code>COZY</code> presets (no apps auto-launched)</sub>
+      <br><sub><b>Scenes Wheel (<code>Mod+Alt+Y</code>)</b> — <code>CODE</code>, <code>CHILL</code>, <code>OVERLORD</code> &amp; <code>COZY</code> presets (no apps auto-launched)</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/screenshots/settings-dark.jpg" alt="Settings Studio Dark Mode" width="100%">
-      <br><sub><b>Settings Studio (Dark Enamel)</b> — searchable live <code>config.toml</code> editor with instant hot-reload &amp; Boot Sync badge</sub>
+      <img src="assets/screenshots/wall-stage.jpg" alt="Wallpaper Stage Carousel" width="100%">
+      <br><sub><b>Wallpaper Stage (<code>Mod+Shift+W</code>)</b> — per-monitor targeting (<code>ALL · HDMI-A-2 · eDP-1</code>) &amp; 144 Hz GPU shader wipes</sub>
+    </td>
+  </tr>
+</table>
+
+### 2.5D Launcher, Control Hub, WibuPhone & Multi-Display Studio
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/launcher.jpg" alt="2.5D ROG Phone 9 Omni-Search Launcher" width="100%">
+      <br><sub><b>2.5D Omni-Search Launcher (<code>Mod+Space</code>)</b> — tilted app drawer, calc, converter &amp; live commands</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/hub-panel.jpg" alt="4-Tab 2.5D Control Hub" width="100%">
+      <br><sub><b>2.5D Control Hub (<code>Mod+A</code>)</b> — Quick toggles, PipeWire mixer, Wi-Fi/BT, power profile &amp; window jump</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/pocket-phone.jpg" alt="WibuPhone OS 4.0 Virtual Smartphone" width="100%">
+      <br><sub><b>WibuPhone OS 4.0 (<code>Mod+M</code>)</b> — interactive virtual phone with real laptop bridge &amp; built-in mini-apps</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/display-studio.jpg" alt="Multi-Display Studio" width="100%">
+      <br><sub><b>Multi-Display Studio (<code>Mod+Shift+D</code>)</b> — magnetic drag-and-drop, CRTC gamma dimming/warmth &amp; hotplug profiles</sub>
     </td>
   </tr>
 </table>
