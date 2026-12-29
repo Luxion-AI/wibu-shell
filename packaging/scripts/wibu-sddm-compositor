@@ -1,20 +1,17 @@
 #!/bin/sh
 # Wibu-Shell SDDM Wayland compositor wrapper.
 # Uses cage in single-output mode (-m last) and pins WLR_DRM_DEVICES to the DRM
-# card that owns a connected internal laptop panel (eDP / LVDS / DSI) so dual
-# monitors never split the login screen and the laptop screen always takes priority.
-# Falls back to all DRM cards if no internal panel is connected.
+# card that owns:
+#   1. The user's configured primary display in /var/lib/wibu-shell/sddm-sync/display.json
+#      (set via Display Studio or `wibu-ctl display primary <name>`), if connected.
+#   2. Otherwise, any connected internal laptop panel (eDP / LVDS / DSI).
+#   3. Otherwise, leaves WLR_DRM_DEVICES unset so cage falls back cleanly to external displays.
 
 set -eu
 
-internal_card=""
-
-for pattern in \
-    /sys/class/drm/card*-eDP-*/status \
-    /sys/class/drm/card*-LVDS-*/status \
-    /sys/class/drm/card*-DSI-*/status
-do
-    for status_file in $pattern; do
+find_card_for_connector() {
+    target="$1"
+    for status_file in /sys/class/drm/card*-"${target}"/status; do
         [ -r "$status_file" ] || continue
         status="$(cat "$status_file" 2>/dev/null || true)"
         if [ "$status" = "connected" ]; then
@@ -23,20 +20,63 @@ do
             case "$card" in
                 card[0-9]*)
                     if [ -c "/dev/dri/$card" ]; then
-                        internal_card="/dev/dri/$card"
-                        break 2
+                        printf '/dev/dri/%s' "$card"
+                        return 0
                     fi
                     ;;
             esac
         fi
     done
-done
+    return 1
+}
 
-if [ -n "$internal_card" ]; then
-    export WLR_DRM_DEVICES="$internal_card"
+chosen_card=""
+sync_file="/var/lib/wibu-shell/sddm-sync/display.json"
+pref=""
+
+if [ -r "$sync_file" ]; then
+    pref="$(sed -n 's/.*"primaryOutput"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$sync_file" | head -n 1 || true)"
+fi
+
+case "$pref" in
+    ""|auto)
+        ;;
+    [A-Za-z0-9_-]*)
+        chosen_card="$(find_card_for_connector "$pref" || true)"
+        ;;
+esac
+
+if [ -z "$chosen_card" ]; then
+    for pattern in \
+        /sys/class/drm/card*-eDP-*/status \
+        /sys/class/drm/card*-LVDS-*/status \
+        /sys/class/drm/card*-DSI-*/status
+    do
+        for status_file in $pattern; do
+            [ -r "$status_file" ] || continue
+            status="$(cat "$status_file" 2>/dev/null || true)"
+            if [ "$status" = "connected" ]; then
+                rel="${status_file#/sys/class/drm/}"
+                card="${rel%%-*}"
+                case "$card" in
+                    card[0-9]*)
+                        if [ -c "/dev/dri/$card" ]; then
+                            chosen_card="/dev/dri/$card"
+                            break 2
+                        fi
+                        ;;
+                esac
+            fi
+        done
+    done
+fi
+
+if [ -n "$chosen_card" ]; then
+    export WLR_DRM_DEVICES="$chosen_card"
 fi
 
 if [ "${WIBU_SDDM_DRY_RUN:-0}" = "1" ]; then
+    printf 'PRIMARY_PREF=%s\n' "${pref:-auto}"
     printf 'WLR_DRM_DEVICES=%s\n' "${WLR_DRM_DEVICES:-<unset>}"
     if [ "$#" -gt 0 ]; then
         printf 'EXEC=/usr/bin/cage -s -m last -- %s\n' "$*"

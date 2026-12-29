@@ -237,6 +237,7 @@ pub enum DisplayMsg {
     DragEnd,
     ApplyPreset(QuickLayoutPreset),
     ToggleEnabled,
+    SetPrimary(String),
     SetResolution(u32, u32),
     SetRefresh(u32),
     SetScale(f64),
@@ -266,6 +267,7 @@ pub struct DisplayStudioState {
     pub live_outputs: Vec<NiriOutputInfo>,
     pub drafts: Vec<DisplayDraft>,
     pub selected: usize,
+    pub primary_output: String,
     pub profiles: Vec<DisplayProfile>,
     pub current_fingerprint: String,
     pub auto_hotplug: bool,
@@ -292,6 +294,7 @@ impl DisplayStudioState {
             live_outputs: Vec::new(),
             drafts: Vec::new(),
             selected: 0,
+            primary_output: String::new(),
             profiles: Vec::new(),
             current_fingerprint: String::new(),
             auto_hotplug: true,
@@ -375,6 +378,7 @@ impl DisplayStudioState {
         if self.selected >= self.drafts.len() {
             self.selected = 0;
         }
+        self.primary_output = snap.primary_output;
         self.profiles = snap.profiles;
         self.current_fingerprint = snap.current_fingerprint;
         self.auto_hotplug = snap.auto_hotplug;
@@ -453,6 +457,35 @@ impl DisplayStudioState {
         self.drafts.iter().any(|d| !d.is_laptop_panel())
     }
 
+    pub fn primary_idx(&self) -> usize {
+        if !self.primary_output.is_empty()
+            && let Some(idx) = self
+                .drafts
+                .iter()
+                .position(|d| d.enabled && d.name.eq_ignore_ascii_case(&self.primary_output))
+        {
+            return idx;
+        }
+        if let Some(idx) = self
+            .drafts
+            .iter()
+            .position(|d| d.enabled && d.is_laptop_panel())
+        {
+            return idx;
+        }
+        self.drafts
+            .iter()
+            .position(|d| d.enabled)
+            .unwrap_or(0)
+    }
+
+    pub fn primary_name(&self) -> String {
+        self.drafts
+            .get(self.primary_idx())
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| self.primary_output.clone())
+    }
+
     pub fn apply_quick_preset(&mut self, preset: QuickLayoutPreset) {
         if self.drafts.is_empty() {
             return;
@@ -462,18 +495,19 @@ impl DisplayStudioState {
             .iter()
             .position(DisplayDraft::is_laptop_panel)
             .unwrap_or(0);
+        let anchor_idx = self.primary_idx();
 
         match preset {
             QuickLayoutPreset::ExtendRight => {
                 for d in &mut self.drafts {
                     d.enabled = true;
                 }
-                let (lw, lh) = self.drafts[laptop_idx].logical_size();
-                self.drafts[laptop_idx].x = 0;
-                self.drafts[laptop_idx].y = 0;
+                let (lw, lh) = self.drafts[anchor_idx].logical_size();
+                self.drafts[anchor_idx].x = 0;
+                self.drafts[anchor_idx].y = 0;
                 let mut cur_x = lw.round() as i32;
                 for i in 0..self.drafts.len() {
-                    if i == laptop_idx {
+                    if i == anchor_idx {
                         continue;
                     }
                     let (w, h) = self.drafts[i].logical_size();
@@ -483,16 +517,17 @@ impl DisplayStudioState {
                     cur_x += w.round() as i32;
                 }
                 self.normalize_origin();
-                self.status = Some("Preset: Extend Right (Laptop Kiri · Eksternal Kanan)".into());
+                let pname = self.drafts[anchor_idx].name.clone();
+                self.status = Some(format!("Preset: Extend Right (Primary {pname} left)"));
             }
             QuickLayoutPreset::ExtendLeft => {
                 for d in &mut self.drafts {
                     d.enabled = true;
                 }
-                let (_, lh) = self.drafts[laptop_idx].logical_size();
+                let (_, lh) = self.drafts[anchor_idx].logical_size();
                 let mut cur_x = 0i32;
                 for i in 0..self.drafts.len() {
-                    if i == laptop_idx {
+                    if i == anchor_idx {
                         continue;
                     }
                     let (w, h) = self.drafts[i].logical_size();
@@ -500,20 +535,21 @@ impl DisplayStudioState {
                     self.drafts[i].y = (lh - h).round() as i32;
                     cur_x += w.round() as i32;
                 }
-                self.drafts[laptop_idx].x = cur_x;
-                self.drafts[laptop_idx].y = 0;
+                self.drafts[anchor_idx].x = cur_x;
+                self.drafts[anchor_idx].y = 0;
                 self.normalize_origin();
-                self.status = Some("Preset: Extend Left (Eksternal Kiri · Laptop Kanan)".into());
+                let pname = self.drafts[anchor_idx].name.clone();
+                self.status = Some(format!("Preset: Extend Left (Primary {pname} right)"));
             }
             QuickLayoutPreset::ExtendAbove => {
                 for d in &mut self.drafts {
                     d.enabled = true;
                 }
-                let (lw, _) = self.drafts[laptop_idx].logical_size();
+                let (lw, _) = self.drafts[anchor_idx].logical_size();
                 let mut ext_total_w = 0.0f32;
                 let mut ext_max_h = 0.0f32;
                 for (i, d) in self.drafts.iter().enumerate() {
-                    if i != laptop_idx {
+                    if i != anchor_idx {
                         let (w, h) = d.logical_size();
                         ext_total_w += w;
                         ext_max_h = ext_max_h.max(h);
@@ -521,7 +557,7 @@ impl DisplayStudioState {
                 }
                 let mut cur_x = 0i32;
                 for i in 0..self.drafts.len() {
-                    if i == laptop_idx {
+                    if i == anchor_idx {
                         continue;
                     }
                     let (w, h) = self.drafts[i].logical_size();
@@ -529,10 +565,11 @@ impl DisplayStudioState {
                     self.drafts[i].y = (ext_max_h - h).round() as i32;
                     cur_x += w.round() as i32;
                 }
-                self.drafts[laptop_idx].x = ((ext_total_w - lw) * 0.5).round() as i32;
-                self.drafts[laptop_idx].y = ext_max_h.round() as i32;
+                self.drafts[anchor_idx].x = ((ext_total_w - lw) * 0.5).round() as i32;
+                self.drafts[anchor_idx].y = ext_max_h.round() as i32;
                 self.normalize_origin();
-                self.status = Some("Preset: Extend Above (Eksternal / TV di Atas Laptop)".into());
+                let pname = self.drafts[anchor_idx].name.clone();
+                self.status = Some(format!("Preset: Extend Above (Secondary above {pname})"));
             }
             QuickLayoutPreset::ExternalOnly => {
                 if !self.has_external() {
@@ -873,6 +910,7 @@ impl DisplayStudioState {
                     is_light: palette.theme_mode == "light",
                     drafts: self.drafts.clone(),
                     selected: self.selected,
+                    primary_name: self.primary_name(),
                     guides: self.snap_guides.clone(),
                 })
                 .width(Length::Fill)
@@ -1006,6 +1044,44 @@ impl DisplayStudioState {
             }
         });
 
+        let is_primary = cur.enabled && self.selected == self.primary_idx();
+        let primary_target = cur.name.clone();
+        let role_btn = button(
+            row![
+                text(if is_primary { "\u{e838}" } else { "\u{e83a}" })
+                    .font(MS_FONT)
+                    .size(13.0)
+                    .color(if is_primary { c.on_accent } else { c.ink }),
+                text(if is_primary { "PRIMARY" } else { "Set Primary" })
+                    .font(BOLD_FONT)
+                    .size(9.8)
+                    .color(if is_primary { c.on_accent } else { c.ink })
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([4, 10])
+        .on_press_maybe((!is_primary && cur.enabled).then_some(DisplayMsg::SetPrimary(primary_target)))
+        .style(move |_, st| {
+            let hov = !is_primary && cur.enabled && matches!(st, button::Status::Hovered);
+            button::Style {
+                background: Some(Background::Color(if is_primary {
+                    c.accent_mint
+                } else if hov {
+                    c.surface_hover
+                } else {
+                    c.surface_tile
+                })),
+                border: Border {
+                    color: if is_primary { c.ring_white } else { c.surface_divider },
+                    width: 1.3,
+                    radius: 9.0.into(),
+                },
+                ..Default::default()
+            }
+        });
+
         let mon_hdr = row![
             sekai_chip_pill(
                 text(format!("#{} · {}", self.selected + 1, cur.name))
@@ -1025,8 +1101,18 @@ impl DisplayStudioState {
                     .color(c.ink)
                     .wrapping(text::Wrapping::None),
                 text(format!(
-                    "Logis {:.0}×{:.0} · Posisi ({}, {})",
-                    lw, lh, cur.x, cur.y
+                    "{} · Logical {:.0}×{:.0} · ({}, {})",
+                    if is_primary {
+                        "Primary"
+                    } else if cur.enabled {
+                        "Secondary"
+                    } else {
+                        "Off"
+                    },
+                    lw,
+                    lh,
+                    cur.x,
+                    cur.y
                 ))
                 .font(MED_FONT)
                 .size(9.5)
@@ -1034,9 +1120,10 @@ impl DisplayStudioState {
             ]
             .spacing(1)
             .width(Length::Fill),
+            role_btn,
             power_btn,
         ]
-        .spacing(8)
+        .spacing(6)
         .align_y(Alignment::Center);
 
         // Deduplicated Resolutions row (scrollable horizontally for TVs with many modes!)
@@ -1364,6 +1451,7 @@ impl DisplayStudioState {
             })
         };
 
+        let active_pri = self.primary_name();
         let hdr = row![
             sekai_diamond(6.5, c.accent_cyan, Color::TRANSPARENT),
             text("AUTO-HOTPLUG PROFILES")
@@ -1371,6 +1459,22 @@ impl DisplayStudioState {
                 .size(9.8)
                 .color(c.ink),
             Space::new().width(Length::Fill),
+            if !active_pri.is_empty() {
+                Element::from(sekai_chip_pill(
+                    text(format!("★ {active_pri}"))
+                        .font(BOLD_FONT)
+                        .size(8.6)
+                        .color(c.on_accent)
+                        .wrapping(text::Wrapping::None)
+                        .into(),
+                    Background::Color(c.accent_mint),
+                    7.0,
+                    [2, 7],
+                    c,
+                ))
+            } else {
+                Space::new().width(0.0).into()
+            },
         ]
         .spacing(6)
         .align_y(Alignment::Center);
@@ -1433,10 +1537,11 @@ impl DisplayStudioState {
                             ]
                             .spacing(5)
                             .align_y(Alignment::Center),
-                            text(format!(
-                                "{active_n}/{} layar aktif",
-                                prof.outputs.len()
-                            ))
+                            text(if prof.primary_output.is_empty() {
+                                format!("{active_n}/{} active", prof.outputs.len())
+                            } else {
+                                format!("{active_n}/{} active · ★ {}", prof.outputs.len(), prof.primary_output)
+                            })
                             .font(MED_FONT)
                             .size(9.0)
                             .color(c.ink_sub),
@@ -1919,6 +2024,7 @@ struct TopologyCanvas {
     is_light: bool,
     drafts: Vec<DisplayDraft>,
     selected: usize,
+    primary_name: String,
     guides: Vec<SnapGuide>,
 }
 
@@ -2256,13 +2362,17 @@ impl canvas::Program<DisplayMsg> for TopologyCanvas {
                 ..Default::default()
             });
 
-            // Top-right coordinate / OFF pill
+            // Top-right role (PRIMARY / SECONDARY) + coordinate / OFF pill
+            let is_primary_card =
+                d.enabled && d.name.eq_ignore_ascii_case(&self.primary_name);
             let tag_txt = if !d.enabled {
                 "OFF".to_string()
+            } else if is_primary_card {
+                "PRIMARY".to_string()
             } else {
-                format!("{}, {}", d.x, d.y)
+                "SECONDARY".to_string()
             };
-            let tag_w = (tag_txt.chars().count() as f32 * 5.8 + 14.0).clamp(36.0, 86.0);
+            let tag_w = (tag_txt.chars().count() as f32 * 5.8 + 14.0).clamp(40.0, 84.0);
             if rect.width > tag_w + 38.0 {
                 let tx = rect.x + rect.width - tag_w - 7.0;
                 let ty = rect.y + 8.0;
@@ -2271,12 +2381,26 @@ impl canvas::Program<DisplayMsg> for TopologyCanvas {
                     Size::new(tag_w, 17.0),
                     6.0.into(),
                 );
-                frame.fill(&tp, if d.enabled { c.chip_fill } else { c.coral });
+                let pill_bg = if !d.enabled {
+                    c.coral
+                } else if is_primary_card {
+                    if is_sel { c.chip_fill } else { c.accent_mint }
+                } else {
+                    c.chip_fill
+                };
+                let pill_fg = if !d.enabled {
+                    c.on_accent
+                } else if is_primary_card {
+                    if is_sel { c.accent_mint } else { c.on_accent }
+                } else {
+                    self.chip_ink
+                };
+                frame.fill(&tp, pill_bg);
                 frame.fill_text(canvas::Text {
                     content: tag_txt,
                     position: Point::new(tx + tag_w * 0.5, ty + 8.5),
-                    color: if d.enabled { self.chip_ink } else { c.on_accent },
-                    size: 9.0.into(),
+                    color: pill_fg,
+                    size: 8.6.into(),
                     font: BOLD_FONT,
                     align_x: iced::alignment::Horizontal::Center.into(),
                     align_y: iced::alignment::Vertical::Center,

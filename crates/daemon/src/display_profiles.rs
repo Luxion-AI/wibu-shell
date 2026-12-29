@@ -65,6 +65,8 @@ pub struct DisplayProfileStore {
     #[serde(default)]
     pub auto_open_on_new: bool,
     #[serde(default)]
+    pub primary_output: String,
+    #[serde(default)]
     pub profiles: Vec<DisplayProfile>,
     #[serde(default)]
     pub output_colors: HashMap<String, OutputColorPref>,
@@ -75,6 +77,7 @@ impl Default for DisplayProfileStore {
         Self {
             auto_hotplug: true,
             auto_open_on_new: false,
+            primary_output: String::new(),
             profiles: Vec::new(),
             output_colors: HashMap::new(),
         }
@@ -82,7 +85,133 @@ impl Default for DisplayProfileStore {
 }
 
 pub fn is_internal_output(name: &str) -> bool {
-    name.starts_with("eDP") || name.starts_with("LVDS")
+    name.starts_with("eDP") || name.starts_with("LVDS") || name.starts_with("DSI")
+}
+
+/// Resolves the active Primary display:
+/// 1. User's preferred `primary_output` if currently connected & enabled.
+/// 2. First connected & enabled internal laptop panel (`eDP*` / `LVDS*` / `DSI*`).
+/// 3. First enabled output.
+/// 4. First connected output.
+pub fn resolve_primary_output(outputs: &[NiriOutputInfo], preferred: &str) -> String {
+    let pref = preferred.trim();
+    if !pref.is_empty()
+        && !pref.eq_ignore_ascii_case("auto")
+        && let Some(o) = outputs
+            .iter()
+            .find(|o| o.enabled && o.name.eq_ignore_ascii_case(pref))
+    {
+        return o.name.clone();
+    }
+    if let Some(o) = outputs
+        .iter()
+        .find(|o| o.enabled && is_internal_output(&o.name))
+    {
+        return o.name.clone();
+    }
+    if let Some(o) = outputs.iter().find(|o| o.enabled) {
+        return o.name.clone();
+    }
+    outputs
+        .first()
+        .map(|o| o.name.clone())
+        .unwrap_or_default()
+}
+
+/// Atomically writes `/var/lib/wibu-shell/sddm-sync/display.json` so SDDM's
+/// `wibu-sddm-compositor` prioritizes the chosen Primary display without
+/// touching `theme.json` (avoiding unnecessary Plymouth/initramfs rebuilds).
+pub fn write_sddm_display_sync(primary: &str) {
+    let dir = PathBuf::from("/var/lib/wibu-shell/sddm-sync");
+    if !dir.is_dir() {
+        return;
+    }
+    let clean = primary.trim();
+    let payload = serde_json::json!({ "primaryOutput": clean }).to_string();
+    let target = dir.join("display.json");
+    let tmp = dir.join(format!(".display.json.{}.tmp", std::process::id()));
+    if fs::write(&tmp, format!("{payload}\n")).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644));
+        }
+        let _ = fs::rename(&tmp, &target);
+    }
+}
+
+/// Sets the Primary display (e.g. `"eDP-1"`, `"HDMI-A-2"`, `"laptop"`, `"external"`, or `"auto"`).
+/// Persists preference in `display-profiles.json`, moves the Primary monitor to logical `(0, 0)`
+/// shifting secondary monitors by the same offset, focuses it in Niri, updates `display.kdl`,
+/// and syncs SDDM's `display.json`.
+pub fn set_primary_output(requested: &str) -> Result<Vec<NiriOutputInfo>, String> {
+    let outputs = niri::query_outputs()?;
+    if outputs.is_empty() {
+        return Err("No displays detected".into());
+    }
+    let req = requested.trim();
+    let (target_name, store_pref) = if req.is_empty()
+        || req.eq_ignore_ascii_case("auto")
+        || req.eq_ignore_ascii_case("laptop")
+        || req.eq_ignore_ascii_case("internal")
+    {
+        let resolved = resolve_primary_output(&outputs, "");
+        if resolved.is_empty() {
+            return Err("No connected internal or fallback display found".into());
+        }
+        (resolved, if req.eq_ignore_ascii_case("auto") { String::new() } else { resolve_primary_output(&outputs, "") })
+    } else if req.eq_ignore_ascii_case("external") || req.eq_ignore_ascii_case("secondary") {
+        let ext = outputs
+            .iter()
+            .find(|o| !is_internal_output(&o.name))
+            .ok_or_else(|| "No external display connected".to_string())?;
+        (ext.name.clone(), ext.name.clone())
+    } else {
+        let found = outputs
+            .iter()
+            .find(|o| o.name.eq_ignore_ascii_case(req))
+            .ok_or_else(|| format!("Display '{req}' not found"))?;
+        (found.name.clone(), found.name.clone())
+    };
+
+    // Ensure target is enabled and shift coordinates so Primary lands cleanly at (0, 0)
+    let mut specs = specs_from_outputs(&outputs);
+    let Some(primary_pos) = specs.iter().find(|s| s.name == target_name).map(|s| (s.x, s.y)) else {
+        return Err(format!("Display '{target_name}' missing from layout"));
+    };
+    let (dx, dy) = primary_pos;
+    for s in &mut specs {
+        if s.name == target_name {
+            s.enabled = true;
+            s.x = 0;
+            s.y = 0;
+        } else if s.enabled {
+            s.x -= dx;
+            s.y -= dy;
+        }
+    }
+
+    let updated = niri::apply_outputs_batch(&specs, true)?;
+
+    // Save preference globally and on matching topology profile
+    let mut store = load_store();
+    store.primary_output = store_pref;
+    let fp = topology_fingerprint(&updated);
+    if let Some(prof) = store.profiles.iter_mut().find(|p| p.fingerprint == fp) {
+        prof.primary_output = target_name.clone();
+        prof.outputs = specs_from_outputs(&updated);
+    }
+    let _ = save_store(&store);
+
+    // Sync SDDM priority cleanly without touching theme.json
+    write_sddm_display_sync(&target_name);
+
+    // Focus the newly promoted Primary display in Niri
+    let _ = std::process::Command::new("niri")
+        .args(["msg", "action", "focus-monitor", &target_name])
+        .status();
+
+    Ok(updated)
 }
 
 pub fn initial_gamma_targets() -> HashMap<String, GammaTarget> {
@@ -279,12 +408,14 @@ pub fn build_snapshot(mut outputs: Vec<NiriOutputInfo>) -> DisplayManagerSnapsho
         }
     }
     let fp = topology_fingerprint(&outputs);
+    let primary_output = resolve_primary_output(&outputs, &store.primary_output);
     DisplayManagerSnapshot {
         outputs,
         profiles: store.profiles,
         current_fingerprint: fp,
         auto_hotplug: store.auto_hotplug,
         auto_open_on_new: store.auto_open_on_new,
+        primary_output,
     }
 }
 
@@ -303,11 +434,13 @@ pub fn upsert_profile_from_outputs(
         .filter(|s| !s.is_empty())
         .map(String::from)
         .unwrap_or_else(|| suggest_profile_name(outputs));
+    let primary_output = resolve_primary_output(outputs, &store.primary_output);
     let prof = DisplayProfile {
         id: fnv_id(&fp),
         name,
         fingerprint: fp.clone(),
         outputs: specs_from_outputs(outputs),
+        primary_output,
         updated_at: now,
     };
     if let Some(slot) = store.profiles.iter_mut().find(|p| p.fingerprint == fp) {
@@ -381,6 +514,12 @@ pub async fn run_display_hotplug_watcher(notifs: Arc<RwLock<NotifyStore>>) {
                     .await
                     .unwrap_or(false);
                     if ok {
+                        let resolved_primary = if !prof.primary_output.is_empty() {
+                            prof.primary_output.clone()
+                        } else {
+                            resolve_primary_output(&outputs, &store.primary_output)
+                        };
+                        write_sddm_display_sync(&resolved_primary);
                         let mut g = notifs.write().await;
                         g.push(
                             0,
@@ -521,5 +660,23 @@ mod tests {
         let mut a_off = a;
         a_off.enabled = false;
         assert_eq!(suggest_profile_name(&[a_off, b]), "SHARP HDMI Only");
+    }
+
+    #[test]
+    fn resolves_primary_default_laptop_and_honors_override() {
+        let edp = sample_edp();
+        let hdmi = sample_hdmi();
+        let pair = vec![hdmi.clone(), edp.clone()];
+        // Default favors internal laptop panel even if external appears first
+        assert_eq!(resolve_primary_output(&pair, ""), "eDP-1");
+        assert_eq!(resolve_primary_output(&pair, "auto"), "eDP-1");
+        // Explicit user override wins while connected & enabled
+        assert_eq!(resolve_primary_output(&pair, "HDMI-A-2"), "HDMI-A-2");
+        // Unplugged override falls back cleanly to laptop panel
+        assert_eq!(resolve_primary_output(&[edp], "HDMI-A-2"), "eDP-1");
+        // Laptop disabled falls back to enabled external monitor
+        let mut edp_off = sample_edp();
+        edp_off.enabled = false;
+        assert_eq!(resolve_primary_output(&[edp_off, hdmi], "eDP-1"), "HDMI-A-2");
     }
 }

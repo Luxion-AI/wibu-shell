@@ -41,6 +41,9 @@ pub enum Request {
         auto_hotplug: bool,
         auto_open_on_new: bool,
     },
+    DisplaySetPrimary {
+        name: String,
+    },
     DisplaySetColor {
         name: String,
         #[serde(default)]
@@ -988,6 +991,8 @@ pub struct DisplayProfile {
     pub fingerprint: String,
     pub outputs: Vec<DisplayOutputSpec>,
     #[serde(default)]
+    pub primary_output: String,
+    #[serde(default)]
     pub updated_at: u64,
 }
 
@@ -998,6 +1003,8 @@ pub struct DisplayManagerSnapshot {
     pub current_fingerprint: String,
     pub auto_hotplug: bool,
     pub auto_open_on_new: bool,
+    #[serde(default)]
+    pub primary_output: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

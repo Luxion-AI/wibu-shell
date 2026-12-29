@@ -480,7 +480,7 @@ fn usage() -> i32 {
            notify [app] <summary> [body] | notify-list | notify-clear | dnd <on|off>\n\
            osd brightness-up | brightness-down | volume-up | volume-down | volume-mute | mic-mute\n\
            sfx <tick|select|wallpaper|shutter|chime|lock|unlock>\n\
-           display [status | brightness <name|external> <pct|+n|-n> | warmth <name|external> <kelvin|off>]\n\
+           display [status | primary <name|laptop|external|auto> | brightness <name|external> <pct|+n|-n> | warmth <name|external> <kelvin|off>]\n\
            polkit-demo | polkit-cancel | screenshot [--fullscreen|--save|--annotate|--ocr|--qr|--lens|--record]\n\
            pick-color | record | lock | wallpaper\n\
            ui launcher | panel [quick|audio|net|power] | pocket [sub] | clipboard |\n\
@@ -694,6 +694,25 @@ fn run() -> Result<i32> {
             })?;
             println!("{}", serde_json::to_string_pretty(&resp)?);
             return Ok(0);
+        }
+        ["display", "primary", target] => {
+            let resp = send_request(&Request::DisplaySetPrimary {
+                name: (*target).into(),
+            })?;
+            match resp {
+                Response::DisplayState(snap) => {
+                    show_osd(&format!("Primary: {}", snap.primary_output), None);
+                    println!("primary_output={}", snap.primary_output);
+                    return Ok(0);
+                }
+                Response::Error { message } => {
+                    return Err(anyhow!(message));
+                }
+                other => {
+                    println!("{}", serde_json::to_string_pretty(&other)?);
+                    return Ok(0);
+                }
+            }
         }
         ["display", "brightness", target, val] => {
             let clean = val.trim().trim_end_matches('%');

@@ -1342,13 +1342,26 @@ impl WibuUiDaemon {
                     if let Some(d) = self.display_studio.drafts.get_mut(idx) {
                         if d.enabled && !can_off {
                             self.display_studio.status =
-                                Some("Minimal satu layar harus tetap aktif!".into());
+                                Some("At least one display must stay active!".into());
                         } else {
                             d.enabled = !d.enabled;
                             self.display_studio.dirty = true;
                         }
                     }
                     Task::none()
+                }
+                DisplayMsg::SetPrimary(name) => {
+                    self.display_studio.busy = true;
+                    let label = format!("Primary display set to {name} (desktop & SDDM)");
+                    rpc_task(
+                        Request::DisplaySetPrimary { name },
+                        |r| match r {
+                            Response::DisplayState(s) => Ok(s),
+                            Response::Error { message } => Err(message),
+                            _ => Err("Failed to set primary display".into()),
+                        },
+                        move |res| DaemonMsg::DisplayStateLoaded(res, Some(label)),
+                    )
                 }
                 DisplayMsg::SetResolution(w, h) => {
                     let idx = self.display_studio.selected;

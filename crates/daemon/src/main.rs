@@ -275,6 +275,18 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
                 Err(e) => Response::Error { message: e.to_string() },
             }
         }
+        Request::DisplaySetPrimary { name } => {
+            match tokio::task::spawn_blocking(move || {
+                let updated = display_profiles::set_primary_output(&name)?;
+                Ok::<_, String>(display_profiles::build_snapshot(updated))
+            })
+            .await
+            {
+                Ok(Ok(snap)) => Response::DisplayState(snap),
+                Ok(Err(message)) => Response::Error { message },
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
         Request::DisplaySetColor {
             name,
             brightness,
@@ -1338,6 +1350,7 @@ fn event_topic_for_request(req: &Request) -> Option<&'static str> {
         Request::DisplayApplyBatch { .. }
         | Request::DisplayDeleteProfile { .. }
         | Request::DisplaySetHotplug { .. }
+        | Request::DisplaySetPrimary { .. }
         | Request::DisplaySetColor { .. }
         | Request::NiriApplyOutput { .. } => Some("display"),
         Request::NotifySend { .. }
