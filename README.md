@@ -40,7 +40,7 @@ Every desktop screenshot below is captured live on a clean workspace (`eDP-1`, `
   <tr>
     <td width="50%" align="center">
       <img src="assets/screenshots/sddm-theme-wheel.jpg" alt="SDDM Theme Quick Wheel" width="100%">
-      <br><sub><b>SDDM Radial Theme Wheel</b> — live 12-preset picker synced straight from desktop (<code>Alt+T</code>)</sub>
+      <br><sub><b>SDDM Radial Theme Wheel</b> — live 2-page 18-preset picker with instant preview (<code>Alt+T</code>, showing Atelier <code>Retro Amber</code>)</sub>
     </td>
     <td width="50%" align="center">
       <img src="assets/screenshots/settings-dark.jpg" alt="Settings Studio Dark Mode" width="100%">
