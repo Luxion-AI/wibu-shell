@@ -446,6 +446,17 @@ async fn dispatch(req: Request, ctx: &DaemonCtx) -> Response {
                 Err(e) => Response::Error { message: e.to_string() },
             }
         }
+        Request::LaptopSetPowerLimitEx {
+            pl1_w,
+            pl2_w,
+            tau_s,
+            mode,
+        } => {
+            match hardware::set_power_limit_for_mode(mode.as_deref(), pl1_w, pl2_w, tau_s).await {
+                Ok(s) => Response::LaptopStatus(s),
+                Err(e) => Response::Error { message: e.to_string() },
+            }
+        }
         Request::LaptopSetBrightness { percent } => match hardware::set_brightness(percent).await {
             Ok(s) => Response::LaptopStatus(s),
             Err(e) => Response::Error { message: e.to_string() },
@@ -1369,6 +1380,7 @@ fn event_topic_for_request(req: &Request) -> Option<&'static str> {
         | Request::LaptopSetFnLock { .. }
         | Request::LaptopSetCharge { .. }
         | Request::LaptopSetPowerLimit { .. }
+        | Request::LaptopSetPowerLimitEx { .. }
         | Request::LaptopSetBrightness { .. }
         | Request::LaptopSetWebcam { .. }
         | Request::NightLightSet { .. }

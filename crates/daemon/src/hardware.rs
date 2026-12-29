@@ -402,12 +402,154 @@ fn spawn_webcam_reapply() {
     });
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RaplEntry {
+    pl1_w: u8,
+    pl2_w: u8,
+    tau_s: Option<u8>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RaplPlan {
+    global: Option<RaplEntry>,
+    per_mode: std::collections::HashMap<String, RaplEntry>,
+}
+
+impl RaplPlan {
+    fn for_mode(&self, mode: &str) -> Option<&RaplEntry> {
+        let k = mode.trim().to_ascii_lowercase();
+        let norm = match k.as_str() {
+            "saver" | "power-saver" | "battery" => "battery",
+            "perf" | "performance" => "performance",
+            "balanced" => "balanced",
+            _ => k.as_str(),
+        };
+        self.per_mode.get(norm).or(self.global.as_ref())
+    }
+
+    fn render(&self) -> String {
+        let fmt = |e: &RaplEntry| match e.tau_s {
+            Some(t) => format!("{} {} {t}", e.pl1_w, e.pl2_w),
+            None => format!("{} {}", e.pl1_w, e.pl2_w),
+        };
+        let mut lines = Vec::new();
+        if let Some(ref g) = self.global {
+            lines.push(fmt(g));
+        }
+        let mut keys: Vec<&String> = self.per_mode.keys().collect();
+        keys.sort();
+        for k in keys {
+            if let Some(e) = self.per_mode.get(k) {
+                lines.push(format!("{k}={}", fmt(e)));
+            }
+        }
+        let mut out = lines.join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out
+    }
+}
+
+fn parse_rapl_entry(raw: &str) -> Option<RaplEntry> {
+    let mut parts = raw.split_whitespace();
+    let pl1 = parts.next()?.parse::<u8>().ok()?;
+    let pl2 = parts.next()?.parse::<u8>().ok()?;
+    let tau_s = match parts.next() {
+        Some(t) => {
+            let v = t.parse::<u8>().ok()?;
+            if !(1..=120).contains(&v) {
+                return None;
+            }
+            Some(v)
+        }
+        None => None,
+    };
+    if (15..=65).contains(&pl1) && (pl1..=115).contains(&pl2) {
+        Some(RaplEntry {
+            pl1_w: pl1,
+            pl2_w: pl2,
+            tau_s,
+        })
+    } else {
+        None
+    }
+}
+
+fn parse_rapl_plan(raw: &str) -> RaplPlan {
+    let mut plan = RaplPlan::default();
+    for line in raw.lines() {
+        let s = line.trim();
+        if s.is_empty() || s.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = s.split_once('=') {
+            let key = k.trim().to_ascii_lowercase();
+            let norm = match key.as_str() {
+                "global" | "default" => "global",
+                "saver" | "power-saver" | "battery" => "battery",
+                "perf" | "performance" => "performance",
+                "balanced" => "balanced",
+                _ => continue,
+            };
+            if let Some(e) = parse_rapl_entry(v.trim()) {
+                if norm == "global" {
+                    plan.global = Some(e);
+                } else {
+                    plan.per_mode.insert(norm.into(), e);
+                }
+            }
+        } else if let Some(e) = parse_rapl_entry(s) {
+            plan.global = Some(e);
+        }
+    }
+    plan
+}
+
+#[cfg(test)]
+fn parse_rapl_conf(raw: &str) -> Option<(u8, u8)> {
+    let plan = parse_rapl_plan(raw);
+    plan.global.map(|e| (e.pl1_w, e.pl2_w))
+}
+
+fn current_tcc_mode_sync() -> Option<String> {
+    let out = std::process::Command::new("busctl")
+        .args([
+            "--system",
+            "call",
+            TCC_BUS,
+            TCC_PATH,
+            TCC_BUS,
+            "GetActiveProfileJSON",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    // Extract JSON string payload from busctl `s "..."` output
+    let txt = String::from_utf8_lossy(&out.stdout);
+    let inner = txt.trim().strip_prefix("s \"")?.strip_suffix('"')?;
+    let unesc = inner.replace("\\\"", "\"").replace("\\\\", "\\");
+    let v: Value = serde_json::from_str(&unesc).ok()?;
+    Some(classify_power_mode("", &v))
+}
+
 fn enforce_rapl_pref() {
-    if let Ok(raw) = fs::read_to_string(rapl_config_path())
-        && let Some((pl1, pl2)) = parse_rapl_conf(&raw)
-        && !rapl_all_bases_match(pl1, pl2)
+    let Ok(raw) = fs::read_to_string(rapl_config_path()) else {
+        return;
+    };
+    let plan = parse_rapl_plan(&raw);
+    let entry = if plan.per_mode.is_empty() {
+        plan.global.as_ref()
+    } else {
+        let mode = current_tcc_mode_sync().unwrap_or_else(|| "balanced".into());
+        plan.for_mode(&mode)
+    };
+    if let Some(e) = entry
+        && !rapl_all_bases_match(e.pl1_w, e.pl2_w, e.tau_s)
     {
-        let _ = apply_rapl_raw(pl1, pl2);
+        let _ = apply_rapl_raw(e.pl1_w, e.pl2_w, e.tau_s);
     }
 }
 
@@ -424,32 +566,33 @@ fn spawn_rapl_reapply() {
     });
 }
 
-fn parse_rapl_conf(raw: &str) -> Option<(u8, u8)> {
-    let mut parts = raw.split_whitespace();
-    let pl1 = parts.next()?.parse::<u8>().ok()?;
-    let pl2 = parts.next()?.parse::<u8>().ok()?;
-    if (15..=65).contains(&pl1) && (pl1..=115).contains(&pl2) {
-        Some((pl1, pl2))
-    } else {
-        None
-    }
-}
+// Superseded by parse_rapl_plan above (retained helper kept directly in parse_rapl_plan block)
 
 pub fn read_rapl() -> RaplInfo {
     let mut found_any = false;
     let mut all_writable = true;
     let mut max_pl1_w = 0i64;
     let mut max_pl2_w = 0i64;
+    let mut max_tau_s = 0u8;
+    let mut tau_writable = false;
     for base_str in RAPL_BASES {
         let base = Path::new(base_str);
         let p0 = base.join("constraint_0_power_limit_uw");
         let p1 = base.join("constraint_1_power_limit_uw");
+        let tw0 = base.join("constraint_0_time_window_us");
         if !p0.exists() {
             continue;
         }
         found_any = true;
         let pl1 = (read_i64(&p0, 0) as f64 / 1_000_000.0).round() as i64;
         let pl2 = (read_i64(&p1, 0) as f64 / 1_000_000.0).round() as i64;
+        if tw0.exists() {
+            let ts = (read_i64(&tw0, 0) as f64 / 1_000_000.0).round().clamp(0.0, 255.0) as u8;
+            max_tau_s = max_tau_s.max(ts);
+            if fs::OpenOptions::new().write(true).open(&tw0).is_ok() {
+                tau_writable = true;
+            }
+        }
         // Report the highest active limit across MSR & MMIO so silent MMIO drift is never hidden!
         max_pl1_w = max_pl1_w.max(pl1);
         max_pl2_w = max_pl2_w.max(pl2);
@@ -465,15 +608,18 @@ pub fn read_rapl() -> RaplInfo {
         writable: all_writable,
         pl1_w: max_pl1_w,
         pl2_w: max_pl2_w,
+        tau_s: max_tau_s,
+        tau_writable,
     }
 }
 
-fn rapl_all_bases_match(pl1_w: u8, pl2_w: u8) -> bool {
+fn rapl_all_bases_match(pl1_w: u8, pl2_w: u8, tau_s: Option<u8>) -> bool {
     let mut checked = false;
     for base_str in RAPL_BASES {
         let base = Path::new(base_str);
         let p0 = base.join("constraint_0_power_limit_uw");
         let p1 = base.join("constraint_1_power_limit_uw");
+        let tw0 = base.join("constraint_0_time_window_us");
         if p0.exists() {
             checked = true;
             let cur0 = (read_i64(&p0, 0) as f64 / 1_000_000.0).round() as i64;
@@ -488,23 +634,39 @@ fn rapl_all_bases_match(pl1_w: u8, pl2_w: u8) -> bool {
                 return false;
             }
         }
+        if let Some(t) = tau_s
+            && tw0.exists()
+            && fs::OpenOptions::new().write(true).open(&tw0).is_ok()
+        {
+            let cur_t = (read_i64(&tw0, 0) as f64 / 1_000_000.0).round() as i64;
+            if (cur_t - i64::from(t)).abs() > 2 {
+                return false;
+            }
+        }
     }
     checked
 }
 
-fn apply_rapl_raw(pl1_w: u8, pl2_w: u8) -> Result<()> {
+fn apply_rapl_raw(pl1_w: u8, pl2_w: u8, tau_s: Option<u8>) -> Result<()> {
     if !(15..=65).contains(&pl1_w) || !(pl1_w..=115).contains(&pl2_w) {
         return Err(anyhow!(
-            "Rentang aman i5-12450H: PL1 15..65 W dan PL2 PL1..115 W"
+            "Safe range for i5-12450H: PL1 15..65 W and PL2 PL1..115 W"
         ));
+    }
+    if let Some(t) = tau_s
+        && !(1..=120).contains(&t)
+    {
+        return Err(anyhow!("Safe tau time window: 1..120 seconds"));
     }
     let pl1_uw = (u64::from(pl1_w) * 1_000_000).to_string();
     let pl2_uw = (u64::from(pl2_w) * 1_000_000).to_string();
+    let tau_us = tau_s.map(|t| (u64::from(t) * 1_000_000).to_string());
     let mut wrote_any = false;
     let mut last_err = None;
     for base in RAPL_BASES {
         let p0 = Path::new(base).join("constraint_0_power_limit_uw");
         let p1 = Path::new(base).join("constraint_1_power_limit_uw");
+        let tw0 = Path::new(base).join("constraint_0_time_window_us");
         if p0.exists() {
             match fs::write(&p0, &pl1_uw) {
                 Ok(()) => wrote_any = true,
@@ -517,10 +679,16 @@ fn apply_rapl_raw(pl1_w: u8, pl2_w: u8) -> Result<()> {
                 Err(e) => last_err = Some(e),
             }
         }
+        if let Some(ref ts) = tau_us
+            && tw0.exists()
+        {
+            // Optional: ignore permission error if udev rule does not expose time_window_us
+            let _ = fs::write(&tw0, ts);
+        }
     }
     if !wrote_any {
         return Err(anyhow!(
-            "Akses RAPL belum dibuka ({}). Jalankan sekali: sudo ~/.local/bin/gaming-system-setup.sh",
+            "RAPL write access not enabled ({}). Run once: sudo ~/.local/bin/gaming-system-setup.sh",
             last_err
                 .map(|e| e.to_string())
                 .unwrap_or_else(|| "permission denied".into())
@@ -530,12 +698,64 @@ fn apply_rapl_raw(pl1_w: u8, pl2_w: u8) -> Result<()> {
 }
 
 pub async fn set_power_limit(pl1_w: u8, pl2_w: u8) -> Result<LaptopStatus> {
-    apply_rapl_raw(pl1_w, pl2_w)?;
+    set_power_limit_for_mode(None, pl1_w, pl2_w, None).await
+}
+
+pub async fn set_power_limit_for_mode(
+    mode: Option<&str>,
+    pl1_w: u8,
+    pl2_w: u8,
+    tau_s: Option<u8>,
+) -> Result<LaptopStatus> {
+    if !(15..=65).contains(&pl1_w) || !(pl1_w..=115).contains(&pl2_w) {
+        return Err(anyhow!(
+            "Safe range for i5-12450H: PL1 15..65 W and PL2 PL1..115 W"
+        ));
+    }
+    if let Some(t) = tau_s
+        && !(1..=120).contains(&t)
+    {
+        return Err(anyhow!("Safe tau time window: 1..120 seconds"));
+    }
+
     let cfg = rapl_config_path();
+    let mut plan = fs::read_to_string(&cfg)
+        .map(|s| parse_rapl_plan(&s))
+        .unwrap_or_default();
+    let scope = mode
+        .map(|m| m.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let new_entry = RaplEntry {
+        pl1_w,
+        pl2_w,
+        tau_s,
+    };
+    let apply_now = match scope.as_str() {
+        "" | "global" | "default" => {
+            plan.global = Some(new_entry);
+            true
+        }
+        "battery" | "saver" | "power-saver" => {
+            plan.per_mode.insert("battery".into(), new_entry);
+            current_tcc_mode_sync().as_deref() == Some("battery")
+        }
+        "balanced" => {
+            plan.per_mode.insert("balanced".into(), new_entry);
+            current_tcc_mode_sync().as_deref() == Some("balanced")
+        }
+        "performance" | "perf" => {
+            plan.per_mode.insert("performance".into(), new_entry);
+            current_tcc_mode_sync().as_deref() == Some("performance")
+        }
+        other => return Err(anyhow!("Unknown RAPL mode scope: {other}")),
+    };
+    if apply_now {
+        apply_rapl_raw(pl1_w, pl2_w, tau_s)?;
+    }
     if let Some(parent) = cfg.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::write(&cfg, format!("{pl1_w} {pl2_w}\n"));
+    let _ = fs::write(&cfg, plan.render());
     Ok(gather_status().await)
 }
 
@@ -815,10 +1035,15 @@ pub async fn set_mode(mode: &str) -> Result<LaptopStatus> {
         "balanced" => {
             if let Ok(cur_str) = active_res {
                 let cur: Value = serde_json::from_str(&cur_str).unwrap_or(Value::Null);
-                let target_id = if classify_fan_mode(&cur) == "max"
+                let cur_fan = classify_fan_mode(&cur);
+                let target_id = if cur_fan == "max"
                     && has_custom_tcc_profile(&conn, "__balanced_max_fan__").await
                 {
                     "__balanced_max_fan__"
+                } else if cur_fan == "silent"
+                    && has_custom_tcc_profile(&conn, "__silent_custom_profile__").await
+                {
+                    "__silent_custom_profile__"
                 } else {
                     "__default_custom_profile__"
                 };
@@ -837,10 +1062,15 @@ pub async fn set_mode(mode: &str) -> Result<LaptopStatus> {
         "battery" | "saver" | "power-saver" => {
             if let Ok(cur_str) = active_res {
                 let cur: Value = serde_json::from_str(&cur_str).unwrap_or(Value::Null);
-                let target_id = if classify_fan_mode(&cur) == "max"
+                let cur_fan = classify_fan_mode(&cur);
+                let target_id = if cur_fan == "max"
                     && has_custom_tcc_profile(&conn, "__battery_max_fan__").await
                 {
                     "__battery_max_fan__"
+                } else if cur_fan == "silent"
+                    && has_custom_tcc_profile(&conn, "__silent_custom_profile__").await
+                {
+                    "__silent_custom_profile__"
                 } else {
                     "__battery_custom_profile__"
                 };
@@ -880,7 +1110,8 @@ pub async fn set_fan(fan_mode: &str) -> Result<LaptopStatus> {
             }
             _ => "__default_custom_profile__",
         },
-        "quiet" => "__legacy_cool_and_breezy__",
+        // Avoid legacy __legacy_cool_and_breezy__ which drops custom fan curves & ODM sync!
+        "quiet" => "__battery_custom_profile__",
         "silent" => {
             if has_custom_tcc_profile(&conn, "__silent_custom_profile__").await {
                 "__silent_custom_profile__"
@@ -1248,5 +1479,30 @@ mod tests {
         assert_eq!(parse_rapl_conf("10 65"), None);
         assert_eq!(parse_rapl_conf("65 40"), None);
         assert_eq!(parse_rapl_conf("65 200"), None);
+    }
+
+    #[test]
+    fn parses_rapl_plan_with_tau_and_per_mode_overrides() {
+        let raw = "35 55 8\nbalanced=30 45 6\nperformance=45 65 28\nbattery=20 30\n";
+        let plan = parse_rapl_plan(raw);
+        assert_eq!(
+            plan.for_mode("balanced"),
+            Some(&RaplEntry { pl1_w: 30, pl2_w: 45, tau_s: Some(6) })
+        );
+        assert_eq!(
+            plan.for_mode("performance"),
+            Some(&RaplEntry { pl1_w: 45, pl2_w: 65, tau_s: Some(28) })
+        );
+        assert_eq!(
+            plan.for_mode("saver"),
+            Some(&RaplEntry { pl1_w: 20, pl2_w: 30, tau_s: None })
+        );
+        assert_eq!(
+            plan.for_mode("unknown"),
+            Some(&RaplEntry { pl1_w: 35, pl2_w: 55, tau_s: Some(8) })
+        );
+        assert!(parse_rapl_entry("35 55 200").is_none());
+        let rt = parse_rapl_plan(&plan.render());
+        assert_eq!(rt, plan);
     }
 }

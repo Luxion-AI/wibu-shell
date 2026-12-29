@@ -463,7 +463,8 @@ fn usage() -> i32 {
            config get\n\
            niri status | focus-ws <id> | focus-win <id> | close-win <id>\n\
            laptop status | set-mode <mode> | set-fan <fan> | set-kbd <b r g bl> |\n\
-                  set-fn-lock <bool> | set-charge <start> <end> | set-rapl <pl1> <pl2> | set-brightness <pct> |\n\
+                  set-fn-lock <bool> | set-charge <start> <end> | set-rapl <pl1> <pl2> [tau_s] |\n\
+                  rapl-mode <global|balanced|performance|battery> <pl1> <pl2> [tau_s] | set-brightness <pct> |\n\
                   set-webcam <bool>\n\
            audio status | bypass <bool> | preset <name> | recognize\n\
            sys status | wifi-scan | wifi-connect <ssid> [password] | bt-scan <bool> |\n\
@@ -843,6 +844,33 @@ fn run() -> Result<i32> {
             Request::LaptopSetPowerLimit {
                 pl1_w: pl1.parse()?,
                 pl2_w: pl2.parse()?,
+            },
+            true,
+        ),
+        ["laptop", "set-rapl", pl1, pl2, tau] => (
+            Request::LaptopSetPowerLimitEx {
+                pl1_w: pl1.parse()?,
+                pl2_w: pl2.parse()?,
+                tau_s: Some(tau.parse()?),
+                mode: None,
+            },
+            true,
+        ),
+        ["laptop", "rapl-mode", scope, pl1, pl2] => (
+            Request::LaptopSetPowerLimitEx {
+                pl1_w: pl1.parse()?,
+                pl2_w: pl2.parse()?,
+                tau_s: None,
+                mode: Some((*scope).into()),
+            },
+            true,
+        ),
+        ["laptop", "rapl-mode", scope, pl1, pl2, tau] => (
+            Request::LaptopSetPowerLimitEx {
+                pl1_w: pl1.parse()?,
+                pl2_w: pl2.parse()?,
+                tau_s: Some(tau.parse()?),
+                mode: Some((*scope).into()),
             },
             true,
         ),

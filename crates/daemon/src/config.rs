@@ -71,6 +71,7 @@ pub fn parse_toml_str(raw: &str) -> ShellConfig {
             "auto_cinema" => cfg.auto_cinema = parse_bool(val),
             "auto_game" => cfg.auto_game = parse_bool(val),
             "game_hud_on_game" => cfg.game_hud_on_game = parse_bool(val),
+            "power_lock" => cfg.power_lock = parse_bool(val),
             "hud_x" => {
                 if let Ok(x) = val.parse::<i32>() {
                     cfg.hud_x = x.clamp(-1, 7680);
@@ -264,6 +265,7 @@ clip_auto_paste = {}\n\n\
 auto_cinema = {}\n\
 auto_game = {}\n\
 game_hud_on_game = {}\n\
+power_lock = {}\n\
 hud_x = {}\n\
 hud_y = {}\n\n\
 [theme]\n\
@@ -308,6 +310,7 @@ local_dir = \"{}\"\n",
         cfg.auto_cinema,
         cfg.auto_game,
         cfg.game_hud_on_game,
+        cfg.power_lock,
         cfg.hud_x,
         cfg.hud_y,
         cfg.matugen_scheme,
@@ -373,6 +376,7 @@ mod tests {
             auto_cinema: false,
             auto_game: true,
             game_hud_on_game: true,
+            power_lock: false,
             hud_x: 120,
             hud_y: 960,
             matugen_scheme: "scheme-vibrant".into(),
@@ -413,6 +417,7 @@ mod tests {
         assert!(!parsed.clock_24h);
         assert!(parsed.clock_seconds);
         assert!(!parsed.clip_auto_paste);
+        assert!(!parsed.power_lock);
         assert!(!parsed.auto_cinema);
         assert_eq!(parsed.matugen_scheme, "scheme-vibrant");
         assert!((parsed.matugen_contrast - 0.35).abs() < 0.01);

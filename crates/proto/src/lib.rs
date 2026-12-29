@@ -92,6 +92,14 @@ pub enum Request {
     LaptopSetFnLock { enabled: bool },
     LaptopSetCharge { start: u8, end: u8 },
     LaptopSetPowerLimit { pl1_w: u8, pl2_w: u8 },
+    LaptopSetPowerLimitEx {
+        pl1_w: u8,
+        pl2_w: u8,
+        #[serde(default)]
+        tau_s: Option<u8>,
+        #[serde(default)]
+        mode: Option<String>,
+    },
     LaptopSetBrightness { percent: u8 },
     LaptopSetWebcam { enabled: bool },
     AudioStatus,
@@ -767,6 +775,8 @@ pub struct ShellConfig {
     pub auto_cinema: bool,
     pub auto_game: bool,
     pub game_hud_on_game: bool,
+    #[serde(default = "default_true_bool")]
+    pub power_lock: bool,
     #[serde(default = "default_hud_coord")]
     pub hud_x: i32,
     #[serde(default = "default_hud_coord")]
@@ -820,6 +830,7 @@ impl Default for ShellConfig {
             auto_cinema: true,
             auto_game: true,
             game_hud_on_game: true,
+            power_lock: true,
             hud_x: -1,
             hud_y: -1,
             matugen_scheme: "scheme-tonal-spot".into(),
@@ -1072,6 +1083,10 @@ pub struct RaplInfo {
     pub writable: bool,
     pub pl1_w: i64,
     pub pl2_w: i64,
+    #[serde(default)]
+    pub tau_s: u8,
+    #[serde(default)]
+    pub tau_writable: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

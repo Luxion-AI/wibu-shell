@@ -131,9 +131,11 @@ pub async fn apply_scene(
     })
     .await;
 
-    // Hardware power, fan & internal backlight
-    let _ = hardware::set_mode(spec.power_mode).await;
-    let _ = hardware::set_fan(spec.fan_mode).await;
+    // Respect Manual Power Lock: skip power/fan switching when user locked manual control!
+    if !updated_cfg.power_lock {
+        let _ = hardware::set_mode(spec.power_mode).await;
+        let _ = hardware::set_fan(spec.fan_mode).await;
+    }
     let _ = hardware::set_brightness(spec.edp_brightness).await;
 
     // Per-monitor brightness + color warmth (eDP keeps LED backlight; external uses LUT)
@@ -174,5 +176,9 @@ pub async fn apply_scene(
     events::emit("modes");
     events::emit("notify");
 
-    Ok(format!("Scene applied: {}", spec.label))
+    if updated_cfg.power_lock {
+        Ok(format!("Scene applied: {} (power locked)", spec.label))
+    } else {
+        Ok(format!("Scene applied: {}", spec.label))
+    }
 }
