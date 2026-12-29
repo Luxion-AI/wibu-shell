@@ -12,6 +12,39 @@ DO_SYNC=0
 NO_SYSTEMD="${WIBU_NO_SYSTEMD:-0}"
 SKIP_BUILD=0
 
+# Colors (disabled when NO_COLOR is set or stdout is not a TTY)
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_RESET=$'\033[0m'
+    C_BOLD=$'\033[1m'
+    C_DIM=$'\033[2m'
+    C_MINT=$'\033[1;38;2;179;225;184m'
+    C_CYAN=$'\033[1;38;2;137;220;235m'
+    C_GREEN=$'\033[1;38;2;152;226;163m'
+    C_AMBER=$'\033[1;38;2;255;224;102m'
+    C_CORAL=$'\033[1;38;2;244;108;138m'
+else
+    C_RESET=""; C_BOLD=""; C_DIM=""; C_MINT=""; C_CYAN=""; C_GREEN=""; C_AMBER=""; C_CORAL=""
+fi
+
+INSTALL_START="$(date +%s)"
+
+banner() {
+    local title="$1" sub="$2"
+    local line="──────────────────────────────────────────────────────"
+    printf "\n%s╭%s╮%s\n" "$C_MINT" "$line" "$C_RESET"
+    printf "%s│%s  %s%-50s%s  %s│%s\n" "$C_MINT" "$C_RESET" "$C_BOLD" "$title" "$C_RESET" "$C_MINT" "$C_RESET"
+    printf "%s│%s  %s%-50s%s  %s│%s\n" "$C_MINT" "$C_RESET" "$C_DIM" "$sub" "$C_RESET" "$C_MINT" "$C_RESET"
+    printf "%s╰%s╯%s\n\n" "$C_MINT" "$line" "$C_RESET"
+}
+
+step() {
+    printf "%s▸%s %s[%s]%s %s%s%s\n" "$C_CYAN" "$C_RESET" "$C_BOLD" "$1" "$C_RESET" "$C_BOLD" "$2" "$C_RESET"
+}
+
+ok()   { printf "  %s✓%s %s\n" "$C_GREEN" "$C_RESET" "$1"; }
+warn() { printf "  %s!%s %s\n" "$C_AMBER" "$C_RESET" "$1"; }
+err()  { printf "  %s✗%s %s\n" "$C_CORAL" "$C_RESET" "$1" >&2; }
+
 usage() {
     cat <<'EOF'
 Wibu-Shell Installer (https://github.com/Luxion-AI/wibu-shell)
@@ -33,7 +66,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --prefix)
             if [ $# -lt 2 ]; then
-                echo "Error: --prefix requires a directory argument." >&2
+                err "--prefix requires a directory argument."
                 exit 2
             fi
             BIN_DIR="$2"
@@ -56,7 +89,7 @@ while [ $# -gt 0 ]; do
             exit 0
             ;;
         *)
-            echo "Error: Unknown option '$1'. Run with --help for usage." >&2
+            err "Unknown option '$1'. Run with --help for usage."
             exit 2
             ;;
     esac
@@ -73,7 +106,7 @@ check_build_deps() {
         missing+=("C compiler (gcc/clang)")
     fi
     if [ "${#missing[@]}" -gt 0 ]; then
-        echo "Error: Missing required build tools: ${missing[*]}" >&2
+        err "Missing required build tools: ${missing[*]}"
         echo "" >&2
         echo "Install build prerequisites first:" >&2
         echo "  Arch / CachyOS: sudo pacman -S --needed base-devel git rust pkgconf pam wayland libxkbcommon pipewire" >&2
@@ -90,7 +123,7 @@ check_build_deps() {
             has_pam=1
         fi
         if [ "$has_pam" -eq 0 ]; then
-            echo "Error: libpam development library not found (needed to link wibu-lock)." >&2
+            err "libpam development library not found (needed to link wibu-lock)."
             echo "  Arch / CachyOS: sudo pacman -S --needed pam" >&2
             echo "  Fedora:         sudo dnf install pam-devel" >&2
             echo "  Debian/Ubuntu:  sudo apt install libpam0g-dev" >&2
@@ -99,6 +132,7 @@ check_build_deps() {
     fi
 }
 
+banner "Wibu-Shell Installer" "Target: $BIN_DIR"
 check_build_deps
 
 # Detect local repo if run as ./install.sh; otherwise clone/pull when piped via curl | bash
@@ -113,36 +147,40 @@ fi
 if [ -z "$ROOT" ]; then
     ROOT="$DEFAULT_REPO"
     if [ -d "$ROOT/.git" ]; then
-        echo "[0/4] Updating repository in $ROOT..."
+        step "0/4" "Updating repository in $ROOT"
         git -C "$ROOT" pull --ff-only
     else
-        echo "[0/4] Cloning $REPO_URL to $ROOT..."
+        step "0/4" "Cloning $REPO_URL to $ROOT"
         mkdir -p "$(dirname "$ROOT")"
         git clone "$REPO_URL" "$ROOT"
     fi
 fi
 
 if [ "$SKIP_BUILD" -eq 1 ]; then
-    echo "[1/4] Skipping cargo build (--skip-build); verifying existing release binaries..."
+    step "1/4" "Skipping cargo build (--skip-build)"
     for bin in wibud wibu-ctl wibu-ui wibu-lock wibu-setup; do
         if [ ! -x "$ROOT/target/release/$bin" ]; then
-            echo "Error: Missing $ROOT/target/release/$bin (run without --skip-build first)." >&2
+            err "Missing $ROOT/target/release/$bin (run without --skip-build first)."
             exit 1
         fi
     done
+    ok "All 5 prebuilt release binaries verified"
 else
-    echo "[1/4] Building release binaries (workspace: wibud, wibu-ctl, wibu-ui, wibu-lock, wibu-setup)..."
+    step "1/4" "Building release binaries (5 binaries)"
+    BUILD_T0="$(date +%s)"
     cargo build --release --manifest-path "$ROOT/Cargo.toml" --workspace
+    ok "Release build complete in $(( $(date +%s) - BUILD_T0 ))s"
 fi
 
-echo "[2/4] Installing binaries atomically to $BIN_DIR..."
+step "2/4" "Installing binaries atomically to $BIN_DIR"
 mkdir -p "$BIN_DIR" "$UNIT_DIR" "${CFG_DIR}/wibu-shell"
 for bin in wibud wibu-ctl wibu-ui wibu-lock wibu-setup; do
     install -Dm755 "$ROOT/target/release/$bin" "$BIN_DIR/.$bin.new"
     mv -f "$BIN_DIR/.$bin.new" "$BIN_DIR/$bin"
 done
+ok "Installed wibud, wibu-ctl, wibu-ui, wibu-lock, wibu-setup"
 
-echo "[3/4] Installing user systemd services, webapp icons & default config..."
+step "3/4" "Installing systemd user units, icons & default config"
 if [ "$BIN_DIR" = "$HOME/.local/bin" ]; then
     sed "s|/usr/bin/wibud|$BIN_DIR/wibud|g" \
         "$ROOT/packaging/systemd/wibud.service" > "$UNIT_DIR/wibud.service"
@@ -176,39 +214,43 @@ if [ "$NO_SYSTEMD" != "1" ] && command -v systemctl >/dev/null 2>&1; then
                 systemctl --user start "$svc" >/dev/null 2>&1 || true
             fi
         done
+        ok "Enabled & restarted wibud.service and wibu-ui.service"
     else
-        echo "Note: systemd --user bus unavailable in this session; enable later with:"
-        echo "  systemctl --user enable --now wibud.service wibu-ui.service"
+        warn "systemd --user bus unavailable; enable later with: systemctl --user enable --now wibud.service wibu-ui.service"
     fi
+else
+    ok "Unit files installed (systemd reload skipped)"
 fi
 
 if [ "$DO_SYNC" -eq 1 ]; then
-    echo "[3.5/4] Syncing dotfiles from $ROOT..."
+    step "3.5/4" "Syncing dotfiles from $ROOT"
     PATH="$BIN_DIR:$PATH" "$BIN_DIR/wibu-setup" sync --repo "$ROOT"
 fi
 
-echo "[4/4] Running diagnostics..."
+step "4/4" "Running diagnostics"
 PATH="$BIN_DIR:$PATH" "$BIN_DIR/wibu-setup" doctor || true
 
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
     *)
         echo ""
-        echo "WARNING: $BIN_DIR is not in your current PATH!"
-        echo "Add it so Niri keybinds & shell commands can find wibu-ctl / wibu-lock:"
-        echo "  Fish:      fish_add_path \"$BIN_DIR\""
-        echo "  Bash/Zsh:  export PATH=\"$BIN_DIR:\$PATH\""
+        warn "$BIN_DIR is not in your current PATH!"
+        echo "    Fish:      fish_add_path \"$BIN_DIR\""
+        echo "    Bash/Zsh:  export PATH=\"$BIN_DIR:\$PATH\""
         ;;
 esac
 
-echo ""
-echo "Done! Wibu-Shell installed cleanly to $BIN_DIR."
+ELAPSED="$(( $(date +%s) - INSTALL_START ))"
+line="──────────────────────────────────────────────────────"
+printf "\n%s╭%s╮%s\n" "$C_GREEN" "$line" "$C_RESET"
+printf "%s│%s  %s%-50s%s  %s│%s\n" "$C_GREEN" "$C_RESET" "$C_GREEN" "Wibu-Shell Ready (${ELAPSED}s)" "$C_RESET" "$C_GREEN" "$C_RESET"
+printf "%s│%s  %s%-50s%s  %s│%s\n" "$C_GREEN" "$C_RESET" "$C_RESET" "Prefix: $BIN_DIR" "$C_RESET" "$C_GREEN" "$C_RESET"
+printf "%s╰%s╯%s\n\n" "$C_GREEN" "$line" "$C_RESET"
+
 echo "Useful commands:"
-echo "  wibu-setup sync --dry-run    # preview dotfiles from repo before applying"
-echo "  wibu-setup sync              # apply dotfiles to ~/.config/* (auto-validates Niri)"
-echo "  wibu-setup update --sync     # pull latest Luxion-AI/wibu-shell, rebuild & restart"
-echo "  wibu-ctl ui launcher         # open 2.5D ROG Phone 9 Omni-Launcher (Mod+Space)"
-echo "  wibu-ctl ui pocket           # open WibuPhone OS 2.5 Virtual Smartphone (Mod+M)"
-echo "  wibu-ctl ui panel            # open 4-tab Control Hub (Mod+A)"
-echo "  wibu-ctl ui settings         # open Live Wibu Settings Studio"
-echo "  wibu-lock                    # lock screen (native Wayland ext-session-lock-v1)"
+echo "  wibu-setup update --check      # check GitHub commits & repo status"
+echo "  wibu-setup update --sync       # pull latest, rebuild, restart & sync dotfiles"
+echo "  wibu-setup upgrade-system      # upgrade Arch/AUR packages with summary"
+echo "  wibu-setup sync --dry-run      # preview dotfiles before applying"
+echo "  wibu-ctl ui launcher           # open 2.5D Omni-Launcher (Mod+Space)"
+echo "  wibu-ctl ui settings           # open Live Settings Studio (Mod+I)"

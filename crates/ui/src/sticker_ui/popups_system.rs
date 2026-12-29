@@ -1021,21 +1021,55 @@ pub(super) fn popup_privacy<'a, M: Clone + 'a>(
             )
 }
 
+fn is_core_package(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("linux")
+        || n.starts_with("nvidia")
+        || n.starts_with("mesa")
+        || n.starts_with("systemd")
+        || n.starts_with("wayland")
+        || n.starts_with("wlroots")
+        || matches!(
+            n.as_str(),
+            "niri" | "sddm" | "plymouth" | "glibc" | "limine" | "mkinitcpio" | "pipewire"
+        )
+}
+
+fn format_checked_ago(checked_at: u64) -> String {
+    if checked_at == 0 {
+        return String::new();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let secs = now.saturating_sub(checked_at);
+    if secs < 60 {
+        "Just now".into()
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else {
+        format!("{}h ago", secs / 3600)
+    }
+}
+
 pub(super) fn popup_updates<'a, M: Clone + 'a>(
     args: &BarViewArgs<'a>,
     c: SekaiPalette,
     map_msg: fn(ViewAction) -> M,
 ) -> Option<Element<'a, M>> {
             let u = args.updates;
+            let checked_ago = format_checked_ago(u.checked_at);
             let subtitle = match u.check_state.as_str() {
-                "checking" => "Memeriksa...".to_string(),
-                "nocmd" => "checkupdates missing".to_string(),
+                "checking" => "Scanning...".to_string(),
+                "nocmd" => "pacman-contrib missing".to_string(),
                 "error" => "Check failed".to_string(),
-                _ if u.total == 0 => "Terkini".to_string(),
+                _ if u.total == 0 && !checked_ago.is_empty() => format!("Clean · {checked_ago}"),
+                _ if u.total == 0 => "Up to date".to_string(),
                 _ if u.aur_count > 0 => format!("{} repo · {} AUR", u.repo_count, u.aur_count),
                 _ => format!("{} repo", u.repo_count),
             };
-            let nudging = u.total >= 25;
+            let nudging = u.total >= 25 || u.wibu_behind > 0;
             let header = sekai_hero_plate(
                 row![
                     column![
@@ -1050,12 +1084,18 @@ pub(super) fn popup_updates<'a, M: Clone + 'a>(
                         .align_y(Alignment::Center),
                         sticker_text(
                             if u.total > 0 {
-                                format!("{} paket", u.total)
+                                format!("{} pkg{}", u.total, if u.total == 1 { "" } else { "s" })
+                            } else if u.check_state == "checking" {
+                                "Checking".into()
+                            } else if u.check_state == "nocmd" {
+                                "Setup Tool".into()
+                            } else if u.check_state == "error" {
+                                "Retry".into()
                             } else {
                                 "Up to Date".into()
                             },
                             20.0,
-                            152.0,
+                            156.0,
                             28.0,
                             c.number_fill,
                             c.ring_white,
@@ -1068,7 +1108,7 @@ pub(super) fn popup_updates<'a, M: Clone + 'a>(
                     sekai_chip_pill(
                         text(subtitle)
                             .font(BOLD_FONT)
-                            .size(9.8)
+                            .size(9.6)
                             .color(c.ring_white)
                             .wrapping(text::Wrapping::None)
                             .into(),
@@ -1096,13 +1136,25 @@ pub(super) fn popup_updates<'a, M: Clone + 'a>(
             let wibu_strip: Element<'a, M> = {
                 let behind = u.wibu_behind;
                 let status_str = if behind > 0 {
-                    format!("{behind} commit baru di Luxion-AI/wibu-shell ({})", u.wibu_latest_sha)
-                } else if !u.wibu_latest_sha.is_empty() {
-                    format!("Wibu-Shell terkini · origin/main @ {}", u.wibu_latest_sha)
+                    if !u.wibu_local_sha.is_empty() && !u.wibu_latest_sha.is_empty() {
+                        format!(
+                            "{behind} new commit{} ({} → {})",
+                            if behind == 1 { "" } else { "s" },
+                            u.wibu_local_sha,
+                            u.wibu_latest_sha
+                        )
+                    } else {
+                        format!(
+                            "{behind} new commit{} on origin/main",
+                            if behind == 1 { "" } else { "s" }
+                        )
+                    }
+                } else if !u.wibu_local_sha.is_empty() {
+                    format!("Wibu-Shell up to date · {}", u.wibu_local_sha)
                 } else {
                     "Wibu-Shell · Luxion-AI/wibu-shell".into()
                 };
-                container(
+                let mut strip_col = column![
                     row![
                         ms_icon_box(
                             if behind > 0 { "\u{e923}" } else { "\u{e86c}" },
@@ -1115,9 +1167,31 @@ pub(super) fn popup_updates<'a, M: Clone + 'a>(
                             .font(BOLD_FONT)
                             .size(10.0)
                             .color(c.ink)
+                            .wrapping(text::Wrapping::None)
                             .width(Length::Fill),
+                        if u.wibu_dirty {
+                            Element::from(
+                                container(
+                                    text("DIRTY")
+                                        .font(BOLD_FONT)
+                                        .size(8.2)
+                                        .color(c.on_accent),
+                                )
+                                .padding([1, 5])
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(c.coral)),
+                                    border: Border {
+                                        radius: 5.0.into(),
+                                        ..Default::default()
+                                    },
+                                    ..Default::default()
+                                }),
+                            )
+                        } else {
+                            Space::new().width(0.0).into()
+                        },
                         button(
-                            text(if behind > 0 { "Update Wibu" } else { "Sync" })
+                            text(if behind > 0 { "Update Wibu" } else { "Check" })
                                 .font(BOLD_FONT)
                                 .size(9.5)
                                 .color(if behind > 0 { c.on_accent } else { c.ink })
@@ -1132,7 +1206,11 @@ pub(super) fn popup_updates<'a, M: Clone + 'a>(
                                 c.surface_tile
                             })),
                             border: Border {
-                                color: if behind > 0 { c.line } else { c.surface_divider },
+                                color: if behind > 0 {
+                                    c.line
+                                } else {
+                                    c.surface_divider
+                                },
                                 width: 1.0,
                                 radius: 8.0.into(),
                             },
@@ -1140,51 +1218,101 @@ pub(super) fn popup_updates<'a, M: Clone + 'a>(
                         }),
                     ]
                     .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([6, 10])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(c.surface_hover)),
-                    border: Border {
-                        color: if behind > 0 { c.yellow } else { c.surface_divider },
-                        width: 1.1,
-                        radius: 10.0.into(),
-                    },
-                    ..Default::default()
-                })
-                .into()
+                    .align_y(Alignment::Center)
+                ]
+                .spacing(4);
+
+                if behind > 0 && !u.wibu_commits.is_empty() {
+                    let mut commits_col = column![].spacing(2);
+                    for line in u.wibu_commits.iter().take(3) {
+                        commits_col = commits_col.push(
+                            text(format!("• {}", truncate_chars(line, 44)))
+                                .size(9.2)
+                                .color(c.ink_sub)
+                                .wrapping(text::Wrapping::None),
+                        );
+                    }
+                    strip_col = strip_col.push(
+                        container(commits_col)
+                            .width(Length::Fill)
+                            .padding([4, 6])
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(c.surface_tile)),
+                                border: Border {
+                                    color: Color {
+                                        a: 0.35,
+                                        ..c.surface_divider
+                                    },
+                                    width: 1.0,
+                                    radius: 7.0.into(),
+                                },
+                                ..Default::default()
+                            }),
+                    );
+                }
+
+                container(strip_col)
+                    .width(Length::Fill)
+                    .padding([7, 10])
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(c.surface_hover)),
+                        border: Border {
+                            color: if behind > 0 {
+                                c.yellow
+                            } else {
+                                c.surface_divider
+                            },
+                            width: 1.1,
+                            radius: 10.0.into(),
+                        },
+                        ..Default::default()
+                    })
+                    .into()
             };
 
             let pkg_body: Element<'a, M> = if u.packages.is_empty() {
-                container(
-                    text(if u.check_state == "checking" {
-                        "Sedang memindai repositori Arch & AUR..."
-                    } else {
-                        "All packages are up to date."
-                    })
-                    .size(12.0)
-                    .color(c.ink_sub),
-                )
-                .width(Length::Fill)
-                .padding([16, 8])
-                .align_x(Alignment::Center)
-                .into()
+                let empty_msg = match u.check_state.as_str() {
+                    "checking" => "Scanning Arch & AUR repositories...",
+                    "nocmd" => "Install pacman-contrib to enable checkupdates.",
+                    "error" => "Could not check updates. Click Refresh to retry.",
+                    _ => "All system packages are up to date.",
+                };
+                container(text(empty_msg).size(11.5).color(c.ink_sub))
+                    .width(Length::Fill)
+                    .padding([16, 8])
+                    .align_x(Alignment::Center)
+                    .into()
             } else {
                 let mut list_col = column![].spacing(4);
                 for pkg in &u.packages {
+                    let is_core = is_core_package(&pkg.name);
                     let mut top_line = row![
                         text(truncate_chars(&pkg.name, 22))
                             .font(BOLD_FONT)
                             .size(11.5)
-                            .color(c.ink),
+                            .color(c.ink)
+                            .wrapping(text::Wrapping::None),
                         Space::new().width(Length::Fill),
                     ]
-                    .spacing(5)
+                    .spacing(4)
                     .align_y(Alignment::Center);
+                    if is_core {
+                        top_line = top_line.push(
+                            container(text("CORE").font(BOLD_FONT).size(8.2).color(c.ring_white))
+                                .padding([1, 5])
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(c.coral)),
+                                    border: Border {
+                                        radius: 6.0.into(),
+                                        ..Default::default()
+                                    },
+                                    ..Default::default()
+                                }),
+                        );
+                    }
                     if pkg.is_aur {
                         top_line = top_line.push(
-                            container(text("AUR").font(BOLD_FONT).size(8.5).color(c.on_accent))
+                            container(text("AUR").font(BOLD_FONT).size(8.2).color(c.on_accent))
                                 .padding([1, 5])
                                 .style(move |_| container::Style {
                                     background: Some(Background::Color(c.yellow)),
@@ -1206,7 +1334,8 @@ pub(super) fn popup_updates<'a, M: Clone + 'a>(
                                     truncate_chars(&pkg.new_ver, 16)
                                 ))
                                 .size(9.8)
-                                .color(c.accent_mint),
+                                .color(c.accent_mint)
+                                .wrapping(text::Wrapping::None),
                             ]
                             .spacing(1),
                         )
@@ -1216,14 +1345,27 @@ pub(super) fn popup_updates<'a, M: Clone + 'a>(
                             background: Some(Background::Color(c.surface_hover)),
                             border: Border {
                                 color: Color {
-                                    a: 0.30,
-                                    ..c.surface_divider
+                                    a: if is_core { 0.55 } else { 0.30 },
+                                    ..if is_core { c.coral } else { c.surface_divider }
                                 },
                                 width: 1.0,
                                 radius: 9.0.into(),
                             },
                             ..Default::default()
                         }),
+                    );
+                }
+                let hidden = u.total.saturating_sub(u.packages.len() as u32);
+                if hidden > 0 {
+                    list_col = list_col.push(
+                        container(
+                            text(format!("+{hidden} more package(s) in terminal view"))
+                                .size(9.5)
+                                .color(c.ink_sub),
+                        )
+                        .width(Length::Fill)
+                        .padding([4, 6])
+                        .align_x(Alignment::Center),
                     );
                 }
                 scrollable(list_col)
@@ -1239,7 +1381,7 @@ pub(super) fn popup_updates<'a, M: Clone + 'a>(
                 container(sekai_pill_btn(
                     row![
                         ms_icon_box("\u{e8d7}", 15.0, c.on_accent, 16.0, 16.0),
-                        text("Upgrade Terminal")
+                        text("Upgrade System")
                             .font(BOLD_FONT)
                             .size(11.5)
                             .color(c.on_accent)
@@ -1280,7 +1422,7 @@ pub(super) fn popup_updates<'a, M: Clone + 'a>(
 
             let card = mouse_area(sekai_card(
                 column![header, wibu_strip, pkg_body, actions].spacing(9).into(),
-                366.0,
+                372.0,
                 12,
                 c,
             ))

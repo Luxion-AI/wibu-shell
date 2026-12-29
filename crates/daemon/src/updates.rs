@@ -1,9 +1,10 @@
-//! Arch & AUR package updates checker inside `wibud`.
+//! Arch & AUR package updates checker + Wibu-Shell GitHub self-update status inside `wibud`.
 //!
 //! Uses `checkupdates` (from `pacman-contrib` — safe private sync DB copy, zero root!)
 //! and optionally `paru -Qua` / `yay -Qua` for AUR updates.
 
 use crate::notifications::{self, NotifyStore};
+use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -45,49 +46,87 @@ pub fn parse_pacman_update_lines(raw: &str, is_aur: bool, limit: usize) -> (u32,
     (total, list)
 }
 
-fn check_wibu_self_update() -> (u32, String) {
-    let home = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_default();
-    let repo_dir = home.join("Projects/wibu-shell");
-    if !repo_dir.join(".git").exists() {
-        return (0, String::new());
+struct WibuRepoStatus {
+    behind: u32,
+    local_sha: String,
+    latest_sha: String,
+    dirty: bool,
+    commits: Vec<String>,
+}
+
+fn git_stdout(repo_dir: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(args)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
     }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Some(s)
+}
+
+fn parse_pending_commits(raw: &str, limit: usize) -> Vec<String> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(limit)
+        .map(String::from)
+        .collect()
+}
+
+fn check_wibu_self_update() -> WibuRepoStatus {
+    let repo_dir = crate::config::load_repo_dir();
+    if !repo_dir.join(".git").exists() {
+        return WibuRepoStatus {
+            behind: 0,
+            local_sha: String::new(),
+            latest_sha: String::new(),
+            dirty: false,
+            commits: Vec::new(),
+        };
+    }
+
     let _ = Command::new("git")
-        .args(["-C", &repo_dir.to_string_lossy(), "fetch", "--quiet", "origin", "main"])
+        .arg("-C")
+        .arg(&repo_dir)
+        .args(["fetch", "--quiet", "origin", "main"])
         .output();
-    let behind = Command::new("git")
-        .args([
-            "-C",
-            &repo_dir.to_string_lossy(),
-            "rev-list",
-            "--count",
-            "HEAD..origin/main",
-        ])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok())
+
+    let local_sha = git_stdout(&repo_dir, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
+    let latest_sha =
+        git_stdout(&repo_dir, &["rev-parse", "--short", "origin/main"]).unwrap_or_default();
+    let behind = git_stdout(&repo_dir, &["rev-list", "--count", "HEAD..origin/main"])
+        .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(0);
-    let sha = Command::new("git")
-        .args([
-            "-C",
-            &repo_dir.to_string_lossy(),
-            "rev-parse",
-            "--short",
-            "origin/main",
-        ])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    (behind, sha)
+    let dirty = git_stdout(&repo_dir, &["status", "--porcelain"])
+        .map(|s| !s.is_empty())
+        .unwrap_or(false);
+    let commits = if behind > 0 {
+        git_stdout(
+            &repo_dir,
+            &["log", "--oneline", "--no-decorate", "-n", "5", "HEAD..origin/main"],
+        )
+        .map(|s| parse_pending_commits(&s, 5))
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    WibuRepoStatus {
+        behind,
+        local_sha,
+        latest_sha,
+        dirty,
+        commits,
+    }
 }
 
 pub fn check_updates_sync(check_aur: bool) -> UpdatesSnapshot {
     let checked_at = now_epoch();
-    let (wibu_behind, wibu_latest_sha) = check_wibu_self_update();
+    let repo = check_wibu_self_update();
     let repo_out = Command::new("checkupdates").output();
     let (repo_count, mut packages) = match repo_out {
         Ok(out) => match out.status.code() {
@@ -97,6 +136,11 @@ pub fn check_updates_sync(check_aur: bool) -> UpdatesSnapshot {
                 return UpdatesSnapshot {
                     check_state: "error".into(),
                     checked_at,
+                    wibu_behind: repo.behind,
+                    wibu_local_sha: repo.local_sha,
+                    wibu_latest_sha: repo.latest_sha,
+                    wibu_dirty: repo.dirty,
+                    wibu_commits: repo.commits,
                     ..Default::default()
                 };
             }
@@ -105,6 +149,11 @@ pub fn check_updates_sync(check_aur: bool) -> UpdatesSnapshot {
             return UpdatesSnapshot {
                 check_state: "nocmd".into(),
                 checked_at,
+                wibu_behind: repo.behind,
+                wibu_local_sha: repo.local_sha,
+                wibu_latest_sha: repo.latest_sha,
+                wibu_dirty: repo.dirty,
+                wibu_commits: repo.commits,
                 ..Default::default()
             };
         }
@@ -112,6 +161,11 @@ pub fn check_updates_sync(check_aur: bool) -> UpdatesSnapshot {
             return UpdatesSnapshot {
                 check_state: "error".into(),
                 checked_at,
+                wibu_behind: repo.behind,
+                wibu_local_sha: repo.local_sha,
+                wibu_latest_sha: repo.latest_sha,
+                wibu_dirty: repo.dirty,
+                wibu_commits: repo.commits,
                 ..Default::default()
             };
         }
@@ -140,8 +194,11 @@ pub fn check_updates_sync(check_aur: bool) -> UpdatesSnapshot {
         total: repo_count.saturating_add(aur_count),
         packages,
         checked_at,
-        wibu_behind,
-        wibu_latest_sha,
+        wibu_behind: repo.behind,
+        wibu_local_sha: repo.local_sha,
+        wibu_latest_sha: repo.latest_sha,
+        wibu_dirty: repo.dirty,
+        wibu_commits: repo.commits,
     }
 }
 
@@ -162,6 +219,7 @@ pub async fn refresh_now(
             ..Default::default()
         });
     *store.write().await = snap.clone();
+    crate::events::emit("updates");
     snap
 }
 
@@ -178,24 +236,41 @@ pub async fn run_updates_loop(
         let enabled = cfg_lock.read().await.bar_show_updates;
         if enabled {
             let snap = refresh_now(&store, &cfg_lock).await;
-            if !nudged && snap.check_state == "ok" && snap.total >= NUDGE_THRESHOLD {
+            if !nudged && snap.check_state == "ok" && (snap.total >= NUDGE_THRESHOLD || snap.wibu_behind > 0) {
                 nudged = true;
-                let body = if snap.aur_count > 0 {
-                    format!("{} paket repo · {} AUR menunggu diperbarui.", snap.repo_count, snap.aur_count)
+                let (title, body) = if snap.wibu_behind > 0 && snap.total >= NUDGE_THRESHOLD {
+                    (
+                        format!("{} Updates + Wibu-Shell", snap.total),
+                        format!(
+                            "{} repo · {} AUR · {} new commit(s) on origin/main.",
+                            snap.repo_count, snap.aur_count, snap.wibu_behind
+                        ),
+                    )
+                } else if snap.wibu_behind > 0 {
+                    (
+                        "Wibu-Shell Update Ready".into(),
+                        format!(
+                            "{} new commit(s) on origin/main ({} → {}).",
+                            snap.wibu_behind, snap.wibu_local_sha, snap.wibu_latest_sha
+                        ),
+                    )
+                } else if snap.aur_count > 0 {
+                    (
+                        format!("{} Updates Available", snap.total),
+                        format!(
+                            "{} repo · {} AUR packages waiting to upgrade.",
+                            snap.repo_count, snap.aur_count
+                        ),
+                    )
                 } else {
-                    format!("{} paket sistem siap diperbarui.", snap.repo_count)
+                    (
+                        format!("{} Updates Available", snap.total),
+                        format!("{} system packages ready to upgrade.", snap.repo_count),
+                    )
                 };
                 let show_toast = {
                     let mut n = notifs.write().await;
-                    let _ = n.push(
-                        0,
-                        "Wibu Updates".into(),
-                        String::new(),
-                        format!("{} Update Tersedia", snap.total),
-                        body,
-                        0,
-                        5000,
-                    );
+                    let _ = n.push(0, "Wibu Updates".into(), String::new(), title, body, 0, 5000);
                     !n.dnd
                 };
                 if show_toast {
@@ -221,5 +296,12 @@ mod tests {
         assert_eq!(list[0].old_ver, "6.14.1-1");
         assert_eq!(list[0].new_ver, "6.14.2-1");
         assert!(!list[0].is_aur);
+    }
+
+    #[test]
+    fn parses_pending_commits_respecting_limit() {
+        let raw = "abc1234 feat: one\ndef5678 fix: two\n\n999aaaa docs: three\n";
+        let list = parse_pending_commits(raw, 2);
+        assert_eq!(list, vec!["abc1234 feat: one", "def5678 fix: two"]);
     }
 }

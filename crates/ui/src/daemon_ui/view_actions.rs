@@ -1077,13 +1077,14 @@ impl WibuUiDaemon {
                 if self.bar_popup_anim.is_open_or_opening() {
                     self.bar_popup_anim.close(Instant::now());
                 }
+                let setup_bin = std::env::var_os("HOME")
+                    .map(|h| std::path::PathBuf::from(h).join(".local/bin/wibu-setup"))
+                    .filter(|p| p.is_file())
+                    .unwrap_or_else(|| std::path::PathBuf::from("wibu-setup"));
                 let _ = Command::new("alacritty")
-                    .args([
-                        "-e",
-                        "sh",
-                        "-c",
-                        "if command -v paru >/dev/null 2>&1; then paru -Syu; elif command -v yay >/dev/null 2>&1; then yay -Syu; else sudo pacman -Syu; fi; wibu-ctl updates refresh >/dev/null 2>&1 || true; echo ''; printf 'Selesai — tekan Enter untuk menutup... '; read _",
-                    ])
+                    .args(["-T", "Wibu-Shell · System Upgrade", "-e"])
+                    .arg(setup_bin)
+                    .args(["upgrade-system", "--pause"])
                     .spawn();
                 Task::none()
             }
@@ -1091,13 +1092,14 @@ impl WibuUiDaemon {
                 if self.bar_popup_anim.is_open_or_opening() {
                     self.bar_popup_anim.close(Instant::now());
                 }
+                let setup_bin = std::env::var_os("HOME")
+                    .map(|h| std::path::PathBuf::from(h).join(".local/bin/wibu-setup"))
+                    .filter(|p| p.is_file())
+                    .unwrap_or_else(|| std::path::PathBuf::from("wibu-setup"));
                 let _ = Command::new("alacritty")
-                    .args([
-                        "-e",
-                        "sh",
-                        "-c",
-                        "wibu-setup update; echo ''; printf 'Selesai — tekan Enter untuk menutup... '; read _",
-                    ])
+                    .args(["-T", "Wibu-Shell · Self Update", "-e"])
+                    .arg(setup_bin)
+                    .args(["update", "--pause"])
                     .spawn();
                 Task::none()
             }

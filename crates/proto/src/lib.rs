@@ -713,7 +713,13 @@ pub struct UpdatesSnapshot {
     #[serde(default)]
     pub wibu_behind: u32,
     #[serde(default)]
+    pub wibu_local_sha: String,
+    #[serde(default)]
     pub wibu_latest_sha: String,
+    #[serde(default)]
+    pub wibu_dirty: bool,
+    #[serde(default)]
+    pub wibu_commits: Vec<String>,
 }
 
 const fn default_hud_coord() -> i32 {

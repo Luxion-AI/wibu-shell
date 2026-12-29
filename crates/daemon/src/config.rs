@@ -206,6 +206,20 @@ pub fn load_config() -> ShellConfig {
     parse_toml_str(&raw)
 }
 
+pub fn load_repo_dir() -> PathBuf {
+    let raw = std::fs::read_to_string(config_path()).unwrap_or_default();
+    let (_, local_dir) = extract_repo_block(&raw);
+    let home = std::env::var_os("HOME")
+        .map(|h| h.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let expanded = if let Some(rest) = local_dir.strip_prefix("~/") {
+        format!("{home}/{rest}")
+    } else {
+        local_dir.replace("{{HOME}}", &home)
+    };
+    PathBuf::from(expanded)
+}
+
 fn extract_repo_block(raw: &str) -> (String, String) {
     let mut url = "https://github.com/Luxion-AI/wibu-shell".to_string();
     let mut local_dir = std::env::var_os("HOME")
