@@ -414,25 +414,60 @@ fn parse_rapl_conf(raw: &str) -> Option<(u8, u8)> {
 }
 
 pub fn read_rapl() -> RaplInfo {
-    let Some(base) = RAPL_BASES
-        .iter()
-        .map(Path::new)
-        .find(|p| p.join("constraint_0_power_limit_uw").exists())
-    else {
-        return RaplInfo::default();
-    };
-    let p0 = base.join("constraint_0_power_limit_uw");
-    let p1 = base.join("constraint_1_power_limit_uw");
-    let pl1_w = (read_i64(&p0, 0) as f64 / 1_000_000.0).round() as i64;
-    let pl2_w = (read_i64(&p1, 0) as f64 / 1_000_000.0).round() as i64;
-    let writable = fs::OpenOptions::new().write(true).open(&p0).is_ok()
-        && fs::OpenOptions::new().write(true).open(&p1).is_ok();
-    RaplInfo {
-        available: pl1_w > 0 || pl2_w > 0,
-        writable,
-        pl1_w,
-        pl2_w,
+    let mut found_any = false;
+    let mut all_writable = true;
+    let mut max_pl1_w = 0i64;
+    let mut max_pl2_w = 0i64;
+    for base_str in RAPL_BASES {
+        let base = Path::new(base_str);
+        let p0 = base.join("constraint_0_power_limit_uw");
+        let p1 = base.join("constraint_1_power_limit_uw");
+        if !p0.exists() {
+            continue;
+        }
+        found_any = true;
+        let pl1 = (read_i64(&p0, 0) as f64 / 1_000_000.0).round() as i64;
+        let pl2 = (read_i64(&p1, 0) as f64 / 1_000_000.0).round() as i64;
+        // Report the highest active limit across MSR & MMIO so silent MMIO drift is never hidden!
+        max_pl1_w = max_pl1_w.max(pl1);
+        max_pl2_w = max_pl2_w.max(pl2);
+        let w_ok = fs::OpenOptions::new().write(true).open(&p0).is_ok()
+            && (!p1.exists() || fs::OpenOptions::new().write(true).open(&p1).is_ok());
+        all_writable &= w_ok;
     }
+    if !found_any {
+        return RaplInfo::default();
+    }
+    RaplInfo {
+        available: max_pl1_w > 0 || max_pl2_w > 0,
+        writable: all_writable,
+        pl1_w: max_pl1_w,
+        pl2_w: max_pl2_w,
+    }
+}
+
+fn rapl_all_bases_match(pl1_w: u8, pl2_w: u8) -> bool {
+    let mut checked = false;
+    for base_str in RAPL_BASES {
+        let base = Path::new(base_str);
+        let p0 = base.join("constraint_0_power_limit_uw");
+        let p1 = base.join("constraint_1_power_limit_uw");
+        if p0.exists() {
+            checked = true;
+            let cur0 = (read_i64(&p0, 0) as f64 / 1_000_000.0).round() as i64;
+            if cur0 != i64::from(pl1_w) {
+                return false;
+            }
+        }
+        if p1.exists() {
+            checked = true;
+            let cur1 = (read_i64(&p1, 0) as f64 / 1_000_000.0).round() as i64;
+            if cur1 != i64::from(pl2_w) {
+                return false;
+            }
+        }
+    }
+    checked
 }
 
 fn apply_rapl_raw(pl1_w: u8, pl2_w: u8) -> Result<()> {
@@ -489,14 +524,12 @@ pub async fn run_rapl_sync_loop() {
     loop {
         if let Ok(raw) = fs::read_to_string(rapl_config_path())
             && let Some((pl1, pl2)) = parse_rapl_conf(&raw)
+            && !rapl_all_bases_match(pl1, pl2)
         {
-            let cur = read_rapl();
-            if cur.writable && (cur.pl1_w != i64::from(pl1) || cur.pl2_w != i64::from(pl2)) {
-                let _ = apply_rapl_raw(pl1, pl2);
-            }
+            let _ = apply_rapl_raw(pl1, pl2);
         }
         enforce_webcam_pref();
-        tokio::time::sleep(Duration::from_secs(15)).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
 

@@ -412,6 +412,43 @@ where
         );
         left_zone = left_zone.push(rec_pill);
     }
+    if modes.game_active {
+        left_zone = left_zone.push(sekai_pill(
+            row![
+                ms_icon("\u{e30f}", 14.0, dark),
+                text("GAME").font(BOLD_FONT).size(9.8).color(dark),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into(),
+            grad_ps(mix_col(amber, white, 0.18), amber, 9, 2.0),
+            Some(map_msg(ViewAction::OpenHub)),
+        ));
+    } else if modes.cinema_active {
+        left_zone = left_zone.push(sekai_pill(
+            row![
+                ms_icon("\u{e02c}", 14.0, dark),
+                text("CINEMA").font(BOLD_FONT).size(9.8).color(dark),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into(),
+            grad_ps(mix_col(lavender, white, 0.18), lavender, 9, 2.0),
+            Some(map_msg(ViewAction::OpenHub)),
+        ));
+    } else if notifications.dnd {
+        left_zone = left_zone.push(sekai_pill(
+            row![
+                ms_icon("\u{e7f6}", 13.5, rose),
+                text("DND").font(BOLD_FONT).size(9.5).color(white),
+            ]
+            .spacing(3)
+            .align_y(Alignment::Center)
+            .into(),
+            chip_ps(mix_col(dark, rose, 0.22), 9),
+            Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Notifications))),
+        ));
+    }
     if privacy.any_live() {
         let mut priv_icons = row![].spacing(4).align_y(Alignment::Center);
         if !privacy.mic_apps.is_empty() {
@@ -452,11 +489,6 @@ where
     }
     if *caffeine_on {
         status_icons = status_icons.push(ms_icon("\u{E541}", 16.0, mint));
-    }
-    if modes.game_active {
-        status_icons = status_icons.push(ms_icon("\u{EA0B}", 16.0, coral));
-    } else if modes.cinema_active {
-        status_icons = status_icons.push(ms_icon("\u{E02C}", 16.0, amber));
     }
 
     let status_pill = mouse_area(sekai_pill(
@@ -713,17 +745,6 @@ where
     );
 
     let tool_hover = Color::from_rgba(1.0, 1.0, 1.0, 0.16);
-    let profile_cp = match laptop.mode.as_str() {
-        "performance" => "\u{E9E4}",
-        "battery" => "\u{EC1A}",
-        _ => "\u{EAF6}",
-    };
-    let profile_lit = (laptop.mode == "performance").then_some(Color::from_rgba(rose.r, rose.g, rose.b, 0.30));
-    let mic_cp = if extras.mic_muted { "\u{E02B}" } else { "\u{E31D}" };
-    let mic_lit = extras.mic_muted.then_some(Color::from_rgba(rose.r, rose.g, rose.b, 0.35));
-    let rec_cp = if extras.recording { "\u{E047}" } else { "\u{F679}" };
-    let rec_lit = extras.recording.then_some(Color::from_rgba(coral.r, coral.g, coral.b, 0.45));
-
     let unread_n = notifications.items.iter().filter(|n| !n.read).count();
     let notif_active = *popup == BarPopup::Notifications;
     let notif_btn: Element<'a, M> = if unread_n > 0 && !notifications.dnd {
@@ -786,6 +807,15 @@ where
     ))
     .on_right_press(map_msg(ViewAction::RunCommand("wallpapers")));
 
+    let apps_btn = mouse_area(util_key(
+        "\u{E5C3}",
+        mint,
+        None,
+        tool_hover,
+        map_msg(ViewAction::OpenLauncher),
+    ))
+    .on_right_press(map_msg(ViewAction::RunCommand("overview")));
+
     let hub_btn = mouse_area(util_key(
         "\u{E429}",
         mint,
@@ -795,24 +825,19 @@ where
     ))
     .on_right_press(map_msg(ViewAction::OpenSettings));
 
+    // Compact 5-icon action strip (keeps right zone airy; full tools remain on Mod+X wheel & Hub!)
     let utils_pill = sekai_pill(
         row![
-            util_key("\u{F7D2}", white, None, tool_hover, map_msg(ViewAction::RunCommand("screenshot"))),
-            util_key("\u{E3B8}", white, None, tool_hover, map_msg(ViewAction::RunCommand("picker"))),
-            util_key(mic_cp, if extras.mic_muted { rose } else { white }, mic_lit, tool_hover, map_msg(ViewAction::ToggleMic)),
-            util_key(profile_cp, if laptop.mode == "performance" { rose } else { mint }, profile_lit, tool_hover, map_msg(ViewAction::CyclePowerMode)),
-            util_key(rec_cp, if extras.recording { coral } else { white }, rec_lit, tool_hover, map_msg(ViewAction::RunCommand("record"))),
-            wall_btn,
-            util_key("\u{E9B0}", white, None, tool_hover, map_msg(ViewAction::RunCommand("overview"))),
             notif_btn,
-            util_key("\u{E5C3}", mint, None, tool_hover, map_msg(ViewAction::OpenLauncher)),
+            wall_btn,
+            apps_btn,
             hub_btn,
             util_key("\u{F8C7}", rose, None, Color::from_rgba(rose.r, rose.g, rose.b, 0.22), map_msg(ViewAction::OpenPowerMenu)),
         ]
-        .spacing(1)
+        .spacing(2)
         .align_y(Alignment::Center)
         .into(),
-        chip_ps(dark, 6),
+        chip_ps(dark, 7),
         None,
     );
 
@@ -830,6 +855,7 @@ where
         chip_ps(if *popup == BarPopup::Battery { mix_col(dark, cyan, 0.25) } else { dark }, 10),
         Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Battery))),
     ))
+    .on_right_press(map_msg(ViewAction::CyclePowerMode))
     .on_scroll(move |delta| {
         let y = match delta {
             mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => y,
@@ -844,64 +870,6 @@ where
     });
 
     let mut right_zone = row![].spacing(6).align_y(Alignment::Center);
-
-    // Context-aware live status pill (visible only while active!)
-    if extras.recording {
-        right_zone = right_zone.push(sekai_pill(
-            row![
-                ms_icon("\u{e047}", 14.5, white),
-                text(if extras.recording_secs == 0 {
-                    "REC".to_string()
-                } else {
-                    format!("REC {}", fmt_mmss(extras.recording_secs))
-                })
-                .font(BOLD_FONT)
-                .size(10.0)
-                .color(white),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .into(),
-            grad_ps(mix_col(coral, white, 0.14), coral, 10, 2.0),
-            Some(map_msg(ViewAction::RunCommand("record"))),
-        ));
-    } else if modes.game_active {
-        right_zone = right_zone.push(sekai_pill(
-            row![
-                ms_icon("\u{e30f}", 14.0, dark),
-                text("GAME").font(BOLD_FONT).size(9.8).color(dark),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .into(),
-            grad_ps(mix_col(amber, white, 0.18), amber, 9, 2.0),
-            Some(map_msg(ViewAction::OpenHub)),
-        ));
-    } else if modes.cinema_active {
-        right_zone = right_zone.push(sekai_pill(
-            row![
-                ms_icon("\u{e02c}", 14.0, dark),
-                text("CINEMA").font(BOLD_FONT).size(9.8).color(dark),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .into(),
-            grad_ps(mix_col(lavender, white, 0.18), lavender, 9, 2.0),
-            Some(map_msg(ViewAction::OpenHub)),
-        ));
-    } else if notifications.dnd {
-        right_zone = right_zone.push(sekai_pill(
-            row![
-                ms_icon("\u{e7f6}", 13.5, rose),
-                text("DND").font(BOLD_FONT).size(9.5).color(white),
-            ]
-            .spacing(3)
-            .align_y(Alignment::Center)
-            .into(),
-            chip_ps(mix_col(dark, rose, 0.22), 9),
-            Some(map_msg(ViewAction::ToggleBarPopup(BarPopup::Notifications))),
-        ));
-    }
 
     if privacy.discord_voice {
         let vc_muted = privacy.mic_muted;
