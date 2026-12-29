@@ -3,11 +3,10 @@
 //! - Watches `NiriSnapshot` in memory (zero subprocess polling when idle!)
 //! - Cinema Mode (auto on fullscreen media/browser, or manual): saves prior Caffeine & DND state,
 //!   enables Caffeine + DND, and restores cleanly on exit.
-//! - Game Mode (auto on Steam/Gamescope/Minecraft/Lutris/Wine, or manual): saves prior power/fan/DND
-//!   state, switches to `performance` + `boost` fan + DND + Click-Through Mini Telemetry HUD,
-//!   and restores cleanly on exit!
+//! - Game Mode (auto on Steam/Gamescope/Minecraft/Lutris/Wine, or manual): saves prior DND state,
+//!   enables DND + Click-Through Mini Telemetry HUD, and restores DND on exit — leaving
+//!   Power Profile, Fan Mode, and CPU RAPL PL1/PL2 limits 100% under manual user control!
 
-use crate::hardware;
 use crate::net::{self, SysControlStore};
 use crate::notifications::{self, NotifyStore};
 use std::sync::{Arc, Mutex};
@@ -27,8 +26,6 @@ pub struct SmartModeStore {
     // Saved states to restore cleanly on exit
     saved_cinema_dnd: Option<bool>,
     saved_cinema_caffeine: Option<bool>,
-    saved_game_mode: Option<String>,
-    saved_game_fan: Option<String>,
     saved_game_dnd: Option<bool>,
 }
 
@@ -139,8 +136,6 @@ pub async fn apply_mode_targets(
         next_hud,
         restore_cinema_dnd,
         restore_cinema_caff,
-        restore_game_mode,
-        restore_game_fan,
         restore_game_dnd,
     ) = {
         let mut m = modes.write().await;
@@ -170,13 +165,10 @@ pub async fn apply_mode_targets(
 
         let rc_dnd = if exit_c { m.saved_cinema_dnd.take() } else { None };
         let rc_caff = if exit_c { m.saved_cinema_caffeine.take() } else { None };
-        let rg_mode = if exit_g { m.saved_game_mode.take() } else { None };
-        let rg_fan = if exit_g { m.saved_game_fan.take() } else { None };
         let rg_dnd = if exit_g { m.saved_game_dnd.take() } else { None };
 
         (
-            enter_c, exit_c, enter_g, exit_g, hud_chg, target_hud, rc_dnd, rc_caff, rg_mode,
-            rg_fan, rg_dnd,
+            enter_c, exit_c, enter_g, exit_g, hud_chg, target_hud, rc_dnd, rc_caff, rg_dnd,
         )
     };
 
@@ -210,38 +202,35 @@ pub async fn apply_mode_targets(
     }
 
     if enter_game {
-        let prev_status = hardware::gather_status().await;
         let prev_dnd = notifs.read().await.dnd;
-        let _ = hardware::set_mode("performance").await;
-        let _ = hardware::set_fan("boost").await;
         notifs.write().await.set_dnd(true);
         {
             let mut m = modes.write().await;
-            m.saved_game_mode = Some(prev_status.mode);
-            m.saved_game_fan = Some(prev_status.fan_mode);
             m.saved_game_dnd = Some(prev_dnd);
         }
-        // Push subtle toast notification into history
+        // Keep Power Profile, Fan Mode & RAPL PL1/PL2 strictly under manual user control!
         {
             let mut n = notifs.write().await;
             let body = if detected.is_empty() {
-                "Power Boost + Fan Boost + DND aktif".to_string()
+                "DND active · Power, fan & watt limits kept as set".to_string()
             } else {
-                format!("{detected} · Power Boost + Fan Boost + DND")
+                format!("{detected} · DND active · Power, fan & watt limits kept")
             };
-            let _ = n.push(0, "Wibu Game Mode".into(), String::new(), "Game Mode Aktif".into(), body, 0, 3500);
+            let _ = n.push(
+                0,
+                "Wibu Game Mode".into(),
+                String::new(),
+                "Game Mode Active".into(),
+                body,
+                0,
+                3500,
+            );
         }
         tokio::spawn(notifications::trigger_ui_notify());
-    } else if exit_game {
-        if let Some(prev_mode) = restore_game_mode {
-            let _ = hardware::set_mode(&prev_mode).await;
-        }
-        if let Some(prev_fan) = restore_game_fan {
-            let _ = hardware::set_fan(&prev_fan).await;
-        }
-        if let Some(prev_dnd) = restore_game_dnd {
-            notifs.write().await.set_dnd(prev_dnd);
-        }
+    } else if exit_game
+        && let Some(prev_dnd) = restore_game_dnd
+    {
+        notifs.write().await.set_dnd(prev_dnd);
     }
 
     if hud_changed {

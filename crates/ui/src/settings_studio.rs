@@ -797,7 +797,7 @@ impl SettingsStudioState {
         );
         let auto_gam = toggle_row(
             "Auto Game Mode",
-            "Boost power, fan speed & DND when a game launches",
+            "Enable DND & Game HUD on launch (keeps your power, fan & watt limits)",
             cfg.auto_game,
             c,
             SettingsMsg::ToggleAutoGame,

@@ -402,6 +402,28 @@ fn spawn_webcam_reapply() {
     });
 }
 
+fn enforce_rapl_pref() {
+    if let Ok(raw) = fs::read_to_string(rapl_config_path())
+        && let Some((pl1, pl2)) = parse_rapl_conf(&raw)
+        && !rapl_all_bases_match(pl1, pl2)
+    {
+        let _ = apply_rapl_raw(pl1, pl2);
+    }
+}
+
+fn spawn_rapl_reapply() {
+    if !rapl_config_path().is_file() {
+        return;
+    }
+    tokio::spawn(async {
+        use std::time::Duration;
+        for secs in [1, 2, 4] {
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+            enforce_rapl_pref();
+        }
+    });
+}
+
 fn parse_rapl_conf(raw: &str) -> Option<(u8, u8)> {
     let mut parts = raw.split_whitespace();
     let pl1 = parts.next()?.parse::<u8>().ok()?;
@@ -519,17 +541,12 @@ pub async fn set_power_limit(pl1_w: u8, pl2_w: u8) -> Result<LaptopStatus> {
 
 pub async fn run_rapl_sync_loop() {
     use std::time::Duration;
-    // Wait briefly so tccd/thermald finish boot initialization, then enforce saved RAPL & webcam prefs.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Wait briefly so tccd/thermald finish boot initialization, then strictly enforce saved RAPL & webcam prefs.
+    tokio::time::sleep(Duration::from_secs(2)).await;
     loop {
-        if let Ok(raw) = fs::read_to_string(rapl_config_path())
-            && let Some((pl1, pl2)) = parse_rapl_conf(&raw)
-            && !rapl_all_bases_match(pl1, pl2)
-        {
-            let _ = apply_rapl_raw(pl1, pl2);
-        }
+        enforce_rapl_pref();
         enforce_webcam_pref();
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
 
@@ -842,6 +859,7 @@ pub async fn set_mode(mode: &str) -> Result<LaptopStatus> {
         other => return Err(anyhow!("Unknown mode: {other}")),
     }
     spawn_webcam_reapply();
+    spawn_rapl_reapply();
     Ok(gather_status().await)
 }
 
@@ -885,6 +903,7 @@ pub async fn set_fan(fan_mode: &str) -> Result<LaptopStatus> {
     conn.call_method(Some(TCC_BUS), TCC_PATH, Some(TCC_BUS), "SetTempProfileById", &(target_id,))
         .await?;
     spawn_webcam_reapply();
+    spawn_rapl_reapply();
     Ok(gather_status().await)
 }
 
