@@ -34,7 +34,7 @@ Every desktop screenshot below is captured live on a clean workspace (`eDP-1`, `
     </td>
     <td width="50%" align="center">
       <img src="assets/screenshots/sddm-poster.jpg" alt="SDDM Calendar Poster Mode" width="100%">
-      <br><sub><b>SDDM Poster Mode</b> — 3-panel triptych lock layout with live calendar &amp; typography parity</sub>
+      <br><sub><b>SDDM Poster Mode</b> — continuous 3-panel panoramic triptych, keycap clock, calendar &amp; integrated profile footer</sub>
     </td>
   </tr>
   <tr>

@@ -1156,10 +1156,12 @@ Item {
         PosterCenter {
             visible: root.activeMode === "poster"
             anchors.centerIn: parent
-            anchors.verticalCenterOffset: -24 * s
+            anchors.verticalCenterOffset: -14 * s
             theme: theme
             clockDigits: root.clockDigits
             wallpaperSource: bgImage.source
+            userName: root.currentUserDisplay()
+            avatarSource: root.resolvedAvatar()
             fontFamily: root.uiFont
             uiScale: root.s
             opacity: root.clockEnter
