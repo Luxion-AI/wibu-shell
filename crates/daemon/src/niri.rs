@@ -429,7 +429,7 @@ pub fn apply_output(
     if let (Some(px), Some(py)) = (x, y) {
         let xs = px.to_string();
         let ys = py.to_string();
-        run_niri(&["msg", "output", name, "position", "set", &xs, &ys])?;
+        run_niri(&["msg", "output", name, "position", "set", "--", &xs, &ys])?;
     }
     if let Some(tr) = transform {
         run_niri(&["msg", "output", name, "transform", transform_kdl_name(tr)])?;
@@ -532,7 +532,7 @@ pub fn apply_outputs_batch(
         run_niri(&["msg", "output", &s.name, "scale", &sc_s])?;
         let xs = s.x.to_string();
         let ys = s.y.to_string();
-        run_niri(&["msg", "output", &s.name, "position", "set", &xs, &ys])?;
+        run_niri(&["msg", "output", &s.name, "position", "set", "--", &xs, &ys])?;
         let tr = transform_kdl_name(&s.transform);
         run_niri(&["msg", "output", &s.name, "transform", tr])?;
         match s.vrr.to_ascii_lowercase().as_str() {

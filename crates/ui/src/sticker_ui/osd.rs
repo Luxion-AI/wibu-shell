@@ -189,10 +189,11 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
     ) -> Vec<canvas::Geometry> {
         let geom = self.cache.draw(renderer, bounds.size(), |frame| {
             let c = self.c;
+            let is_status = self.target_value.is_none() && !self.muted;
             let w = bounds.width - 14.0;
-            let h = 118.0;
+            let h = if is_status { 82.0 } else { 118.0 };
             let ox = 7.0;
-            let oy = 22.0 + self.y_offset;
+            let oy = (if is_status { 38.0 } else { 22.0 }) + self.y_offset;
 
             // 1. Hard drop shadow
             frame.fill(
@@ -302,9 +303,9 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
 
             // 4. Double-outlined dark icon keycap
             let scale = 1.0 + self.pulse * 0.14;
-            let ksz = 40.0 * scale;
-            let kcx = fx + 28.0;
-            let kcy = fy + 26.0;
+            let ksz = (if is_status { 36.0 } else { 40.0 }) * scale;
+            let kcx = fx + (if is_status { 26.0 } else { 28.0 });
+            let kcy = if is_status { fy + fh * 0.5 } else { fy + 26.0 };
             let kx = kcx - ksz * 0.5;
             let ky = kcy - ksz * 0.5;
             frame.fill(
@@ -333,10 +334,39 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
             );
 
             let low = self.title.to_ascii_lowercase();
-            let icon_cp = if low.contains("bright") {
+            let icon_cp = if low.contains("no external")
+                || low.contains("error")
+                || low.contains("fail")
+            {
+                "\u{E000}"
+            } else if low.contains("bright") {
                 "\u{E81A}"
             } else if low.contains("mic") {
                 "\u{E31D}"
+            } else if low.contains("primary")
+                || low.contains("display")
+                || low.contains("monitor")
+                || low.contains("edp")
+                || low.contains("hdmi")
+                || low.contains("screen")
+            {
+                "\u{E30C}"
+            } else if low.contains("warm")
+                || low.contains("night")
+                || low.contains("kelvin")
+                || (low.ends_with('k') && low.chars().any(|ch| ch.is_ascii_digit()))
+            {
+                "\u{E51C}"
+            } else if low.contains("theme") || low.contains("preset") || low.contains("scene") {
+                "\u{E40A}"
+            } else if low.contains("game") {
+                "\u{E30F}"
+            } else if low.contains("cinema") {
+                "\u{E02C}"
+            } else if low.contains("dnd") {
+                "\u{E7F6}"
+            } else if low.contains("lock") {
+                "\u{E897}"
             } else if self.muted {
                 "\u{E04F}"
             } else {
@@ -346,7 +376,7 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
                 content: icon_cp.to_string(),
                 position: Point::new(kcx, kcy),
                 color: c.ring_white,
-                size: (21.0 * scale).into(),
+                size: ((if is_status { 19.0 } else { 21.0 }) * scale).into(),
                 font: MS_FONT,
                 align_x: iced::alignment::Horizontal::Center.into(),
                 align_y: iced::alignment::Vertical::Center,
@@ -358,20 +388,25 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
             } else {
                 self.title.to_ascii_uppercase()
             };
+            let (lbl_x, lbl_y) = if is_status {
+                (fx + 54.0, fy + fh * 0.5)
+            } else {
+                (fx + 56.0, fy + 26.0)
+            };
             frame.fill_text(canvas::Text {
                 content: label_text,
-                position: Point::new(fx + 56.0, fy + 26.0),
+                position: Point::new(lbl_x, lbl_y),
                 color: c.on_accent,
-                size: 14.5.into(),
+                size: (if is_status { 14.0 } else { 14.5 }).into(),
                 font: BOLD_FONT,
                 align_x: iced::alignment::Horizontal::Left.into(),
                 align_y: iced::alignment::Vertical::Center,
                 ..Default::default()
             });
 
-            // 5. Chunky StickerText readout (or tilted MUTE stamp!)
+            // 5. Chunky StickerText readout (percentage mode) OR compact status badge (non-numeric)
             let rx = fx + fw - 14.0;
-            let ry = fy + 25.0 - self.pulse * 4.0;
+            let ry = (if is_status { fy + fh * 0.5 } else { fy + 25.0 }) - self.pulse * 3.0;
             if self.muted {
                 frame.with_save(|f| {
                     f.translate(Vector::new(rx - 34.0, ry));
@@ -404,6 +439,39 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
                         align_y: iced::alignment::Vertical::Center,
                         ..Default::default()
                     });
+                });
+            } else if is_status {
+                // Clean compact check/status pill for non-percentage notifications (no fake OK / volume bar!)
+                let is_err = low.contains("no external") || low.contains("error") || low.contains("fail");
+                let badge_txt = if is_err { "!" } else { "\u{E876}" };
+                let bsz = 30.0;
+                let bx = rx - bsz;
+                let by = ry - bsz * 0.5;
+                frame.fill(
+                    &Path::rounded_rectangle(Point::new(bx, by + 2.5), Size::new(bsz, bsz), 9.0.into()),
+                    c.line_shadow,
+                );
+                frame.fill(
+                    &Path::rounded_rectangle(Point::new(bx, by), Size::new(bsz, bsz), 9.0.into()),
+                    c.line,
+                );
+                frame.fill(
+                    &Path::rounded_rectangle(Point::new(bx + 1.8, by + 1.8), Size::new(bsz - 3.6, bsz - 3.6), 7.5.into()),
+                    c.ring_white,
+                );
+                frame.fill(
+                    &Path::rounded_rectangle(Point::new(bx + 3.4, by + 3.4), Size::new(bsz - 6.8, bsz - 6.8), 6.0.into()),
+                    if is_err { c.coral } else { c.chip_fill },
+                );
+                frame.fill_text(canvas::Text {
+                    content: badge_txt.into(),
+                    position: Point::new(bx + bsz * 0.5, by + bsz * 0.5),
+                    color: if is_err { c.on_accent } else { c.accent_mint },
+                    size: 16.5.into(),
+                    font: if is_err { BOLD_FONT } else { MS_FONT },
+                    align_x: iced::alignment::Horizontal::Center.into(),
+                    align_y: iced::alignment::Vertical::Center,
+                    ..Default::default()
                 });
             } else {
                 let readout = if let Some(v) = self.target_value {
@@ -442,18 +510,20 @@ impl<'a, M> canvas::Program<M> for OsdSekaiCanvas<'a> {
                 });
             }
 
-            // 6. 10 slanted parallelogram segments
-            draw_slanted_segments(
-                frame,
-                Rectangle::new(Point::new(fx + 10.0, fy + fh - 21.0), Size::new(fw - 20.0, 13.0)),
-                (self.shown_value / 100.0).clamp(0.0, 1.0),
-                if self.muted {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.40)
-                } else {
-                    c.ring_white
-                },
-                c.line,
-            );
+            // 6. 10 slanted parallelogram segments (only shown for numeric/mute OSDs!)
+            if !is_status {
+                draw_slanted_segments(
+                    frame,
+                    Rectangle::new(Point::new(fx + 10.0, fy + fh - 21.0), Size::new(fw - 20.0, 13.0)),
+                    (self.shown_value / 100.0).clamp(0.0, 1.0),
+                    if self.muted {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.40)
+                    } else {
+                        c.ring_white
+                    },
+                    c.line,
+                );
+            }
         });
         vec![geom]
     }
