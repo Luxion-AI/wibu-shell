@@ -59,6 +59,7 @@ pub enum SettingsMsg {
     ToggleClipAutoPaste,
     ToggleAutoCinema,
     ToggleAutoGame,
+    TogglePowerLock,
     ToggleGameHudAuto,
     SetHudPreset(String),
     EnterHudMoveMode,
@@ -802,6 +803,13 @@ impl SettingsStudioState {
             c,
             SettingsMsg::ToggleAutoGame,
         );
+        let power_lock_row = toggle_row(
+            "Manual Power Lock",
+            "Keep Scenes & automations from changing power, fan, or PL1/PL2 limits",
+            cfg.power_lock,
+            c,
+            SettingsMsg::TogglePowerLock,
+        );
         let hud_auto = toggle_row(
             "Show Mini HUD in Games",
             "Click-through CPU/GPU/Watt capsule while gaming",
@@ -809,15 +817,20 @@ impl SettingsStudioState {
             c,
             SettingsMsg::ToggleGameHudAuto,
         );
+        let p_tl = crate::game_hud::hud_preset_pos("tl").unwrap_or((16, 66));
+        let p_tc = crate::game_hud::hud_preset_pos("tc").unwrap_or((702, 66));
+        let p_tr = crate::game_hud::hud_preset_pos("tr").unwrap_or((1388, 66));
+        let p_bl = crate::game_hud::hud_preset_pos("bl").unwrap_or((16, 1020));
+        let p_br = crate::game_hud::hud_preset_pos("br").unwrap_or((1388, 1020));
         let hud_pos_row = setting_row(
             "Game HUD Position",
             "Pick a corner preset or click Move to drag freely",
             row![
-                choice_btn("TL", cfg.hud_x == 16 && cfg.hud_y == 66, c, SettingsMsg::SetHudPreset("tl".into())),
-                choice_btn("TC", cfg.hud_x == 740 && cfg.hud_y == 66, c, SettingsMsg::SetHudPreset("tc".into())),
-                choice_btn("TR", cfg.hud_x == 1464 && cfg.hud_y == 66, c, SettingsMsg::SetHudPreset("tr".into())),
-                choice_btn("BL", cfg.hud_x == 16 && cfg.hud_y == 1020, c, SettingsMsg::SetHudPreset("bl".into())),
-                choice_btn("BR", cfg.hud_x < 0 || (cfg.hud_x == 1464 && cfg.hud_y == 1020), c, SettingsMsg::SetHudPreset("br".into())),
+                choice_btn("TL", cfg.hud_x == p_tl.0 && cfg.hud_y == p_tl.1, c, SettingsMsg::SetHudPreset("tl".into())),
+                choice_btn("TC", cfg.hud_x == p_tc.0 && cfg.hud_y == p_tc.1, c, SettingsMsg::SetHudPreset("tc".into())),
+                choice_btn("TR", cfg.hud_x == p_tr.0 && cfg.hud_y == p_tr.1, c, SettingsMsg::SetHudPreset("tr".into())),
+                choice_btn("BL", cfg.hud_x == p_bl.0 && cfg.hud_y == p_bl.1, c, SettingsMsg::SetHudPreset("bl".into())),
+                choice_btn("BR", cfg.hud_x < 0 || (cfg.hud_x == p_br.0 && cfg.hud_y == p_br.1), c, SettingsMsg::SetHudPreset("br".into())),
                 choice_btn("Move", false, c, SettingsMsg::EnterHudMoveMode),
             ]
             .spacing(4)
@@ -865,7 +878,7 @@ impl SettingsStudioState {
             c,
         );
 
-        column![status_card, auto_cin, auto_gam, hud_auto, hud_pos_row, manual_row, desktop_row]
+        column![status_card, auto_cin, auto_gam, power_lock_row, hud_auto, hud_pos_row, manual_row, desktop_row]
             .spacing(7)
             .into()
     }

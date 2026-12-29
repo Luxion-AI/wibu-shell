@@ -1997,7 +1997,19 @@ impl WibuUiDaemon {
                     let mut cfg = self.shell_cfg.clone();
                     cfg.auto_game = !cfg.auto_game;
                     self.apply_shell_config(cfg.clone());
-                    self.settings_studio.set_status("Auto Game Mode diperbarui");
+                    self.settings_studio.set_status("Auto Game Mode updated");
+                    Self::save_config_task(cfg)
+                }
+                SettingsMsg::TogglePowerLock => {
+                    let mut cfg = self.shell_cfg.clone();
+                    cfg.power_lock = !cfg.power_lock;
+                    let on = cfg.power_lock;
+                    self.apply_shell_config(cfg.clone());
+                    self.settings_studio.set_status(if on {
+                        "Manual Power Lock ON — profiles stay strictly yours"
+                    } else {
+                        "Manual Power Lock OFF — Scenes may switch power/fan"
+                    });
                     Self::save_config_task(cfg)
                 }
                 SettingsMsg::ToggleGameHudAuto => {

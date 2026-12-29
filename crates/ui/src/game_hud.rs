@@ -8,7 +8,7 @@ use iced::widget::{Space, container, float, mouse_area, row, stack, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Point, Shadow, Vector};
 use wibu_proto::{LaptopStatus, SmartModeSnapshot, ThemePalette};
 
-pub const HUD_SZ: (u32, u32) = (440, 44);
+pub const HUD_SZ: (u32, u32) = (516, 44);
 pub const HUD_SCREEN_W: i32 = 1920;
 pub const HUD_SCREEN_H: i32 = 1080;
 /// Default bottom-right placement avoids overlapping the Top Bar and app toolbars (e.g. Heroic Filters).
@@ -194,6 +194,15 @@ fn build_hud_pill<'a, M: 'a>(
                 .font(BOLD_FONT)
                 .size(11.0)
                 .color(c.yellow),
+        );
+    }
+
+    if laptop.rapl.available && laptop.rapl.pl1_w > 0 && laptop.rapl.pl2_w > 0 {
+        items = items.push(sep()).push(
+            text(format!("CAP {}/{}W", laptop.rapl.pl1_w, laptop.rapl.pl2_w))
+                .font(BOLD_FONT)
+                .size(10.5)
+                .color(c.accent_cyan),
         );
     }
 

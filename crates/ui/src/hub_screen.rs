@@ -1656,7 +1656,11 @@ impl HubPhoneState {
         let rapl_hdr = if !lp.rapl.available {
             "CPU POWER CAP (N/A)".to_string()
         } else if lp.rapl.writable {
-            format!("CPU CAP · {cur_pl1}/{cur_pl2}W (SLIDE / ±1W)")
+            if lp.rapl.tau_s > 0 {
+                format!("CPU CAP · {cur_pl1}/{cur_pl2}W · τ{}s", lp.rapl.tau_s)
+            } else {
+                format!("CPU CAP · {cur_pl1}/{cur_pl2}W (SLIDE / ±1W)")
+            }
         } else {
             format!("CPU CAP · {cur_pl1}/{cur_pl2}W (LOCKED)")
         };
