@@ -1683,6 +1683,9 @@ pub(crate) fn execute_omni_standalone(act: &omni::OmniAction) {
         omni::OmniAction::ZapQuery(term) => {
             spawn_zap_terminal(term);
         }
+        omni::OmniAction::ZapAppQuery(term) => {
+            spawn_zap_app_terminal(term);
+        }
     }
 }
 
@@ -1695,6 +1698,29 @@ pub(crate) fn spawn_zap_terminal(term: &str) {
         .args([
             "-T",
             "zap · Package Manager",
+            "-e",
+            "sh",
+            "-c",
+            "zap \"$@\"; printf '\\nPress Enter to close...'; read -r _",
+            "--",
+        ])
+        .args(&args)
+        .spawn();
+}
+
+pub(crate) fn spawn_zap_app_terminal(term: &str) {
+    let mut args: Vec<&str> = vec!["app"];
+    let words: Vec<&str> = term.split_whitespace().collect();
+    if words.is_empty() {
+        args.push("list");
+    } else {
+        args.push("search");
+        args.extend(words);
+    }
+    let _ = Command::new("alacritty")
+        .args([
+            "-T",
+            "zap · AppImage Manager",
             "-e",
             "sh",
             "-c",

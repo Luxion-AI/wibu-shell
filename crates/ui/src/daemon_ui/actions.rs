@@ -2301,6 +2301,10 @@ impl WibuUiDaemon {
                 crate::spawn_zap_terminal(&term);
                 Task::none()
             }
+            OmniAction::ZapAppQuery(term) => {
+                crate::spawn_zap_app_terminal(&term);
+                Task::none()
+            }
             OmniAction::QuickCmd(cmd) => match cmd {
                 "scenes" => self.toggle_wheel_mode(WheelMode::Scenes),
                 "clipboard" => self.toggle_clipboard_studio(),

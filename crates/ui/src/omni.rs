@@ -28,6 +28,7 @@ pub enum OmniAction {
     SyncBoot,
     ApplyScene(String),
     ZapQuery(String),
+    ZapAppQuery(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +116,7 @@ pub fn is_omni_list_mode(query: &str) -> bool {
         || has_prefix_ci(t, "aur:")
         || has_prefix_ci(t, "gh:")
         || has_prefix_ci(t, "zap:")
+        || has_prefix_ci(t, "app:")
         || has_prefix_ci(t, "pkg:")
         || parse_translate_query(t).is_some()
 }
@@ -683,6 +685,22 @@ pub fn build_omni_items(
         }
     }
 
+    // 6b. Native zap-next AppImage Manager (`app:`)
+    if has_prefix_ci(t, "app:") {
+        let term = t["app:".len()..].trim();
+        return vec![OmniItem {
+            badge: "APP".into(),
+            title: if term.is_empty() {
+                "zap app · List Managed AppImages".into()
+            } else {
+                format!("zap app search: {term}")
+            },
+            subtitle: "Enter: Manage or search AppImages via zap-next".into(),
+            action: OmniAction::ZapAppQuery(term.to_string()),
+            swatch: None,
+        }];
+    }
+
     // 7. Quick Web Search (`yt:`, `g:`, `aw:`, `aur:`, `gh:`)
     for (pref, badge, label, base_url) in [
         ("yt:", "YT", "YouTube Search", "https://www.youtube.com/results?search_query="),
@@ -867,5 +885,7 @@ mod tests {
         assert_eq!(sc[0].action, OmniAction::ApplyScene("chill".into()));
         let zp = build_omni_items("zap: ripgrep", &niri, &[], None);
         assert_eq!(zp[0].action, OmniAction::ZapQuery("ripgrep".into()));
+        let ap = build_omni_items("app: obsidian", &niri, &[], None);
+        assert_eq!(ap[0].action, OmniAction::ZapAppQuery("obsidian".into()));
     }
 }
