@@ -1058,7 +1058,7 @@ pub fn recognize_playing_audio() -> Result<String> {
         .unwrap_or(false);
     if !has_songrec {
         return Err(anyhow!(
-            "songrec belum terpasang (install: paru -S songrec)"
+            "songrec belum terpasang (install: zap -S songrec)"
         ));
     }
     let has_ffmpeg = Command::new("which")

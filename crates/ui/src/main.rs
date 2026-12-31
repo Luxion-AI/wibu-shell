@@ -1680,7 +1680,29 @@ pub(crate) fn execute_omni_standalone(act: &omni::OmniAction) {
         omni::OmniAction::ApplyScene(id) => {
             let _ = rpc(&Request::SceneApply { id: id.clone() });
         }
+        omni::OmniAction::ZapQuery(term) => {
+            spawn_zap_terminal(term);
+        }
     }
+}
+
+pub(crate) fn spawn_zap_terminal(term: &str) {
+    let args: Vec<&str> = term.split_whitespace().collect();
+    if args.is_empty() {
+        return;
+    }
+    let _ = Command::new("alacritty")
+        .args([
+            "-T",
+            "zap · Package Manager",
+            "-e",
+            "sh",
+            "-c",
+            "zap \"$@\"; printf '\\nPress Enter to close...'; read -r _",
+            "--",
+        ])
+        .args(&args)
+        .spawn();
 }
 
 pub(crate) fn run_desktop_cmd(cmd: &str) {
@@ -1702,6 +1724,20 @@ pub(crate) fn run_desktop_cmd(cmd: &str) {
         }
         "wallpapers" => {
             let _ = Command::new("wibu-ctl").arg("wallpaper").spawn();
+        }
+        "updates" => {
+            let _ = Command::new("wibu-ctl").args(["ui", "bar-updates"]).spawn();
+        }
+        "upgrade" => {
+            let setup_bin = std::env::var_os("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(".local/bin/wibu-setup"))
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| std::path::PathBuf::from("wibu-setup"));
+            let _ = Command::new("alacritty")
+                .args(["-T", "Wibu-Shell · System Upgrade", "-e"])
+                .arg(setup_bin)
+                .args(["upgrade-system", "--pause"])
+                .spawn();
         }
         "lock" => run_power_action(PowerAction::Lock),
         "monitor" => run_power_action(PowerAction::Monitor),

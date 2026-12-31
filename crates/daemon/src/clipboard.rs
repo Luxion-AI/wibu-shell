@@ -178,6 +178,7 @@ pub fn classify_clip(preview: &str, is_image: bool) -> &'static str {
         "curl ",
         "ssh ",
         "pacman ",
+        "zap ",
         "paru ",
         "yay ",
         "docker ",

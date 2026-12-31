@@ -18,6 +18,8 @@ depends=(
 )
 makedepends=('cargo' 'pkgconf' 'wayland')
 optdepends=(
+    'zap-next: Ultra-fast Zig all-in-one Arch, AUR & AppImage package manager'
+    'pacman-contrib: Isolated sync-DB checkupdates helper for Top Bar Updates badge'
     'cliphist: Clipboard Studio text & image history backend'
     'wtype: Instant Auto-Paste from Clipboard Studio'
     'matugen: Dynamic Material You wallpaper palette generation'

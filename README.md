@@ -10,6 +10,7 @@ Styled in an adaptive **SekaiPop Dark-Enamel** design system — built for **144
 [![Wayland](https://img.shields.io/badge/Wayland-Niri-5c85ff?style=flat-square)](https://github.com/YaLTeR/niri)
 [![Iced](https://img.shields.io/badge/UI-Iced_0.14-89b4fa?style=flat-square)](https://github.com/iced-rs/iced)
 [![Themes](https://img.shields.io/badge/Themes-18_Presets_%C3%97_4_Modes-a6e3a1?style=flat-square)](#themes--scenes)
+[![zap-next](https://img.shields.io/badge/Pkg_Manager-zap--next_(Zig)-f7a41d?style=flat-square&logo=zig&logoColor=white)](https://github.com/Luxion-AI/zap-next)
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 
 <br>
@@ -118,7 +119,8 @@ Every desktop screenshot below is captured live on a clean workspace (`eDP-1`, `
 - **3-Mode Radial Quick-Wheel:** Cycle seamlessly with `Tab` between **Tools** (`Mod+X`), **2-Page Themes** (`Mod+Shift+X`), and **Scenes** (`Mod+Alt+Y`).
 
 ### Studios & Productivity
-- **Omni-Search Launcher (`Mod+Space`):** Calculator, unit/currency converter, `#HEX` swatch preview, Jump-to-Window (`w:`), clipboard (`c:`), web shortcuts (`yt:`, `g:`, `aw:`, `gh:`), translator (`tr:`, `tr-en:`, `tr-ja:`), and live commands (`> theme <id> [mode]`, `> dim <pct>`, `> warm <K|off>`, `> shader <preset>`, `> wall next|prev|random`, `> sync boot`, `> scene <id>`).
+- **Omni-Search Launcher (`Mod+Space`):** Calculator, unit/currency converter, `#HEX` swatch preview, Jump-to-Window (`w:`), clipboard (`c:`), native **[zap-next](https://github.com/Luxion-AI/zap-next)** package search & installer (`zap:<pkg>`, `pkg:<pkg>`), web shortcuts (`yt:`, `g:`, `aw:`, `aur:`, `gh:`), translator (`tr:`, `tr-en:`, `tr-ja:`), and live commands (`> updates`, `> upgrade`, `> theme <id> [mode]`, `> dim <pct>`, `> warm <K|off>`, `> shader <preset>`, `> wall next|prev|random`, `> sync boot`, `> scene <id>`).
+- **Native [`zap-next`](https://github.com/Luxion-AI/zap-next) All-in-One Package Manager Integration:** Sub-30 ms `mmap` AUR (`zap -Qua`) & official repo (`zap -Qur`) update telemetry inside `wibud`'s Top Bar Updates badge (`Mod+Alt+U`), 1-click full Arch + AUR + AppImage upgrades via `wibu-setup upgrade-system` (`zap -Syu`) with core-package reboot advisories, `wibu-setup doctor` health checks, and seamless graphical privilege prompts via Wibu-Shell's built-in SekaiPop Polkit agent.
 - **Multi-Display Studio (`Mod+Shift+D`):** Drag-and-drop magnetic monitor canvas, resolution/refresh/scale/rotation/VRR controls, native **CRTC Gamma LUT** per-monitor dimming & color warmth (including external HDMI displays!), auto-hotplug profiles, and a 15-second auto-revert safety timer.
 - **Wallpaper Stage & Studio (`Mod+Shift+W`):** Per-monitor independent wallpapers (`ALL` or specific output), cached thumbnails, Wallhaven search, Matugen color extraction, and 144 Hz GPU shader transitions.
 - **Live Settings Studio (`Mod+I`):** Searchable 5-tab `config.toml` editor (`UI · Display · Modes · Alerts · System`), Boot Sync indicator, and **Look Pack Export/Import** (`skwd-helm`).
@@ -194,6 +196,7 @@ sudo pacman -S --needed cliphist wtype matugen easyeffects playerctl ffmpeg \
   wf-recorder tesseract swappy networkmanager bluez-utils
 ```
 
+- **All-in-one package manager (recommended):** **[zap-next](https://github.com/Luxion-AI/zap-next)** (`zap`) — ultra-fast Zig package manager for official repos, AUR & AppImages (powers `wibud` Updates badge, `Mod+Space` `zap:<pkg>`, and `wibu-setup upgrade-system`; gracefully falls back to `paru`/`yay`/`pacman`).
 - **Animated wallpapers (optional):** `skwd-wall-v2` (if absent, Wibu-Shell falls back to its built-in Wallpaper Stage & Studio).
 - **Fonts (recommended):** `Google Sans Flex` and `Material Symbols Rounded` (`ttf-material-symbols-variable-git` on AUR). Run `wibu-setup doctor` to verify.
 - **Fedora / Debian-Ubuntu:**
@@ -256,6 +259,7 @@ wibu-setup sync --dry-run    # preview dotfile changes
 wibu-setup sync              # deploy dotfiles (backups + `niri validate` rollback guard)
 wibu-setup capture           # pull edits from ~/.config/* back into dotfiles/
 wibu-setup update --sync     # pull latest Luxion-AI/wibu-shell, rebuild, restart & sync
+wibu-setup upgrade-system    # upgrade Arch + AUR + AppImages via zap-next (with core reboot summary)
 ```
 
 > **Safe Testing in a VM (KVM / QEMU):**
@@ -316,6 +320,7 @@ wibu-ctl sfx <tick|select|wallpaper|shutter|chime|lock|unlock>
 
 ## Credits & License
 
+- **[zap-next](https://github.com/Luxion-AI/zap-next)** by **Luxion-AI** *(MIT)* — Zig 0.17 `mmap` + SIMD all-in-one Arch, AUR & AppImage package manager integrated across `wibud`, `wibu-ui`, and `wibu-setup`.
 - **[SekaiPop](https://github.com/Blapples/SekaiPop)** by **Blapples** *(GPL-3.0)* — original desktop shell inspiration (Dark-Enamel & halftone SekaiPlate design language).
 - **[skwd-wall](https://github.com/liixini/skwd-wall)** by **liixini** *(MIT)* — animated Wayland wallpaper daemon & theme bridge.
 - **[iced](https://github.com/iced-rs/iced)** & **[iced_layershell](https://github.com/waycrate/exwlshelleventloop)** — Rust GUI, Wayland layer-shell & session-lock stack.

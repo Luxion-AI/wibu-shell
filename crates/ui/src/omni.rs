@@ -27,6 +27,7 @@ pub enum OmniAction {
     WallpaperStep(String),
     SyncBoot,
     ApplyScene(String),
+    ZapQuery(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +68,8 @@ const QUICK_COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("desktop_edit", "Edit Desktop Widgets", "Arrange Clock, To-Do, Notes & Visualizer", "widgets scrapbook visualizer edit desktop"),
     ("lyrics", "Toggle Floating Lyrics", "Show or hide synced desktop lyrics", "karaoke music song lrclib"),
     ("settings", "Settings Studio", "Configure UI, modes, alerts & Look Packs", "config preferences setup"),
+    ("updates", "System Updates", "Open Arch, AUR & Wibu-Shell updates popup (Mod+Alt+U)", "zap pacman paru aur update"),
+    ("upgrade", "Upgrade System (zap)", "Run full Arch, AUR & AppImage upgrade in terminal", "zap syu pacman paru yay update"),
     ("wibuphone", "WibuPhone OS", "Open virtual 2.5D phone (Mod+M)", "pocket phone gimmick gacha snake chat"),
     ("scenes", "Scenes Wheel", "Pick Coding, Gaming Chill, Overlord, or Chill", "preset scene focus gaming"),
     ("game_mode", "Toggle Game Mode", "Power + fan boost + DND + Mini HUD", "gaming fps performance"),
@@ -109,7 +112,10 @@ pub fn is_omni_list_mode(query: &str) -> bool {
         || has_prefix_ci(t, "yt:")
         || has_prefix_ci(t, "g:")
         || has_prefix_ci(t, "aw:")
+        || has_prefix_ci(t, "aur:")
         || has_prefix_ci(t, "gh:")
+        || has_prefix_ci(t, "zap:")
+        || has_prefix_ci(t, "pkg:")
         || parse_translate_query(t).is_some()
 }
 
@@ -645,11 +651,44 @@ pub fn build_omni_items(
             .collect();
     }
 
-    // 6. Quick Web Search (`yt:`, `g:`, `aw:`, `gh:`)
+    // 6. Native zap-next Package Manager (`zap:`, `pkg:`)
+    for pref in ["zap:", "pkg:"] {
+        if has_prefix_ci(t, pref) {
+            let term = t[pref.len()..].trim();
+            if term.is_empty() {
+                return vec![
+                    OmniItem {
+                        badge: "ZAP".into(),
+                        title: "zap · Upgrade System (zap -Syu)".into(),
+                        subtitle: "Upgrade official repos, AUR & AppImages in Alacritty".into(),
+                        action: OmniAction::QuickCmd("upgrade"),
+                        swatch: None,
+                    },
+                    OmniItem {
+                        badge: "UPD".into(),
+                        title: "Open System Updates Popup".into(),
+                        subtitle: "Inspect pending Arch, AUR & Wibu-Shell updates".into(),
+                        action: OmniAction::QuickCmd("updates"),
+                        swatch: None,
+                    },
+                ];
+            }
+            return vec![OmniItem {
+                badge: "ZAP".into(),
+                title: format!("zap install / search: {term}"),
+                subtitle: "Enter: Interactive repo + AUR + AppImage menu (mmap <50ms)".into(),
+                action: OmniAction::ZapQuery(term.to_string()),
+                swatch: None,
+            }];
+        }
+    }
+
+    // 7. Quick Web Search (`yt:`, `g:`, `aw:`, `aur:`, `gh:`)
     for (pref, badge, label, base_url) in [
         ("yt:", "YT", "YouTube Search", "https://www.youtube.com/results?search_query="),
         ("g:", "WEB", "Google Search", "https://www.google.com/search?q="),
         ("aw:", "WIKI", "Arch Wiki Search", "https://wiki.archlinux.org/index.php?search="),
+        ("aur:", "AUR", "AUR Web Search", "https://aur.archlinux.org/packages?K="),
         ("gh:", "GIT", "GitHub Search", "https://github.com/search?q="),
     ] {
         if has_prefix_ci(t, pref) {
@@ -826,5 +865,7 @@ mod tests {
         assert_eq!(wm[0].action, OmniAction::SetDisplayWarmth(4000));
         let sc = build_omni_items("> scene chill", &niri, &[], None);
         assert_eq!(sc[0].action, OmniAction::ApplyScene("chill".into()));
+        let zp = build_omni_items("zap: ripgrep", &niri, &[], None);
+        assert_eq!(zp[0].action, OmniAction::ZapQuery("ripgrep".into()));
     }
 }

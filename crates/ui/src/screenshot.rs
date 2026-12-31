@@ -1660,7 +1660,7 @@ fn run_qr_decode(file: &FsPath) {
         .args(["--raw", "--quiet", &file.to_string_lossy()])
         .output()
     else {
-        send_toast("QR Decoder", "Pasang zbar (sudo pacman -S zbar) untuk scan QR lokal");
+        send_toast("QR Decoder", "Pasang zbar (zap -S zbar) untuk scan QR lokal");
         return;
     };
     let decoded = String::from_utf8_lossy(&out.stdout).trim().to_string();

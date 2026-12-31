@@ -2297,6 +2297,10 @@ impl WibuUiDaemon {
                 },
                 |_| DaemonMsg::ThemeChanged,
             ),
+            OmniAction::ZapQuery(term) => {
+                crate::spawn_zap_terminal(&term);
+                Task::none()
+            }
             OmniAction::QuickCmd(cmd) => match cmd {
                 "scenes" => self.toggle_wheel_mode(WheelMode::Scenes),
                 "clipboard" => self.toggle_clipboard_studio(),
@@ -2326,6 +2330,12 @@ impl WibuUiDaemon {
                     value: None,
                 })),
                 "settings" => self.toggle_settings(),
+                "updates" => self.update(DaemonMsg::IpcRequest(Request::UiShow {
+                    panel: "bar-updates".into(),
+                    title: None,
+                    value: None,
+                })),
+                "upgrade" => self.handle_view_action(ViewAction::UpdatesUpgrade),
                 "game_mode" => {
                     let next = !self.modes.game_active;
                     Self::set_smart_mode_task(None, Some(next), None)

@@ -1,7 +1,8 @@
 //! Arch & AUR package updates checker + Wibu-Shell GitHub self-update status inside `wibud`.
 //!
-//! Uses `checkupdates` (from `pacman-contrib` — safe private sync DB copy, zero root!)
-//! and optionally `paru -Qua` / `yay -Qua` for AUR updates.
+//! Uses `checkupdates` (from `pacman-contrib` — safe private sync DB copy, zero root!,
+//! falling back to `zap -Qur` when `pacman-contrib` is absent) and `zap -Qua`
+//! (falling back to `paru -Qua` / `yay -Qua`) for sub-30ms AUR update checks.
 
 use crate::notifications::{self, NotifyStore};
 use std::path::Path;
@@ -146,16 +147,39 @@ pub fn check_updates_sync(check_aur: bool) -> UpdatesSnapshot {
             }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return UpdatesSnapshot {
-                check_state: "nocmd".into(),
-                checked_at,
-                wibu_behind: repo.behind,
-                wibu_local_sha: repo.local_sha,
-                wibu_latest_sha: repo.latest_sha,
-                wibu_dirty: repo.dirty,
-                wibu_commits: repo.commits,
-                ..Default::default()
-            };
+            if let Ok(zout) = Command::new("zap").arg("-Qur").output() {
+                match zout.status.code() {
+                    Some(0) => parse_pacman_update_lines(
+                        &String::from_utf8_lossy(&zout.stdout),
+                        false,
+                        40,
+                    ),
+                    Some(1) => (0, Vec::new()),
+                    _ => {
+                        return UpdatesSnapshot {
+                            check_state: "nocmd".into(),
+                            checked_at,
+                            wibu_behind: repo.behind,
+                            wibu_local_sha: repo.local_sha,
+                            wibu_latest_sha: repo.latest_sha,
+                            wibu_dirty: repo.dirty,
+                            wibu_commits: repo.commits,
+                            ..Default::default()
+                        };
+                    }
+                }
+            } else {
+                return UpdatesSnapshot {
+                    check_state: "nocmd".into(),
+                    checked_at,
+                    wibu_behind: repo.behind,
+                    wibu_local_sha: repo.local_sha,
+                    wibu_latest_sha: repo.latest_sha,
+                    wibu_dirty: repo.dirty,
+                    wibu_commits: repo.commits,
+                    ..Default::default()
+                };
+            }
         }
         Err(_) => {
             return UpdatesSnapshot {
@@ -173,9 +197,10 @@ pub fn check_updates_sync(check_aur: bool) -> UpdatesSnapshot {
 
     let mut aur_count = 0u32;
     if check_aur {
-        let helper_out = Command::new("paru")
+        let helper_out = Command::new("zap")
             .args(["-Qua"])
             .output()
+            .or_else(|_| Command::new("paru").args(["-Qua"]).output())
             .or_else(|_| Command::new("yay").args(["-Qua"]).output());
         if let Ok(out) = helper_out
             && out.status.success()

@@ -247,7 +247,7 @@ enum Cmd {
         /// Preview pending packages without running the package upgrade
         #[arg(long)]
         dry_run: bool,
-        /// Skip AUR helper (paru/yay) and use pacman directly
+        /// Skip AUR/AppImage helper (zap/paru/yay) and use pacman directly
         #[arg(long)]
         no_aur: bool,
         /// Wait for Enter before exiting (used when launched from the UI terminal button)
@@ -379,7 +379,9 @@ fn parse_update_lines(raw: &str) -> Vec<(String, String, String)> {
 }
 
 fn pick_upgrade_helper(no_aur: bool) -> (&'static str, &'static [&'static str], &'static str) {
-    if !no_aur && command_exists("paru") {
+    if !no_aur && command_exists("zap") {
+        ("zap", &["-Syu"], "zap -Syu")
+    } else if !no_aur && command_exists("paru") {
         ("paru", &["-Syu"], "paru -Syu")
     } else if !no_aur && command_exists("yay") {
         ("yay", &["-Syu"], "yay -Syu")
@@ -461,6 +463,7 @@ fn run_doctor() -> Result<()> {
 
     println!("\n{}", ts.bold("Optional Feature Tools"));
     for (bin, desc) in [
+        ("zap", "All-in-one Zig package manager (pacman + AUR + AppImage)"),
         ("checkupdates", "Arch update checker (pacman-contrib)"),
         ("cliphist", "Clipboard Studio history"),
         ("wtype", "Clipboard Studio auto-paste"),
@@ -488,7 +491,7 @@ fn run_doctor() -> Result<()> {
     }
 
     println!("\n{}", ts.bold("Services, Config & Environment"));
-    for unit in ["wibud.service", "wibu-ui.service"] {
+    for unit in ["wibud.service", "wibu-ui.service", "zap-index-sync.timer"] {
         match systemd_unit_state(unit) {
             Some(st) if st == "active" => println!("  {} {unit} ({st})", ts.green("[OK]  ")),
             Some(st) => println!("  {} {unit} ({st})", ts.amber("[WARN]")),
@@ -941,11 +944,19 @@ fn run_upgrade_system_inner(dry_run: bool, no_aur: bool, ts: &TermStyle) -> Resu
         {
             repo_pkgs = parse_update_lines(&String::from_utf8_lossy(&out.stdout));
         }
+    } else if command_exists("zap") {
+        if let Ok(out) = Command::new("zap").arg("-Qur").output()
+            && out.status.success()
+        {
+            repo_pkgs = parse_update_lines(&String::from_utf8_lossy(&out.stdout));
+        }
     } else {
-        ts.warn("checkupdates not installed (install `pacman-contrib` for safe pre-flight list).");
+        ts.warn("checkupdates not installed (install `pacman-contrib` or `zap` for pre-flight list).");
     }
     if !no_aur {
-        let aur_out = if command_exists("paru") {
+        let aur_out = if command_exists("zap") {
+            Command::new("zap").args(["-Qua"]).output().ok()
+        } else if command_exists("paru") {
             Command::new("paru").args(["-Qua"]).output().ok()
         } else if command_exists("yay") {
             Command::new("yay").args(["-Qua"]).output().ok()
